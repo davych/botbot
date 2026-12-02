@@ -83,12 +83,32 @@ BOTBOT_TEST_URL=http://localhost:5377 MINIO_ENDPOINT=http://minio:9000 \
   pnpm test:e2e tests/e2e/preview.spec.ts tests/e2e/slides.spec.ts
 ```
 
+### 本地界面复验
+
+现有 Next.js 项目接入了 shadcn/ui 的 `new-york` 组件、Tailwind CSS 4 和默认 `neutral` 变量。工作区用 Sidebar 区分私聊、频道和管理入口。窄屏用抽屉显示侧栏，键盘关闭时恢复焦点，独立会话链接可用浏览器返回。频道设置和任务详情按需打开，已发布幻灯片沿用各自的 SlideSpec 主题。 [shadcn/ui 现有 Next.js 项目安装](https://ui.shadcn.com/docs/installation/next) · [默认主题变量](https://ui.shadcn.com/docs/theming)
+
+隔离 Compose 项目 `botbot-release-check` 的本地入口为 <http://localhost:5377>。Web 使用 `ui-shadcn-r3`，Worker 以相同标签复用此前验收的镜像。演示数据库、私有桶和可用于回滚的 `p8-candidate` 镜像保留。用确定性模型和演示账号实际查看了 1366×900 和 390×844 布局。
+
+本轮通过 lint、TypeScript 检查、Next.js 生产构建及 9 项常规 Vitest 检查。七项 Playwright 场景分批通过，覆盖注册与重新登录、聊天流与刷新恢复、通过界面停止任务、两账号邀请与键盘多选 @Bot、MinIO 读写与旧版授权、幻灯片溢出修复与失败修订、窄屏导航与焦点。窄屏增加长输入可滚动且发送按钮仍可见的断言，桌面收起侧栏时验证了键盘焦点不会进入屏幕外的链接。
+
+从 `ui-shadcn-r3` 的实际界面重新采集了私聊、频道、幻灯片和平台管理四张图。采集用例验证标签布局、16∶9 画布、旧版本切换、窄屏宽度、键盘分页和全屏。README 的四张图片与文档相对链接均已校验。
+
+验收可使用已初始化的隔离演示项目，从宿主机运行 Playwright。
+
+```sh
+BOTBOT_TEST_URL=http://localhost:5377 MINIO_ENDPOINT=http://minio:9000 \
+  pnpm test:e2e tests/e2e/{admin,channel,chat,durable,navigation,preview,slides}.spec.ts
+BOTBOT_TEST_URL=http://localhost:5377 MINIO_ENDPOINT=http://minio:9000 BOTBOT_CAPTURE_DIR=docs/screenshots \
+  pnpm test:e2e tests/e2e/screenshots.spec.ts
+```
+
 ### 版本与命令
 
 | 部件 | 实装版本 |
 | --- | --- |
 | Node.js / pnpm | 24.23.0 / 12.25.1 |
 | Next.js / React | 16.4.6 / 19.3.1 |
+| shadcn CLI / Tailwind CSS / Radix UI | 4.23.1 / 4.3.5 / 1.8.1 |
 | assistant-ui / AG-UI 适配器 / AG-UI | 0.15.38 / 0.1.13 / 1.0.5 |
 | AI SDK / OpenAI / DeepSeek / MCP | 7.0.187 / 4.0.127 / 3.0.93 / 2.0.108 |
 | Drizzle / pg / pg-boss / Better Auth | 0.45.4 / 8.23.1 / 12.40.1 / 1.7.29 |
