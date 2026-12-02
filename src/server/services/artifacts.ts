@@ -1,0 +1,139 @@
+import { randomUUID } from "node:crypto";
+import { and, desc, eq, inArray } from "drizzle-orm";
+import sharp from "sharp";
+import { db, type Transaction } from "../db";
+import { artifactAssets, artifacts, artifactVersions, assets } from "../db/schema";
+import { HttpError, requireThread } from "../dal";
+import { defaultStorage } from "../storage/config";
+import { commitObject, imageLimit, jsonLimit, readObject, stageObject } from "../storage/objects";
+import { slideSpec, type SlideSpec } from "@/shared/contracts/slides";
+
+export async function listArtifacts(actorId: string, threadId: string) {
+  await requireThread(actorId, threadId);
+  return db.select({
+    id: artifacts.id, title: artifacts.title, versionId: artifacts.currentId, version: artifactVersions.version,
+  }).from(artifacts).innerJoin(artifactVersions, eq(artifacts.currentId, artifactVersions.id))
+    .where(eq(artifacts.threadId, threadId)).orderBy(desc(artifacts.createdAt));
+}
+
+export async function scopedAssets(actorId: string, threadId: string, ids: string[]) {
+  await requireThread(actorId, threadId);
+  if (!ids.length) return [];
+  const found = await db.select().from(assets).where(and(eq(assets.threadId, threadId), inArray(assets.id, ids)));
+  if (found.length !== ids.length) throw new HttpError(404, "找不到可用于此会话的素材。");
+  return found;
+}
+
+export function assetIds(spec: SlideSpec) {
+  return [...new Set(spec.slides.flatMap(slide => slide.image ? [slide.image.assetId] : []))];
+}
+
+export type Publication = { id: string; versionId: string; version: number; title: string };
+
+export async function publishSpec(options: {
+  actorId: string; threadId: string; spec: SlideSpec; intentId?: string; taskId?: string;
+  baseId?: string; storageId?: string; signal?: AbortSignal;
+  guard?: (tx: Transaction) => Promise<void>;
+  committed?: (tx: Transaction, result: Publication) => Promise<void>;
+}): Promise<Publication> {
+  const { actorId, threadId, taskId, baseId, signal } = options;
+  const spec = slideSpec.parse(options.spec);
+  const referenced = await scopedAssets(actorId, threadId, assetIds(spec));
+  const prior = taskId ? await db.query.artifactVersions.findFirst({ where: eq(artifactVersions.taskId, taskId) }) : undefined;
+  if (prior) {
+    const artifact = await db.query.artifacts.findFirst({ where: and(eq(artifacts.threadId, threadId), eq(artifacts.id, prior.artifactId)) });
+    if (!artifact) throw new HttpError(404, "找不到产物。");
+    return { id: artifact.id, title: artifact.title, version: prior.version, versionId: prior.id };
+  }
+  const base = baseId ? await db.query.artifactVersions.findFirst({ where: eq(artifactVersions.id, baseId) }) : undefined;
+  if (baseId && !base) throw new HttpError(404, "找不到基准版本。");
+  if (base) {
+    const target = await db.query.artifacts.findFirst({ where: and(eq(artifacts.threadId, threadId), eq(artifacts.id, base.artifactId)) });
+    if (!target) throw new HttpError(404, "找不到基准版本。");
+    if (target.currentId !== base.id) throw new HttpError(409, "基准版本已更新，请以当前版本重新生成。");
+  }
+  const object = await stageObject(options.storageId ?? await defaultStorage(),
+    "slides/" + (options.intentId ?? taskId ?? randomUUID()), Buffer.from(JSON.stringify(spec)), "application/json", signal);
+  signal?.throwIfAborted();
+  return db.transaction(async tx => {
+    await options.guard?.(tx);
+    await requireThread(actorId, threadId, tx);
+    const [artifact] = base
+      ? await tx.select().from(artifacts).where(and(eq(artifacts.threadId, threadId), eq(artifacts.id, base.artifactId))).for("update")
+      : await tx.insert(artifacts).values({ title: spec.title, threadId }).returning();
+    if (!artifact || (base && artifact.currentId !== base.id)) throw new HttpError(409, "当前版本已更新。");
+    const [version] = await tx.insert(artifactVersions).values({
+      artifactId: artifact.id, version: (base?.version ?? 0) + 1, taskId,
+      storageId: object.storageId, objectKey: object.objectKey, hash: object.hash,
+    }).returning();
+    if (referenced.length) await tx.insert(artifactAssets).values(referenced.map(asset => ({ versionId: version.id, assetId: asset.id })));
+    await tx.update(artifacts).set({ currentId: version.id, title: spec.title }).where(eq(artifacts.id, artifact.id));
+    await commitObject(tx, object.pendingId);
+    const result = { id: artifact.id, versionId: version.id, version: version.version, title: spec.title };
+    await options.committed?.(tx, result);
+    return result;
+  });
+}
+
+export async function preview(actorId: string, id: string, versionId?: string) {
+  const artifact = await db.query.artifacts.findFirst({ where: eq(artifacts.id, id) });
+  if (!artifact) throw new HttpError(404, "找不到产物。");
+  await requireThread(actorId, artifact.threadId);
+  const versions = await db.select({
+    id: artifactVersions.id, version: artifactVersions.version, createdAt: artifactVersions.createdAt,
+  }).from(artifactVersions).where(eq(artifactVersions.artifactId, id)).orderBy(desc(artifactVersions.version));
+  const activeId = versionId ?? artifact.currentId;
+  const current = activeId ? await db.query.artifactVersions.findFirst({
+    where: and(eq(artifactVersions.artifactId, id), eq(artifactVersions.id, activeId)),
+  }) : undefined;
+  if (!current) throw new HttpError(404, "找不到预览版本。");
+  if (current.rendererVersion !== 1 || current.schemaVersion !== 1) throw new HttpError(409, "此版本需要其他渲染器。");
+  const refs = await db.select({ id: artifactAssets.assetId }).from(artifactAssets).where(eq(artifactAssets.versionId, current.id));
+  const raw = await readObject(current, jsonLimit);
+  const spec = slideSpec.parse(JSON.parse(Buffer.from(raw).toString("utf8")));
+  if (assetIds(spec).sort().join(",") !== refs.map(row => row.id).sort().join(",")) throw new Error("Asset manifest does not match spec");
+  await requireThread(actorId, artifact.threadId);
+  return { id, threadId: artifact.threadId, title: spec.title, currentId: artifact.currentId, versionId: current.id, versions, spec };
+}
+
+export async function assetContent(actorId: string, id: string, signal?: AbortSignal) {
+  const asset = await db.query.assets.findFirst({ where: eq(assets.id, id) });
+  if (!asset) throw new HttpError(404, "找不到素材。");
+  await requireThread(actorId, asset.threadId);
+  const bytes = await readObject(asset, imageLimit, signal);
+  await requireThread(actorId, asset.threadId);
+  return { bytes, type: asset.type };
+}
+
+const imageTypes: Readonly<Record<string, string>> = { png: "image/png", jpeg: "image/jpeg", webp: "image/webp" };
+
+export async function saveAsset(actorId: string, threadId: string, file: File, signal?: AbortSignal) {
+  await requireThread(actorId, threadId);
+  if (!file.size || file.size > imageLimit) throw new HttpError(413, "图片大小须在 5 MB 以内。");
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const meta = await sharp(bytes, { limitInputPixels: 16_000_000 }).metadata().catch(() => undefined);
+  const type = meta?.format && imageTypes[meta.format];
+  if (!meta?.width || !meta.height || !type || (meta.pages ?? 1) !== 1) {
+    throw new HttpError(400, "请选择 PNG、JPEG 或 WebP 静态图片。");
+  }
+  const { width, height } = meta;
+  if (width * height > 16_000_000) throw new HttpError(400, "图片尺寸超出限制。");
+  await sharp(bytes, { limitInputPixels: 16_000_000 }).stats().catch(() => { throw new HttpError(400, "图片内容损坏。"); });
+  const assetId = randomUUID();
+  const object = await stageObject(await defaultStorage(), "assets/" + assetId, bytes, type, signal);
+  return db.transaction(async tx => {
+    await requireThread(actorId, threadId, tx);
+    const [saved] = await tx.insert(assets).values({
+      id: assetId, threadId, name: file.name.slice(0, 150) || "Image", type, width, height, size: bytes.length,
+      storageId: object.storageId, objectKey: object.objectKey, hash: object.hash,
+    }).returning({ id: assets.id, name: assets.name, type: assets.type, width: assets.width, height: assets.height });
+    await commitObject(tx, object.pendingId);
+    return saved;
+  });
+}
+
+export async function listAssets(actorId: string, threadId: string) {
+  await requireThread(actorId, threadId);
+  return db.select({ id: assets.id, name: assets.name, type: assets.type, width: assets.width, height: assets.height })
+    .from(assets).where(eq(assets.threadId, threadId)).orderBy(desc(assets.createdAt)).limit(30);
+}

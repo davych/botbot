@@ -1,0 +1,15 @@
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - '@ai-sdk/deepseek@3.0.93'
+  - '@ai-sdk/gateway@4.0.160'
+  - '@ai-sdk/mcp@2.0.108'
+  - '@ai-sdk/openai@4.0.127'
+  - '@ai-sdk/provider-utils@5.0.87'
+  - '@ai-sdk/provider@4.0.40'
+  - '@aws-sdk/client-s3@3.1183.0'
+  - '@playwright/test@1.65.2'
+  - ai@7.0.187
+  - pg-boss@12.40.1
+  - playwright-core@1.65.2
+  - playwright@1.65.2
