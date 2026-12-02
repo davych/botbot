@@ -86,8 +86,6 @@
   .settings-form { @apply grid gap-4; }
   .settings-form h3, .channel-settings h3 { @apply font-semibold; }
   .settings-grid { @apply grid min-w-0 gap-4; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
-  .field { @apply grid min-w-0 gap-2 leading-normal; }
-  .field > [data-slot="native-select-wrapper"] { @apply w-full min-w-0; }
   .check, .row-actions { @apply flex flex-wrap items-center gap-2; }
   .check { @apply min-h-7 cursor-pointer leading-normal; }
   .check-group { @apply min-w-0 rounded-md border px-3 py-2; }
@@ -105,6 +103,9 @@
   .error { @apply text-sm text-destructive; }
   .muted { @apply text-sm text-muted-foreground; }
 }
+
+.field[data-slot="label"] { @apply grid min-w-0 gap-2 leading-normal; }
+.field > [data-slot="native-select-wrapper"] { @apply w-full min-w-0; }
 
 @media (prefers-reduced-motion: reduce) {
   [data-slot="sheet-content"], [data-slot="sheet-overlay"], [data-slot="sidebar-container"], [data-slot="sidebar-gap"] {

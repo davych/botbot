@@ -24,10 +24,22 @@ test("capture the running workspace, two-member channel, preview and administrat
     await adminPage.setViewportSize({ width: 1366, height: 900 });
     await adminPage.goto("/admin");
     const provider = adminPage.getByRole("region", { name: "Provider 与模型" });
+    const providers: { name: string }[] = await (await admin.request.get("/api/admin/providers")).json();
+    const existingProvider = providers.some(row => row.name === "OpenAI 工作区");
+    if (existingProvider) {
+      await provider.getByRole("listitem").filter({ hasText: "OpenAI 工作区" })
+        .getByRole("button", { name: "编辑连接" }).click();
+    }
     await provider.getByLabel("连接名称").fill("OpenAI 工作区");
-    await provider.getByLabel("API Key", { exact: true }).fill("synthetic-readme-key");
+    await expect(provider.getByLabel("连接名称").locator("..")).toHaveCSS("display", "grid");
+    if (!existingProvider) await provider.getByLabel("API Key", { exact: true }).fill("synthetic-readme-key");
     await adminPage.getByRole("button", { name: "保存连接" }).click();
     await expect(adminPage.getByText("Provider 连接已保存。")).toBeVisible();
+    const models: { name: string }[] = await (await admin.request.get("/api/admin/models")).json();
+    if (models.some(row => row.name === "OpenAI 文本与工具")) {
+      await provider.getByRole("listitem").filter({ hasText: "OpenAI 文本与工具" })
+        .getByRole("button", { name: "编辑模型" }).click();
+    }
     await adminPage.getByLabel("模型名称").fill("OpenAI 文本与工具");
     await adminPage.getByLabel("所属连接").selectOption({ label: "OpenAI 工作区" });
     await adminPage.getByLabel("API 模型 ID").fill("gpt-4.1-mini");
@@ -107,6 +119,8 @@ test("capture the running workspace, two-member channel, preview and administrat
     await teammate.getByRole("button", { name: /活动规模/ }).click();
     await expect(teammate.getByRole("heading", { name: "活动规模" })).toBeVisible();
     await expect(canvas.getByText("120 分钟", { exact: true })).toBeVisible();
+    const frame = (await canvas.boundingBox())!;
+    expect(frame.width / frame.height).toBeCloseTo(16 / 9, 2);
     await teammate.screenshot({ path: join(directory!, "slides.png"), animations: "disabled" });
 
     for (const target of [page, teammate]) {

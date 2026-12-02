@@ -38,5 +38,9 @@ test("mobile sidebar restores focus and keeps conversation URLs in browser histo
   const workspaceNav = page.getByRole("navigation", { name: "工作区" });
   await expect(workspaceNav).toBeVisible();
   await trigger.press("Enter");
-  await expect(workspaceNav).toHaveCount(0);
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  const desktopSidebar = page.locator('[data-slot="sidebar-container"]');
+  await expect(desktopSidebar).toHaveAttribute("inert", "");
+  await page.keyboard.press("Shift+Tab");
+  expect(await desktopSidebar.evaluate(element => element.contains(document.activeElement))).toBe(false);
 });
