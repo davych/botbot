@@ -23,6 +23,7 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
   const [version, setVersion] = useState(initialVersion);
   const [page, setPage] = useState(0);
   const [error, setError] = useState("");
+  const [fullscreenError, setFullscreenError] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
   const loading = Boolean(version && data?.versionId !== version && !error);
   const selected = data?.kind === "slide_deck" ? data.spec.slides[page] : undefined;
@@ -47,19 +48,21 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
       <Button asChild size="sm" variant="ghost" className="max-sm:min-h-11">
         <Link href={data ? "/?thread=" + data.threadId : "/"}><ArrowLeftIcon />返回会话</Link>
       </Button>
-      <h1 className="min-w-0 flex-1 text-base font-semibold wrap-anywhere sm:text-lg">{data?.title ?? "幻灯片预览"}</h1>
-      {data && <Label className="shrink-0">版本<NativeSelect value={version ?? data.versionId} onChange={event => {
-        setError("");
-        setVersion(event.target.value);
-        window.history.replaceState(null, "", "?version=" + event.target.value);
-      }}>
-        {data.versions.map(item => <option value={item.id} key={item.id}>第 {item.version} 版{item.id === data.currentId ? "（当前）" : ""}</option>)}
-      </NativeSelect></Label>}
-      {data && !loading && !error && <Button asChild variant="outline" size="sm" className="max-sm:min-h-11">
-        <a href={"/api/artifacts/" + id + "/download?version=" + data.versionId}>
-          <DownloadIcon />下载 {data.download.label} <span className="hidden sm:inline">(.{data.download.extension})</span>
-        </a>
-      </Button>}
+      <h1 className="min-w-0 flex-1 text-base font-semibold wrap-anywhere sm:text-lg">{data?.title ?? "产物预览"}</h1>
+      {data && <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-4">
+        <Label className="shrink-0">版本<NativeSelect className="max-sm:h-11" value={version ?? data.versionId} onChange={event => {
+          setError("");
+          setVersion(event.target.value);
+          window.history.replaceState(null, "", "?version=" + event.target.value);
+        }}>
+          {data.versions.map(item => <option value={item.id} key={item.id}>第 {item.version} 版{item.id === data.currentId ? "（当前）" : ""}</option>)}
+        </NativeSelect></Label>
+        {!loading && !error && <Button asChild variant="outline" size="sm" className="max-sm:min-h-11">
+          <a href={"/api/artifacts/" + id + "/download?version=" + data.versionId}>
+            <DownloadIcon />下载 {data.download.label} <span className="hidden sm:inline">(.{data.download.extension})</span>
+          </a>
+        </Button>}
+      </div>}
     </header>
     {error && <div className="p-4"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>}
     {(!data || loading) && !error && <div className="mx-auto w-full max-w-3xl p-5" role="status" aria-label="正在读取预览">
@@ -95,10 +98,13 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
           <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums" aria-live="polite">{page + 1} / {data.spec.slides.length}</span>
           <Button variant="ghost" className="max-md:min-h-11" disabled={page === data.spec.slides.length - 1} onClick={() => setPage(page + 1)}>下一页<ChevronRightIcon /></Button>
           <Button variant="outline" className="max-md:min-h-11" onClick={() => {
-            const action = document.fullscreenElement ? document.exitFullscreen() : stage.current?.requestFullscreen();
-            void action?.catch(() => setError("当前浏览器无法启动全屏。"));
+            setFullscreenError(false);
+            const action = document.fullscreenElement ? document.exitFullscreen() : stage.current?.requestFullscreen?.();
+            if (action) void action.catch(() => setFullscreenError(true));
+            else setFullscreenError(true);
           }}><MaximizeIcon />全屏</Button>
         </footer>
+        {fullscreenError && <p role="status" className="mt-2 text-center text-sm text-muted-foreground">当前浏览器无法启动全屏。</p>}
       </section>
     </div>}
   </main>;

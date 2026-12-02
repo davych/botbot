@@ -91,8 +91,8 @@ test("one composer makes three typed artifacts with working version-specific dow
   await canvas.focus();
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowRight");
-  await expect(canvas).toContainText("28");
-  await expect(canvas).toContainText("90");
+  await expect(canvas).toContainText("28人");
+  await expect(canvas).toContainText("90分钟");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.getByRole("button", { name: "全屏", exact: true }).click();
   await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
@@ -104,7 +104,7 @@ test("one composer makes three typed artifacts with working version-specific dow
   expect(powerPoint.name).toMatch(/\.pptx$/);
   expect(execFileSync("unzip", ["-Z1", pptx], { encoding: "utf8" }).split("\n").filter(path => /^ppt\/slides\/slide\d+\.xml$/.test(path))).toHaveLength(3);
   expect(execFileSync("unzip", ["-Z1", pptx], { encoding: "utf8" })).toContain("ppt/media/");
-  expect(execFileSync("unzip", ["-p", pptx, "ppt/slides/slide3.xml"], { encoding: "utf8" })).toMatch(/28.*90/s);
+  expect(execFileSync("unzip", ["-p", pptx, "ppt/slides/slide3.xml"], { encoding: "utf8" })).toMatch(/28人.*90分钟/s);
 
   await page.goto(thread);
   await doc.getByRole("button", { name: "引用此版本：活动通知" }).click();

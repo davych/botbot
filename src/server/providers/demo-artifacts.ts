@@ -16,10 +16,15 @@ export function demoArtifact(text: string, assets: string[], base?: Base) {
     const pages = /(\d{1,2}|一|二|两|三|四|五|六|七|八|九|十)\s*页/.exec(source)?.[1];
     const chinese = "一二两三四五六七八九十";
     const pageCount = pages && (Number(pages) || [1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10][chinese.indexOf(pages)]);
-    const numbers = [...new Set([...source.matchAll(/(\d+(?:\.\d+)?%?)[ \t]*(?=人|分钟|元|小时|%)/g)].map(match => match[1]))];
+    const quantities = [...source.matchAll(/(\d+(?:\.\d+)?)[ \t]*(人|分钟|元|小时|%)/g)];
+    const numbers = [...new Set(quantities.map(([, value, unit]) => unit === "%" ? value + unit : value))];
     const requirements: Expectations = { ...(pageCount && pageCount <= 12 ? { pageCount } : {}), ...(numbers.length ? { numbers: numbers.slice(0, 12) } : {}) };
     const spec = fixtureSpec(requirements, base?.kind === "slide_deck" ? base.spec : undefined, assets,
       source.startsWith("/fixture-repair") || source.startsWith("/fixture-overflow"));
+    const facts = spec.slides.at(-1);
+    if (facts?.layout === "body" && facts.bullets?.[0] === numbers.join(" / ") && quantities.length) {
+      facts.bullets = [quantities.slice(0, 12).map(([, value, unit]) => value + unit).join(" · ")];
+    }
     const heading = /(?:封面|标题)[改换成设为 ]+[：:「“]?\s*([^。，！\n」”]{2,60})/.exec(source)?.[1];
     if (heading) spec.slides[0].title = heading.trim();
     return { name: "create_presentation", input: { baseVersionId, requirements, spec } };
