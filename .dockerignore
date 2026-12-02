@@ -1,0 +1,14 @@
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!next.config.ts
+!tsconfig.json
+!src/**/*.ts
+!src/**/*.tsx
+!src/**/*.css
+!scripts/**/*.ts
+!drizzle/*.sql
+!drizzle/meta/_journal.json
+!drizzle/meta/*_snapshot.json
+**/.env*

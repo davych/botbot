@@ -5,7 +5,7 @@ services:
       POSTGRES_DB: botbot
       POSTGRES_USER: botbot
       POSTGRES_PASSWORD: botbot
-    ports: ["127.0.0.1:56432:5432"]
+    ports: ["127.0.0.1:${BOTBOT_POSTGRES_PORT:-56432}:5432"]
     volumes: ["postgres:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U botbot"]
@@ -18,7 +18,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-botbot-local}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-botbot-local-dev-only}
-    ports: ["127.0.0.1:59000:9000", "127.0.0.1:59001:9001"]
+    ports: ["127.0.0.1:${BOTBOT_MINIO_PORT:-59000}:9000", "127.0.0.1:${BOTBOT_MINIO_CONSOLE_PORT:-59001}:9001"]
     volumes: ["minio:/data"]
 volumes:
   postgres:
