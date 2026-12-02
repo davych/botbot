@@ -138,7 +138,7 @@ test("one composer makes three typed artifacts with working version-specific dow
     expect((await stranger.request.get(endpoint)).status()).toBe(404);
     const denied = await stranger.newPage();
     await denied.goto(old.href);
-    await expect(denied.getByRole("alert")).toBeVisible();
+    await expect(denied.getByRole("alert").filter({ hasText: "无法访问该预览版本。" })).toBeVisible();
     await expect(denied.getByRole("link", { name: /^下载/ })).toHaveCount(0);
   } finally { await stranger.close(); }
 });
