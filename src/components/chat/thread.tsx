@@ -121,7 +121,7 @@ export function Thread({ id, history, active, actorId, actorName, botName, bots,
             </div>}
             <div className="flex min-w-0 items-end gap-2">
               <ComposerPrimitive.Input asChild aria-label="消息" placeholder={channel ? "发送消息给频道…" : "输入消息…"} rows={2}>
-                <Textarea className="min-h-12 min-w-0 resize-none border-0 shadow-none focus-visible:ring-1" />
+                <Textarea className="max-h-[min(10rem,30dvh)] min-h-12 min-w-0 resize-none overflow-y-auto border-0 shadow-none focus-visible:ring-1" />
               </ComposerPrimitive.Input>
               <ComposerPrimitive.Send asChild onClick={() => setError("")}>
                 <Button className="min-h-11 min-w-16 shrink-0"><CornerDownLeftIcon className="hidden sm:block" />发送</Button>

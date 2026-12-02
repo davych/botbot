@@ -28,6 +28,15 @@ test("mobile sidebar restores focus and keeps conversation URLs in browser histo
   await expect(page).toHaveURL(first);
   await page.goBack();
   await expect(page.getByRole("heading", { name: "手机端讨论" })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "消息" })).toBeVisible();
+  const composer = page.getByRole("textbox", { name: "消息" });
+  await composer.fill("一段待整理的频道消息。\n".repeat(40));
+  await expect(page.getByRole("button", { name: "发送", exact: true })).toBeInViewport();
+  expect(await composer.evaluate(input => input.scrollHeight)).toBeGreaterThan(160);
+  expect((await composer.boundingBox())?.height).toBeLessThanOrEqual(160);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.setViewportSize({ width: 1366, height: 900 });
+  const workspaceNav = page.getByRole("navigation", { name: "工作区" });
+  await expect(workspaceNav).toBeVisible();
+  await trigger.press("Enter");
+  await expect(workspaceNav).toHaveCount(0);
 });
