@@ -51,7 +51,7 @@
 | A17 | 长频道对话触发摘要，检查覆盖序号和来源 ID，约束与待办仍可用。审批恢复后检查模型步骤和工具结果账本 | 本机与受控 MCP |
 | A18 | 频道批准后只使用明确授权的频道连接。受控服务观测到一次写，未调用 Bot 创建者的私有连接 | 本机与受控 MCP |
 | A19 | 管理列表与前端构建扫描未发现测试凭据值。受控 MCP 服务故意回传合成凭据，工具结果只保留脱敏文本 | 本机与受控服务 |
-| A20 | 浏览器主流程以网页预览、缩略图、键盘分页、全屏与版本切换完成。路由和依赖树无下载、格式导出或转码入口 | 本机 |
+| A20 | 原验收仅涵盖网页预览、缩略图、键盘分页、全屏和版本切换。本轮范围改为从会话产物卡片打开独立预览，并下载选中版本对应的 Markdown、CSV 或 PowerPoint | 原范围本机完成，现行证据见下文 |
 
 ## P8 发布准备
 
@@ -87,11 +87,11 @@ BOTBOT_TEST_URL=http://localhost:5377 MINIO_ENDPOINT=http://minio:9000 \
 
 现有 Next.js 项目接入了 shadcn/ui 的 `new-york` 组件、Tailwind CSS 4 和默认 `neutral` 变量。工作区用 Sidebar 区分私聊、频道和管理入口。窄屏用抽屉显示侧栏，键盘关闭时恢复焦点，独立会话链接可用浏览器返回。频道设置和任务详情按需打开，已发布幻灯片沿用各自的 SlideSpec 主题。 [shadcn/ui 现有 Next.js 项目安装](https://ui.shadcn.com/docs/installation/next) · [默认主题变量](https://ui.shadcn.com/docs/theming)
 
-隔离 Compose 项目 `botbot-release-check` 的本地入口为 <http://localhost:5377>。Web 使用 `ui-shadcn-r3`，Worker 以相同标签复用此前验收的镜像。演示数据库、私有桶和可用于回滚的 `p8-candidate` 镜像保留。用确定性模型和演示账号实际查看了 1366×900 和 390×844 布局。
+上一轮本地界面验收使用隔离 Compose 项目 `botbot-release-check` 和镜像 `ui-shadcn-r3`。用确定性模型和演示账号实际查看了 1366×900 和 390×844 布局。本轮镜像及恢复记录见下文。
 
 本轮通过 lint、TypeScript 检查、Next.js 生产构建及 9 项常规 Vitest 检查。七项 Playwright 场景分批通过，覆盖注册与重新登录、聊天流与刷新恢复、通过界面停止任务、两账号邀请与键盘多选 @Bot、MinIO 读写与旧版授权、幻灯片溢出修复与失败修订、窄屏导航与焦点。窄屏增加长输入可滚动且发送按钮仍可见的断言，桌面收起侧栏时验证了键盘焦点不会进入屏幕外的链接。
 
-从 `ui-shadcn-r3` 的实际界面重新采集了私聊、频道、幻灯片和平台管理四张图。采集用例验证标签布局、16∶9 画布、旧版本切换、窄屏宽度、键盘分页和全屏。README 的四张图片与文档相对链接均已校验。
+上一轮采集用例验证了 16∶9 画布、旧版本切换、窄屏宽度、键盘分页和全屏。README 保留上一轮的管理页实拍。
 
 验收可使用已初始化的隔离演示项目，从宿主机运行 Playwright。
 
@@ -102,6 +102,28 @@ BOTBOT_TEST_URL=http://localhost:5377 MINIO_ENDPOINT=http://minio:9000 BOTBOT_CA
   pnpm test:e2e tests/e2e/screenshots.spec.ts
 ```
 
+### 聊天产物与版本下载
+
+工作区以原消息框为入口。模型选择 `create_document`、`create_table` 或 `create_presentation`，工具调用纳入现有持久化任务与事件流。演示模型发出同样的工具调用。普通问答直接回复，每个 Bot 的一次回复可发布一件产物。
+
+文档使用受控 Markdown。服务端拒绝 HTML 和图片语法，网页将链接显示为普通文本。表格保存真实列和行，CSV 包含 UTF-8 BOM、双引号转义与公式前缀防护。演示文稿沿用 SlideSpec 和 Chromium 检查，通过 PptxGenJS 4.0.1 打包 PPTX。每个文件请求都重新校验会话及所选版本，并以私有、不缓存的附件返回。 [PptxGenJS 写入说明](https://gitbrent.github.io/PptxGenJS/docs/usage-saving/) · [会话产物工作流参考](https://support.claude.com/en/articles/17153992-what-are-artifacts-and-how-do-i-use-them)
+
+修订时可以在聊天中显式引用当前或历史版本。任务入队时记录当时的当前版，发布时在同一事务验证版本并追加新版本。排队后出现更新会阻止旧任务覆盖它。原 SlideSpec 版本继续使用相同链接与素材授权。
+
+测试服务分别模拟 OpenAI 和 DeepSeek 的流协议。两个正式适配器通过分片工具调用产出文档版本并走相同持久化路径。Vitest 默认运行有 11 项通过、5 项按环境开关跳过，涵盖 CSV 转义和 Markdown 规则。
+
+迁移 `0007_typed_artifacts` 给存量产物设置演示文稿类型默认值。升级前将隔离环境备份为一套联合快照，并在独立空数据库和私有桶试恢复 28 个对象、12 个预览。旧 Web 镜像 `ui-shadcn-r3` 从恢复库启动后，原账号登录并读取同一版本及配图。现有演示持续可用。新版本另通过了实际 PostgreSQL 与 MinIO 的快照一致性回归。回退到旧镜像时使用升级前的数据库和对象快照。
+
+隔离项目 `botbot-release-check` 仍在 <http://localhost:5377>，Web 和 Worker 使用 `artifact-chat-r3`。Web 使用 Next.js 生产构建，Worker 沿用已验收的 Playwright Chromium 和中文字体层，并安装冻结的依赖及本轮源码。旧镜像与升级前的联合快照保留。升级后原账号通过旧幻灯片链接打开预览，重新解码图片并核对 SHA-256。未登录读取被拒绝。
+
+浏览器主流程用同一个消息框生成三类产物。实际下载 Markdown（`.md`）、CSV（`.csv`）和 PowerPoint（`.pptx`），验证刷新仍可打开卡片、切换历史版本时 Markdown 字节与原版一致，以及跨账号读取被拒。用 LibreOffice Calc 打开下载的 CSV，确认中文表头与三项预算。用 Impress 打开下载的演示文稿，核对三张幻灯片的顺序、配图及第三页的「28人」「90分钟」。另用六种 SlideSpec 布局生成演示文稿并用 Impress 读取，验证包括表格、图表和图片。
+
+相关 Playwright 回归覆盖管理页存储探针、两账号受邀入频道和 @Bot、成员移除后旧下载地址返回 404、流式聊天和刷新、幂等和取消、窄屏侧栏、旧幻灯片和 MinIO 权限，以及版面修复失败时保留成功版本。lint、TypeScript 检查及 Next.js 生产构建通过。
+
+本轮实拍采用纯演示数据。手机聊天和文档为 390×844，表格、演示文稿和既有管理图为 1366×900。采集路径见 [README](../README.md)。
+
+仍待验证真实 OpenAI、DeepSeek、COS、独立外部 MCP、GitHub Actions 远端运行、目标部署与回滚。
+
 ### 版本与命令
 
 | 部件 | 实装版本 |
@@ -109,6 +131,7 @@ BOTBOT_TEST_URL=http://localhost:5377 MINIO_ENDPOINT=http://minio:9000 BOTBOT_CA
 | Node.js / pnpm | 24.23.0 / 12.25.1 |
 | Next.js / React | 16.4.6 / 19.3.1 |
 | shadcn CLI / Tailwind CSS / Radix UI | 4.23.1 / 4.3.5 / 1.8.1 |
+| PptxGenJS / react-markdown / remark-gfm | 4.0.1 / 10.1.0 / 4.0.1 |
 | assistant-ui / AG-UI 适配器 / AG-UI | 0.15.38 / 0.1.13 / 1.0.5 |
 | AI SDK / OpenAI / DeepSeek / MCP | 7.0.187 / 4.0.127 / 3.0.93 / 2.0.108 |
 | Drizzle / pg / pg-boss / Better Auth | 0.45.4 / 8.23.1 / 12.40.1 / 1.7.29 |
