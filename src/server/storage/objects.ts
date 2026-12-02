@@ -3,7 +3,8 @@ import { db, type Transaction } from "../db";
 import { artifactVersions, assets, pendingObjects } from "../db/schema";
 import { HttpError } from "../dal";
 import { openStorage } from "./config";
-import { sha256 } from "./s3";
+import { sha256, type StorageDriver } from "./s3";
+import { withStorageLock } from "./backup-lock";
 
 export const jsonLimit = 1024 * 1024;
 export const imageLimit = 5 * 1024 * 1024;
@@ -37,15 +38,24 @@ export async function commitObject(tx: Transaction, pendingId: string) {
 export async function readObject(row: { storageId: string; objectKey: string; hash: string }, maxBytes: number, signal?: AbortSignal) {
   const driver = await openStorage(row.storageId);
   try {
-    const bytes = await driver.get(row.objectKey, maxBytes, signal);
-    if (sha256(bytes) !== row.hash) throw new Error("Stored object hash mismatch");
-    return bytes;
+    return await checkedObject(driver, row, maxBytes, signal);
   } finally {
     driver.close();
   }
 }
 
+export async function checkedObject(driver: StorageDriver, row: { objectKey: string; hash: string }, maxBytes: number, signal?: AbortSignal) {
+  const bytes = await driver.get(row.objectKey, maxBytes, signal);
+  if (sha256(bytes) !== row.hash) throw new Error("Stored object hash mismatch");
+  return bytes;
+}
+
 export async function cleanOrphans(limit = 100) {
+  const result = await withStorageLock("exclusive", async (_client, signal) => cleanExpiredObjects(limit, signal));
+  return result ?? { scanned: 0, cleaned: 0 };
+}
+
+async function cleanExpiredObjects(limit: number, signal: AbortSignal) {
   const candidates = await db.transaction(async tx => {
     const due = await tx.select().from(pendingObjects)
       .where(lt(pendingObjects.holdUntil, new Date())).orderBy(pendingObjects.holdUntil).limit(limit).for("update", { skipLocked: true });
@@ -55,6 +65,7 @@ export async function cleanOrphans(limit = 100) {
   });
   let cleaned = 0;
   for (const candidate of candidates) {
+    signal.throwIfAborted();
     let driver;
     try {
       const version = await db.query.artifactVersions.findFirst({
@@ -65,7 +76,8 @@ export async function cleanOrphans(limit = 100) {
       });
       if (!version && !asset) {
         driver = await openStorage(candidate.storageId);
-        await driver.delete(candidate.objectKey);
+        signal.throwIfAborted();
+        await driver.delete(candidate.objectKey, signal);
       }
       await db.delete(pendingObjects).where(eq(pendingObjects.id, candidate.id));
       cleaned++;

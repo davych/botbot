@@ -29,8 +29,8 @@ export async function saveSecret(tx: Transaction, value: unknown) {
   return secret.id;
 }
 
-export async function readSecret(id: string) {
-  const secret = await db.query.secretRefs.findFirst({ where: eq(secretRefs.id, id) });
+export async function readSecret(id: string, database: typeof db | Transaction = db) {
+  const secret = await database.query.secretRefs.findFirst({ where: eq(secretRefs.id, id) });
   if (!secret) throw new Error("Credential reference missing");
   return unseal(secret.ciphertext);
 }

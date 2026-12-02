@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "../db";
+import { db, type Transaction } from "../db";
 import { storageConfigs, storageVersions } from "../db/schema";
 import { HttpError, type Actor } from "../dal";
 import { readSecret, saveSecret } from "../secrets";
 import { sha256, StorageDriver } from "./s3";
+import { storageBackupLock } from "./backup-lock";
 
 const credentialInput = z.object({ accessKeyId: z.string().min(3).max(300), secretAccessKey: z.string().min(8).max(500) });
 export const storageInput = z.object({
@@ -68,6 +69,10 @@ export async function rotateStorage(who: Actor, versionId: string, input: unknow
   requireAdmin(who);
   const credentials = credentialInput.parse(input);
   await db.transaction(async tx => {
+    const { rows } = await tx.execute<{ locked: boolean }>(
+      sql`select pg_try_advisory_xact_lock(${storageBackupLock}::bigint) as locked`,
+    );
+    if (!rows[0].locked) throw new HttpError(409, "对象备份或清理正在运行，请稍后轮换凭据。");
     const secretId = await saveSecret(tx, credentials);
     const [location] = await tx.update(storageVersions).set({ secretId }).where(eq(storageVersions.id, versionId)).returning();
     if (!location) throw new HttpError(404, "找不到存储版本。");
@@ -92,10 +97,10 @@ export async function storageState(who: Actor, id: string, writeEnabled: boolean
   });
 }
 
-export async function openStorage(versionId: string) {
-  const location = await db.query.storageVersions.findFirst({ where: eq(storageVersions.id, versionId) });
+export async function openStorage(versionId: string, database: typeof db | Transaction = db) {
+  const location = await database.query.storageVersions.findFirst({ where: eq(storageVersions.id, versionId) });
   if (!location || !location.readEnabled) throw new HttpError(409, "存储版本不可读。");
-  return new StorageDriver(location, credentialInput.parse(await readSecret(location.secretId)));
+  return new StorageDriver(location, credentialInput.parse(await readSecret(location.secretId, database)));
 }
 
 export async function testStorage(who: Actor, versionId: string) {
