@@ -19,7 +19,7 @@ test.skipIf(process.env.BOTBOT_TEST_RESTORE !== "true")("restored database and p
     .where(and(eq(threads.kind, "private"), isNotNull(threads.ownerId))).limit(1);
   expect(row?.ownerId).toBeTruthy();
   const view = await preview(row.ownerId!, row.artifactId, row.versionId);
-  expect(view.spec.slides.some(slide => slide.image?.assetId === row.assetId)).toBe(true);
+  expect(view.kind === "slide_deck" && view.spec.slides.some(slide => slide.image?.assetId === row.assetId)).toBe(true);
   const image = await assetContent(row.ownerId!, row.assetId);
   expect(sha256(image.bytes)).toBe(row.hash);
   expect(view.versionId).toBe(row.versionId);

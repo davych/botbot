@@ -14,6 +14,10 @@ import { callRemote, remoteTools, type ScopedTool } from "../mcp/config";
 import { prepareRemote } from "./approvals";
 import { remoteToolInput } from "@/shared/contracts/mcp";
 import { generateSlides, scheduleSlides } from "../artifacts/generate";
+import { deliverArtifact } from "../artifacts/delivery";
+import { artifactTools, isArtifactTool } from "@/shared/contracts/artifacts";
+import { listArtifacts, revisionBase, scopedAssets } from "../services/artifacts";
+import { demoArtifact, demoRevision } from "../providers/demo-artifacts";
 import type { JobData } from "../queue";
 import { Cancelled, NeedsAttention, StaleRun, checkRun, claim, emit, finish, requireTaskAccess, saveEvents, type RunningTask } from "./state";
 import { builtInTools, executeLocalTool, readCalls, toolsFor } from "./tools";
@@ -119,7 +123,8 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
       if (calls.length > 0) {
         const saved = await tx.insert(toolCalls).values(calls.map((call, position) => ({ ...call, taskId: task.id, step, position }))).returning();
         for (const call of saved) {
-          const display = Object.hasOwn(builtInTools, call.name) ? builtInTools[call.name as keyof typeof builtInTools].label
+          const display = isArtifactTool(call.name) ? artifactTools[call.name].label : call.name === "read_artifact" ? "读取产物"
+            : Object.hasOwn(builtInTools, call.name) ? builtInTools[call.name as keyof typeof builtInTools].label
             : remote.find(tool => tool.alias === call.name)?.name ?? call.name;
           events.push(
             { type: EventType.TOOL_CALL_START, toolCallId: call.id, toolCallName: display, parentMessageId: id },
@@ -147,11 +152,21 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   const demo = !configured && process.env.BOTBOT_DEMO === "true";
   if (!configured && !demo) throw new HttpError(409, "请在 Bot 中配置模型。");
   const remote = await remoteTools(task);
-  const available = await toolsFor(task, demo, remote);
+  const canCreate = demo || configured?.capabilities.tools === true;
+  const available = await toolsFor(task, demo, remote, canCreate);
   const toolTokens = tokens(Object.keys(available)) + remote.reduce((sum, entry) => sum + tokens(entry.inputSchema), 0);
   const contextWindow = configured?.capabilities.contextWindow ?? 32_768;
   const outputTokens = configured?.capabilities.outputTokens ?? 4096;
-  const { source, system, transcript } = await buildContext(task, contextWindow, outputTokens, toolTokens);
+  const { source, system: context, transcript } = await buildContext(task, contextWindow, outputTokens, toolTokens);
+  const items = canCreate ? (await listArtifacts(task.actorId, task.threadId)).slice(0, 12) : [];
+  const selected = task.options.baseVersionId
+    ?? (demo && demoRevision(source.body) ? items[0]?.versionId : undefined);
+  const materials = await scopedAssets(task.actorId, task.threadId, task.options.assetIds ?? []);
+  const base = demo && selected ? await revisionBase(task.actorId, task.threadId, selected) : undefined;
+  const system = canCreate ? context + "\n\n判断用户想交付什么。普通问答直接回答；用户需要成品时，使用 create_document、create_table 或 create_presentation 中最合适的一个工具。同一次回复发布一件产物。先用 read_artifact 读取修订基准，再提交同一类型与 baseVersionId。只有实际发布后才会显示预览。" +
+    "\n用户引用版本：" + (task.options.baseVersionId ?? "无") +
+    "\n可引用素材：" + JSON.stringify(materials.map(({ id, name, width, height }) => ({ id, name, width, height }))) +
+    "\n当前会话最近产物：" + JSON.stringify(items) : context;
   if (configured && (!configured.capabilities.text || !configured.capabilities.stream ||
       (Object.keys(available).length > 0 && !configured.capabilities.tools))) {
     throw new HttpError(409, "模型欠缺此 Bot 需要的文本流或工具能力。");
@@ -163,7 +178,8 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
       ? remote.find(item => source.body.slice(13).trim() === item.name) : undefined;
     const fixtureCall = fixtureTool ? { name: fixtureTool.alias, input: {} }
       : demo && step === 0 && !source.body.startsWith("/fixture-interrupt")
-        ? { name: "record_task_note", input: { note: source.body.slice(0, 1200) } } : undefined;
+        ? demoArtifact(source.body, materials.map(item => item.id), base)
+          ?? { name: "record_task_note", input: { note: source.body.slice(0, 1200) } } : undefined;
     const model = configured?.model ?? demoModel(fixtureCall ? [] : fixtureSections(source.body), {
       call: fixtureCall, delay: process.env.BOTBOT_TEST_MODEL_DELAY ? Number(process.env.BOTBOT_TEST_MODEL_DELAY) : undefined,
       interrupt: source.body.startsWith("/fixture-interrupt"),
@@ -179,9 +195,12 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
       await finish(boss, task, "succeeded", undefined, { id: checkpoint.messageId, text: checkpoint.text });
       return;
     }
+    const deliveries = pending.filter(call => isArtifactTool(call.name));
+    if (deliveries.length > 1) throw new NeedsAttention("一次回复可发布一件产物，请分别请求。");
     for (const call of pending) {
       signal.throwIfAborted();
       if (call.state === "succeeded" || call.state === "denied") continue;
+      if (isArtifactTool(call.name)) continue;
       const external = remote.find(entry => entry.alias === call.name);
       if (external) {
         const action = await prepareRemote(task, call.id, external.readOnly, external.name);
@@ -207,6 +226,10 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
         await executeLocalTool(task, call.id);
       }
       testCrash("tool");
+    }
+    if (deliveries[0]) {
+      await deliverArtifact(boss, task, deliveries[0], signal);
+      return;
     }
     const results = await readCalls(task.id, step);
     transcript.push({

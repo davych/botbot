@@ -8,7 +8,7 @@ export const taskOptions = z.object({
   requirements: expectations.optional(),
   assetIds: z.array(uuid).max(8).optional(),
 }).strict();
-export type TaskOptions = z.infer<typeof taskOptions>;
+export type TaskOptions = z.infer<typeof taskOptions> & { baseCurrentId?: string };
 export const sendMessageInput = z.object({
   threadId: uuid, clientId: z.string().min(1).max(100), text: z.string().trim().min(1).max(16000),
   options: taskOptions.optional(),

@@ -109,12 +109,15 @@ export const storageVersions = pgTable("storage_config_versions", {
 
 export const artifacts = pgTable("artifacts", {
   id: id(), threadId: uuid("thread_id").notNull().references(() => threads.id),
+  kind: text("kind", { enum: ["document", "table", "slide_deck"] }).notNull().default("slide_deck"),
   title: text("title").notNull(), currentId: uuid("current_id"), createdAt: created(),
-}, t => [index("artifact_thread").on(t.threadId), unique("artifact_thread_scope").on(t.id, t.threadId)]);
+}, t => [index("artifact_thread").on(t.threadId), unique("artifact_thread_scope").on(t.id, t.threadId),
+  check("artifact_kind", sql`${t.kind} in ('document', 'table', 'slide_deck')`)]);
 
 export const artifactVersions = pgTable("artifact_versions", {
   id: id(), artifactId: uuid("artifact_id").notNull().references(() => artifacts.id),
   taskId: uuid("task_id").unique().references(() => tasks.id), version: integer("version").notNull(),
+  title: text("title"),
   schemaVersion: integer("schema_version").notNull().default(1), rendererVersion: integer("renderer_version").notNull().default(1),
   templateVersion: integer("template_version").notNull().default(1), hash: text("hash").notNull(),
   storageId: uuid("storage_id").notNull().references(() => storageVersions.id), objectKey: text("object_key").notNull(),

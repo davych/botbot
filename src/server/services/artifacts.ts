@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import sharp from "sharp";
 import { db, type Transaction } from "../db";
 import { artifactAssets, artifacts, artifactVersions, assets } from "../db/schema";
@@ -7,13 +8,15 @@ import { HttpError, requireThread } from "../dal";
 import { defaultStorage } from "../storage/config";
 import { commitObject, imageLimit, jsonLimit, readObject, stageObject } from "../storage/objects";
 import { slideSpec, type SlideSpec } from "@/shared/contracts/slides";
+import { artifactFormats, documentSpec, tableSpec, type ArtifactContent, type ArtifactKind, type Publication } from "@/shared/contracts/artifacts";
+export type { Publication } from "@/shared/contracts/artifacts";
 import { lockThread } from "../agent/state";
 import { channelEvent } from "./channel-events";
 
 export async function listArtifacts(actorId: string, threadId: string, database: typeof db | Transaction = db) {
   await requireThread(actorId, threadId, database);
   return database.select({
-    id: artifacts.id, title: artifacts.title, versionId: artifacts.currentId, version: artifactVersions.version,
+    id: artifacts.id, kind: artifacts.kind, title: sql<string>`coalesce(${artifactVersions.title}, ${artifacts.title})`, versionId: artifactVersions.id, version: artifactVersions.version,
   }).from(artifacts).innerJoin(artifactVersions, eq(artifacts.currentId, artifactVersions.id))
     .where(eq(artifacts.threadId, threadId)).orderBy(desc(artifacts.createdAt));
 }
@@ -30,32 +33,60 @@ export function assetIds(spec: SlideSpec) {
   return [...new Set(spec.slides.flatMap(slide => slide.image ? [slide.image.assetId] : []))];
 }
 
-export type Publication = { id: string; versionId: string; version: number; title: string };
+export function parseArtifact(kind: ArtifactKind, data: unknown): ArtifactContent {
+  if (kind === "slide_deck") return { kind, spec: slideSpec.parse(data) };
+  if (kind === "table") {
+    const spec = tableSpec.parse(data);
+    if (spec.rows.some(row => row.length !== spec.columns.length)) throw new HttpError(400, "表格的每行必须与列数一致。");
+    return { kind, spec };
+  }
+  const spec = documentSpec.parse(data);
+  // Check the original Markdown as well as rendering it with an inert preview.
+  const pending: unknown[] = [...fromMarkdown(spec.markdown).children];
+  while (pending.length) {
+    const node = pending.pop() as { type: string; url?: string; children?: unknown[] };
+    if (["html", "image", "imageReference"].includes(node.type) ||
+        (node.url && !/^(https?:\/\/|#[\w-])/i.test(node.url))) {
+      throw new HttpError(400, "文档仅支持普通 Markdown 和安全链接，请移除 HTML、外部图片或其他链接。");
+    }
+    if (node.children) pending.push(...node.children);
+  }
+  return { kind, spec };
+}
 
-export async function publishSpec(options: {
-  actorId: string; threadId: string; spec: SlideSpec; intentId?: string; taskId?: string;
-  baseId?: string; storageId?: string; signal?: AbortSignal;
+type PublishOptions = {
+  actorId: string; threadId: string; intentId?: string; taskId?: string;
+  baseId?: string; expectedCurrentId?: string; storageId?: string; signal?: AbortSignal;
   guard?: (tx: Transaction) => Promise<void>;
   committed?: (tx: Transaction, result: Publication) => Promise<void>;
-}): Promise<Publication> {
+};
+
+export function publishSpec(options: PublishOptions & { spec: SlideSpec }) {
+  return publishArtifact({ ...options, content: { kind: "slide_deck", spec: options.spec } });
+}
+
+export async function publishArtifact(options: PublishOptions & { content: ArtifactContent }): Promise<Publication> {
   const { actorId, threadId, taskId, baseId, signal } = options;
-  const spec = slideSpec.parse(options.spec);
-  const referenced = await scopedAssets(actorId, threadId, assetIds(spec));
+  const expectedCurrentId = options.expectedCurrentId ?? baseId;
+  const content = parseArtifact(options.content.kind, options.content.spec);
+  const { spec, kind } = content;
+  const referenced = await scopedAssets(actorId, threadId, content.kind === "slide_deck" ? assetIds(content.spec) : []);
   const prior = taskId ? await db.query.artifactVersions.findFirst({ where: eq(artifactVersions.taskId, taskId) }) : undefined;
   if (prior) {
     const artifact = await db.query.artifacts.findFirst({ where: and(eq(artifacts.threadId, threadId), eq(artifacts.id, prior.artifactId)) });
     if (!artifact) throw new HttpError(404, "找不到产物。");
-    return { id: artifact.id, title: artifact.title, version: prior.version, versionId: prior.id };
+    return { id: artifact.id, title: prior.title ?? artifact.title, version: prior.version, versionId: prior.id };
   }
   const base = baseId ? await db.query.artifactVersions.findFirst({ where: eq(artifactVersions.id, baseId) }) : undefined;
   if (baseId && !base) throw new HttpError(404, "找不到基准版本。");
   if (base) {
     const target = await db.query.artifacts.findFirst({ where: and(eq(artifacts.threadId, threadId), eq(artifacts.id, base.artifactId)) });
     if (!target) throw new HttpError(404, "找不到基准版本。");
-    if (target.currentId !== base.id) throw new HttpError(409, "基准版本已更新，请以当前版本重新生成。");
+    if (target.kind !== kind) throw new HttpError(409, "修订版本需要沿用原产物类型。");
+    if (target.currentId !== expectedCurrentId) throw new HttpError(409, "产物已更新，请重新确认修订版本。");
   }
   const object = await stageObject(options.storageId ?? await defaultStorage(),
-    "slides/" + (options.intentId ?? taskId ?? randomUUID()), Buffer.from(JSON.stringify(spec)), "application/json", signal);
+    (kind === "slide_deck" ? "slides" : kind) + "/" + (options.intentId ?? taskId ?? randomUUID()), Buffer.from(JSON.stringify(spec)), "application/json", signal);
   signal?.throwIfAborted();
   return db.transaction(async tx => {
     await lockThread(tx, threadId);
@@ -63,10 +94,14 @@ export async function publishSpec(options: {
     await requireThread(actorId, threadId, tx);
     const [artifact] = base
       ? await tx.select().from(artifacts).where(and(eq(artifacts.threadId, threadId), eq(artifacts.id, base.artifactId))).for("update")
-      : await tx.insert(artifacts).values({ title: spec.title, threadId }).returning();
-    if (!artifact || (base && artifact.currentId !== base.id)) throw new HttpError(409, "当前版本已更新。");
+      : await tx.insert(artifacts).values({ title: spec.title, kind, threadId }).returning();
+    if (!artifact || (base && artifact.currentId !== expectedCurrentId)) throw new HttpError(409, "当前版本已更新。");
+    const current = artifact.currentId ? await tx.query.artifactVersions.findFirst({
+      where: and(eq(artifactVersions.id, artifact.currentId), eq(artifactVersions.artifactId, artifact.id)),
+    }) : undefined;
+    if (artifact.currentId && !current) throw new Error("Missing current artifact version");
     const [version] = await tx.insert(artifactVersions).values({
-      artifactId: artifact.id, version: (base?.version ?? 0) + 1, taskId,
+      artifactId: artifact.id, version: (current?.version ?? 0) + 1, taskId, title: spec.title,
       storageId: object.storageId, objectKey: object.objectKey, hash: object.hash,
     }).returning();
     if (referenced.length) await tx.insert(artifactAssets).values(referenced.map(asset => ({ versionId: version.id, assetId: asset.id })));
@@ -94,10 +129,20 @@ export async function preview(actorId: string, id: string, versionId?: string) {
   if (current.rendererVersion !== 1 || current.schemaVersion !== 1) throw new HttpError(409, "此版本需要其他渲染器。");
   const refs = await db.select({ id: artifactAssets.assetId }).from(artifactAssets).where(eq(artifactAssets.versionId, current.id));
   const raw = await readObject(current, jsonLimit);
-  const spec = slideSpec.parse(JSON.parse(Buffer.from(raw).toString("utf8")));
-  if (assetIds(spec).sort().join(",") !== refs.map(row => row.id).sort().join(",")) throw new Error("Asset manifest does not match spec");
+  const content = parseArtifact(artifact.kind, JSON.parse(Buffer.from(raw).toString("utf8")));
+  const ids = content.kind === "slide_deck" ? assetIds(content.spec) : [];
+  if (ids.sort().join(",") !== refs.map(row => row.id).sort().join(",")) throw new Error("Asset manifest does not match spec");
   await requireThread(actorId, artifact.threadId);
-  return { id, threadId: artifact.threadId, title: spec.title, currentId: artifact.currentId, versionId: current.id, versions, spec };
+  return { ...content, id, threadId: artifact.threadId, title: content.spec.title,
+    currentId: artifact.currentId, versionId: current.id, versions, download: artifactFormats[content.kind] };
+}
+
+export async function revisionBase(actorId: string, threadId: string, versionId: string) {
+  const [version] = await db.select({ artifactId: artifactVersions.artifactId }).from(artifactVersions)
+    .innerJoin(artifacts, eq(artifacts.id, artifactVersions.artifactId))
+    .where(and(eq(artifactVersions.id, versionId), eq(artifacts.threadId, threadId)));
+  if (!version) throw new HttpError(404, "找不到当前会话的基准版本。");
+  return preview(actorId, version.artifactId, versionId);
 }
 
 export async function assetContent(actorId: string, id: string, signal?: AbortSignal) {

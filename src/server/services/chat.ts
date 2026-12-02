@@ -12,8 +12,12 @@ import { resolveModel } from "../providers/config";
 import { pinConnections } from "../mcp/config";
 import { listArtifacts } from "./artifacts";
 import type { SendMessage } from "@/shared/contracts/chat";
+import { isArtifactTool } from "@/shared/contracts/artifacts";
 
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
+  if (input.options?.artifact && process.env.BOTBOT_DEMO !== "true") {
+    throw new HttpError(400, "请在消息中描述需要交付的内容。");
+  }
   const boss = await webQueue();
   return db.transaction(async tx => {
     await lockThread(tx, input.threadId);
@@ -28,6 +32,11 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     const queued = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.threadId, input.threadId), inArray(tasks.state, openStates))).limit(20);
     if (queued.length === 20) throw new HttpError(429, "会话排队任务已满，请等待已有任务完成。");
+    const baseVersionId = input.options?.baseVersionId;
+    const [base] = baseVersionId ? await tx.select({ currentId: artifacts.currentId }).from(artifactVersions)
+      .innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
+      .where(and(eq(artifactVersions.id, baseVersionId), eq(artifacts.threadId, input.threadId))) : [];
+    if (baseVersionId && !base?.currentId) throw new HttpError(404, "找不到当前会话的基准版本。");
     const [message] = await tx.insert(messages).values({
       threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
     }).returning();
@@ -40,7 +49,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       const [task] = await tx.insert(tasks).values({
         threadId: input.threadId, messageId: message.id, actorId: who.id,
         botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,
-        providerVersionId: model?.providerVersion.id, options: input.options ?? {},
+        providerVersionId: model?.providerVersion.id, options: { ...input.options, ...(base?.currentId ? { baseCurrentId: base.currentId } : {}) },
       }).returning();
       const remote = await pinConnections(tx, task, channelId);
       if (remote && model && !model.modelVersion.capabilities.tools) throw new HttpError(409, "所选模型缺少 MCP 工具调用能力。");
@@ -74,7 +83,8 @@ export async function snapshot(actorId: string, threadId: string) {
     const bots = channelId ? await channelDirectory(channelId, tx) : [];
     const replies = history.flatMap(row => row.replyTaskId ? [row.replyTaskId] : []);
     const published = replies.length ? await tx.select({
-      taskId: artifactVersions.taskId, id: artifacts.id, title: artifacts.title, version: artifactVersions.version, versionId: artifactVersions.id,
+      taskId: artifactVersions.taskId, id: artifacts.id, title: sql<string>`coalesce(${artifactVersions.title}, ${artifacts.title})`,
+      version: artifactVersions.version, versionId: artifactVersions.id,
     }).from(artifactVersions).innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
       .where(inArray(artifactVersions.taskId, replies)) : [];
     const tools = replies.length ? await tx.select({ taskId: toolCalls.taskId, id: toolCalls.id, name: toolCalls.name })
@@ -82,7 +92,7 @@ export async function snapshot(actorId: string, threadId: string) {
     const items = await listArtifacts(actorId, threadId, tx);
     return { thread, history: history.map(row => ({
       ...row, publication: published.find(item => item.taskId === row.replyTaskId),
-      toolSummaries: tools.filter(tool => tool.taskId === row.replyTaskId).map(tool => ({
+      toolSummaries: tools.filter(tool => tool.taskId === row.replyTaskId && !isArtifactTool(tool.name)).map(tool => ({
         id: tool.id, name: tool.name === "record_task_note" ? "整理需求" : tool.name.split("_").slice(2).join("_") || tool.name,
         text: tool.name === "record_task_note" ? "需求已读取" : "调用已完成",
       })),

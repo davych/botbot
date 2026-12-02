@@ -6,13 +6,17 @@ import { db } from "../db";
 import { botTools, taskNotes, toolCalls } from "../db/schema";
 import { checkRun, saveEvents, type RunningTask } from "./state";
 import type { ScopedTool } from "../mcp/config";
+import { artifactTools } from "@/shared/contracts/artifacts";
+import { revisionBase } from "../services/artifacts";
 
 const noteInput = z.object({ note: z.string().trim().min(1).max(1500) }).strict();
 export const builtInTools = {
   record_task_note: { label: "整理需求", description: "把这个任务的明确要求或已作决定记入当前会话。", inputSchema: noteInput },
 } as const;
 
-export async function toolsFor(task: RunningTask, demo: boolean, remote: ScopedTool[]): Promise<ToolSet> {
+const readArtifactInput = z.object({ versionId: z.uuid() }).strict();
+
+export async function toolsFor(task: RunningTask, demo: boolean, remote: ScopedTool[], canCreate: boolean): Promise<ToolSet> {
   const ids = task.botVersionId ? await db.select({ id: botTools.toolId }).from(botTools).where(eq(botTools.botVersionId, task.botVersionId)) : [];
   const allow = new Set(ids.map(row => row.id));
   if (demo) allow.add("record_task_note");
@@ -23,6 +27,12 @@ export async function toolsFor(task: RunningTask, demo: boolean, remote: ScopedT
   for (const entry of remote) {
     declared[entry.alias] = tool({ description: entry.description, inputSchema: jsonSchema(entry.inputSchema) });
   }
+  if (canCreate) {
+    for (const [name, definition] of Object.entries(artifactTools)) {
+      declared[name] = tool({ description: definition.description, inputSchema: definition.inputSchema as z.ZodType<unknown> });
+    }
+    declared.read_artifact = tool({ description: "读取当前会话的指定产物版本，供回答和修订使用。", inputSchema: readArtifactInput });
+  }
   return declared;
 }
 
@@ -31,14 +41,22 @@ export async function readCalls(taskId: string, step: number) {
 }
 
 export async function executeLocalTool(task: RunningTask, id: string) {
+  const pending = await db.query.toolCalls.findFirst({ where: and(eq(toolCalls.id, id), eq(toolCalls.taskId, task.id)) });
+  const reference = pending?.name === "read_artifact"
+    ? await revisionBase(task.actorId, task.threadId, readArtifactInput.parse(pending.args).versionId) : undefined;
   await db.transaction(async tx => {
     await checkRun(tx, task);
     const call = await tx.query.toolCalls.findFirst({ where: eq(toolCalls.id, id) });
     if (!call || call.taskId !== task.id || !["pending", "started"].includes(call.state)) return;
-    if (call.name !== "record_task_note") throw new Error("Tool was not registered");
-    const { note } = noteInput.parse(call.args);
-    await tx.insert(taskNotes).values({ callId: call.id, threadId: task.threadId, note }).onConflictDoNothing();
-    const output = { text: "需求已读取", note };
+    let output: { text: string; note?: string; reference?: unknown };
+    if (reference) {
+      output = { text: "已读取引用版本", reference: { kind: reference.kind, spec: reference.spec, versionId: reference.versionId } };
+    } else {
+      if (call.name !== "record_task_note") throw new Error("Tool was not registered");
+      const { note } = noteInput.parse(call.args);
+      await tx.insert(taskNotes).values({ callId: call.id, threadId: task.threadId, note }).onConflictDoNothing();
+      output = { text: "需求已读取", note };
+    }
     await tx.update(toolCalls).set({ state: "succeeded", output, updatedAt: new Date() }).where(eq(toolCalls.id, call.id));
     await saveEvents(tx, task.id, [{
       type: EventType.TOOL_CALL_RESULT, messageId: call.id + "-result", toolCallId: call.id,

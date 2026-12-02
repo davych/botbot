@@ -20,11 +20,13 @@ afterAll(async () => { await (await webQueue()).stop(); await pool.end(); });
 
 test("direct OpenAI and DeepSeek SDKs sign and parse their own HTTP stream and retain history across a Bot model change", { timeout: 30_000 }, async () => {
   const seen: { path: string | undefined; auth: string | undefined; model: string }[] = [];
+  const declaredTools: string[][] = [];
   const server = createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
     const body = JSON.parse(text);
     seen.push({ path: req.url, auth: req.headers.authorization, model: body.model });
+    declaredTools.push((body.tools ?? []).map((entry: { function: { name: string } }) => entry.function.name));
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     function send(delta: object, finish_reason: string | null) {
       res.write("data: " + JSON.stringify({
@@ -32,8 +34,15 @@ test("direct OpenAI and DeepSeek SDKs sign and parse their own HTTP stream and r
         choices: [{ index: 0, delta, finish_reason }],
       }) + "\n\n");
     }
-    send({ role: "assistant", content: "OK" }, null);
-    send({}, "stop");
+    if (body.messages.at(-1)?.content?.includes("请写一份 Provider 活动通知")) {
+      const args = JSON.stringify({ spec: { schemaVersion: 1, title: "Provider 活动通知", markdown: "## 活动安排\n\n周六 14:00 在社区教室集合。" } });
+      send({ role: "assistant", tool_calls: [{ index: 0, id: "artifact-call", type: "function", function: { name: "create_document", arguments: args.slice(0, 45) } }] }, null);
+      send({ tool_calls: [{ index: 0, function: { arguments: args.slice(45) } }] }, null);
+      send({}, "tool_calls");
+    } else {
+      send({ role: "assistant", content: "OK" }, null);
+      send({}, "stop");
+    }
     res.end("data: [DONE]\n\n");
   });
   server.listen(0, "127.0.0.1");
@@ -52,7 +61,7 @@ test("direct OpenAI and DeepSeek SDKs sign and parse their own HTTP stream and r
     const profiles = [];
     for (const kind of ["openai", "deepseek"] as const) {
       const connection = await putProvider(admin, providerInput.parse({ kind, name: kind, apiKey: "fixture-" + kind, endpoint: origin + "/" + kind }));
-      const model = await putModel(admin, modelInput.parse({ name: kind, providerId: connection.id, modelId: kind + "-stream-fixture", capabilities: {} }));
+      const model = await putModel(admin, modelInput.parse({ name: kind, providerId: connection.id, modelId: kind + "-stream-fixture", capabilities: { tools: true } }));
       expect(await probeModel(admin, model.id)).toEqual({ textAndStream: true });
       profiles.push(model);
     }
@@ -73,19 +82,33 @@ test("direct OpenAI and DeepSeek SDKs sign and parse their own HTTP stream and r
     }));
     const artifact = await publishSpec({ actorId: admin.id, threadId: thread.id, spec: demoSpec, storageId: storage.versionId });
     const boss = await webQueue();
-    for (const [index, profile] of profiles.entries()) {
-      if (index > 0) await saveBot(admin, botInput.parse({ ...props, id: bot.id, modelId: profile.id }));
-      const sent = await submit(admin, { threadId: thread.id, text: "Provider fixture " + index, clientId: randomUUID() });
+    async function run(text: string) {
+      const sent = await submit(admin, { threadId: thread.id, text, clientId: randomUUID() });
       const taskId = sent.tasks[0].id;
+      await db.update(tasks).set({ storageVersionId: storage.versionId }).where(eq(tasks.id, taskId));
       const row = await db.query.tasks.findFirst({ where: eq(tasks.id, taskId) });
       await boss.cancel(queueName, row!.jobId!);
       await runJob(boss, { id: row!.jobId!, name: queueName, data: { taskId }, retryCount: 0,
         expireInSeconds: 600, heartbeatSeconds: 12, signal: new AbortController().signal });
       expect((await db.query.tasks.findFirst({ where: eq(tasks.id, taskId) }))?.state).toBe("succeeded");
     }
+    await run("Provider fixture 0");
+    await saveBot(admin, botInput.parse({ ...props, id: bot.id, modelId: profiles[1].id }));
+    await run("Provider fixture 1");
     expect((await snapshot(admin.id, thread.id)).history.map(row => row.body)).toEqual(["Provider fixture 0", "OK", "Provider fixture 1", "OK"]);
     expect((await preview(admin.id, artifact.id)).versionId).toBe(artifact.versionId);
     expect(seen.slice(2).map(row => row.auth)).toEqual(["Bearer fixture-openai", "Bearer fixture-deepseek"]);
+    for (const profile of profiles) {
+      await saveBot(admin, botInput.parse({ ...props, id: bot.id, modelId: profile.id }));
+      await run("请写一份 Provider 活动通知");
+      expect(declaredTools.at(-1)).toContain("create_document");
+      const history = (await snapshot(admin.id, thread.id)).history;
+      const published = history.at(-1)?.publication;
+      expect(published).toMatchObject({ title: "Provider 活动通知", version: 1 });
+      expect(await preview(admin.id, published!.id, published!.versionId)).toMatchObject({
+        kind: "document", spec: { markdown: expect.stringContaining("周六 14:00") },
+      });
+    }
   } finally {
     server.closeAllConnections();
     server.close();
