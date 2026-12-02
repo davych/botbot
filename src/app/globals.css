@@ -83,6 +83,7 @@ label { display: grid; gap: .35rem; font-size: .9rem; font-weight: 600; }
 .tool { margin: .5rem 0; padding: .4rem .65rem; font-size: .84rem; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; width: fit-content; max-width: 100%; }
 .composer { display: flex; align-items: end; gap: .5rem; padding: .75rem max(1rem, calc((100% - 47rem) / 2)) 1.25rem; border-top: 1px solid var(--line); }
 .composer textarea { resize: none; }
+.composer .primary { flex-shrink: 0; white-space: nowrap; min-width: 4rem; }
 .run-actions { display: flex; gap: .65rem; align-items: center; justify-content: end; padding: .25rem max(1rem, calc((100% - 47rem) / 2)); color: var(--muted); font-size: .85rem; }
 .artifact-strip { margin: 0; padding: .65rem 1.5rem; border-bottom: 1px solid var(--line); list-style: none; display: flex; gap: .6rem; flex-wrap: wrap; font-size: .9rem; }
 .artifact-strip a { display: block; padding: .45rem .65rem; background: var(--selected); border-radius: 6px; }

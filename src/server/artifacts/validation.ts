@@ -55,16 +55,19 @@ export async function verifySlides(task: RunningTask, id: string, spec: SlideSpe
           const box = node.getBoundingClientRect();
           const img = node instanceof HTMLImageElement;
           const element = node.dataset.check || node.tagName.toLowerCase();
-          const visible = (bounds: DOMRect) => bounds.left >= region.left - 2 && bounds.right <= region.right + 2 &&
-            bounds.top >= region.top - 2 && bounds.bottom <= region.bottom + 2;
           if (img && (!node.complete || node.naturalWidth < 1)) {
             findings.push({ code: "image_render", page: pageNumber, element, detail: "图片未成功显示。" });
           }
           const text = node.matches("h1, p, th, td") ? document.createRange() : null;
           text?.selectNodeContents(node);
+          let outside = false;
+          for (const bounds of text ? [box, text.getBoundingClientRect()] : [box]) {
+            if (bounds.left < region.left - 2 || bounds.right > region.right + 2 ||
+                bounds.top < region.top - 2 || bounds.bottom > region.bottom + 2) outside = true;
+          }
           const overflow = node.classList.contains("slide-main") &&
             (node.scrollWidth > node.clientWidth + 3 || node.scrollHeight > node.clientHeight + 3);
-          if (!visible(box) || overflow || (text && !visible(text.getBoundingClientRect()))) {
+          if (outside || overflow) {
             findings.push({ code: "overflow", page: pageNumber, element, detail: "元素超出幻灯片内容区。" });
           }
         }
