@@ -9,6 +9,12 @@ import { HttpError } from "../dal";
 import { demoModel, fixtureSections } from "../providers/demo";
 import { pinnedModel } from "../providers/model";
 import { buildContext } from "./context";
+import { tokens } from "./summary";
+import { callRemote, remoteTools, type ScopedTool } from "../mcp/config";
+import { prepareRemote } from "./approvals";
+import { remoteToolInput } from "@/shared/contracts/mcp";
+import { generateSlides, scheduleSlides } from "../artifacts/generate";
+import type { JobData } from "../queue";
 import { Cancelled, NeedsAttention, StaleRun, checkRun, claim, emit, finish, requireTaskAccess, saveEvents, type RunningTask } from "./state";
 import { builtInTools, executeLocalTool, readCalls, toolsFor } from "./tools";
 
@@ -46,7 +52,7 @@ function modelReplyOptions(model: LanguageModel, tools: ToolSet, system: string,
   return { model, tools, system, messages: transcript, abortSignal: signal, maxOutputTokens, maxRetries: 0, onError: () => {} };
 }
 
-async function runModelStep(task: RunningTask, step: number, options: ReturnType<typeof modelReplyOptions>, secret?: string) {
+async function runModelStep(task: RunningTask, step: number, options: ReturnType<typeof modelReplyOptions>, remote: ScopedTool[], secret?: string) {
   const response = streamText(options);
   const id = randomUUID();
   let body = "";
@@ -113,7 +119,8 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
       if (calls.length > 0) {
         const saved = await tx.insert(toolCalls).values(calls.map((call, position) => ({ ...call, taskId: task.id, step, position }))).returning();
         for (const call of saved) {
-          const display = call.name in builtInTools ? builtInTools[call.name as keyof typeof builtInTools].label : call.name;
+          const display = Object.hasOwn(builtInTools, call.name) ? builtInTools[call.name as keyof typeof builtInTools].label
+            : remote.find(tool => tool.alias === call.name)?.name ?? call.name;
           events.push(
             { type: EventType.TOOL_CALL_START, toolCallId: call.id, toolCallName: display, parentMessageId: id },
             { type: EventType.TOOL_CALL_ARGS, toolCallId: call.id, delta: "{}" },
@@ -139,8 +146,12 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
     ? await pinnedModel(task.modelVersionId, task.providerVersionId) : null;
   const demo = !configured && process.env.BOTBOT_DEMO === "true";
   if (!configured && !demo) throw new HttpError(409, "请在 Bot 中配置模型。");
-  const { source, system, transcript } = await buildContext(task);
-  const available = await toolsFor(task, demo);
+  const remote = await remoteTools(task);
+  const available = await toolsFor(task, demo, remote);
+  const toolTokens = tokens(Object.keys(available)) + remote.reduce((sum, entry) => sum + tokens(entry.inputSchema), 0);
+  const contextWindow = configured?.capabilities.contextWindow ?? 32_768;
+  const outputTokens = configured?.capabilities.outputTokens ?? 4096;
+  const { source, system, transcript } = await buildContext(task, contextWindow, outputTokens, toolTokens);
   if (configured && (!configured.capabilities.text || !configured.capabilities.stream ||
       (Object.keys(available).length > 0 && !configured.capabilities.tools))) {
     throw new HttpError(409, "模型欠缺此 Bot 需要的文本流或工具能力。");
@@ -148,15 +159,21 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   for (let step = 0; step < maxSteps; step++) {
     signal.throwIfAborted();
     await requireTaskAccess(task);
-    const fixtureCall = demo && step === 0 && !source.body.startsWith("/fixture-interrupt")
-      ? { name: "record_task_note", input: { note: source.body.slice(0, 1200) } } : undefined;
+    const fixtureTool = demo && step === 0 && source.body.startsWith("/fixture-mcp ")
+      ? remote.find(item => source.body.slice(13).trim() === item.name) : undefined;
+    const fixtureCall = fixtureTool ? { name: fixtureTool.alias, input: {} }
+      : demo && step === 0 && !source.body.startsWith("/fixture-interrupt")
+        ? { name: "record_task_note", input: { note: source.body.slice(0, 1200) } } : undefined;
     const model = configured?.model ?? demoModel(fixtureCall ? [] : fixtureSections(source.body), {
       call: fixtureCall, delay: process.env.BOTBOT_TEST_MODEL_DELAY ? Number(process.env.BOTBOT_TEST_MODEL_DELAY) : undefined,
       interrupt: source.body.startsWith("/fixture-interrupt"),
     });
     const modelSignal = AbortSignal.any([signal, AbortSignal.timeout(configured?.timeoutMs ?? 60_000)]);
+    if (tokens(system) + tokens(transcript) + toolTokens + outputTokens > contextWindow) {
+      throw new NeedsAttention("当前材料超过模型上下文额度，请缩短请求或选择更大的模型窗口。");
+    }
     const checkpoint = await db.query.checkpoints.findFirst({ where: and(eq(checkpoints.taskId, task.id), eq(checkpoints.step, step)) })
-      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, transcript, modelSignal, configured?.capabilities.outputTokens), configured?.apiKey);
+      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, transcript, modelSignal, outputTokens), remote, configured?.apiKey);
     const pending = await readCalls(task.id, step);
     if (!pending.length) {
       await finish(boss, task, "succeeded", undefined, { id: checkpoint.messageId, text: checkpoint.text });
@@ -164,10 +181,32 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
     }
     for (const call of pending) {
       signal.throwIfAborted();
-      if (call.state !== "succeeded") {
+      if (call.state === "succeeded" || call.state === "denied") continue;
+      const external = remote.find(entry => entry.alias === call.name);
+      if (external) {
+        const action = await prepareRemote(task, call.id, external.readOnly, external.name);
+        if (action === "wait") return;
+        if (action === "unknown") throw new NeedsAttention("上次 MCP 写操作结果不明，请查看远程系统状态。");
+        if (action === "execute") {
+          const parsed = remoteToolInput.parse({ name: external.name, input: call.args });
+          const text = await callRemote(task, call.name, parsed.input, signal).catch((error: unknown) => {
+            if (signal.aborted || error instanceof HttpError) throw error;
+            throw new NeedsAttention(external.readOnly ? "MCP 只读调用失败。" : "MCP 写操作结果不明，请查看远程系统状态。");
+          });
+          await db.transaction(async tx => {
+            await checkRun(tx, task);
+            await tx.update(toolCalls).set({ state: "succeeded", output: { text }, updatedAt: new Date() }).where(eq(toolCalls.id, call.id));
+            await saveEvents(tx, task.id, [{
+              type: EventType.TOOL_CALL_RESULT, messageId: call.id + "-result", toolCallId: call.id, role: "tool", content: text,
+            }]);
+          });
+        }
+      } else if (call.name.startsWith("mcp_")) {
+        throw new NeedsAttention("MCP 连接已被停用。");
+      } else {
         await executeLocalTool(task, call.id);
-        testCrash("tool");
       }
+      testCrash("tool");
     }
     const results = await readCalls(task.id, step);
     transcript.push({
@@ -187,13 +226,15 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   await finish(boss, task, "needs_attention", "已达到任务的模型步数上限。");
 }
 
-export async function runJob(boss: PgBoss, job: Job<{ taskId: string }>) {
-  const task = await claim(job.data.taskId, job.id);
+export async function runJob(boss: PgBoss, job: Job<JobData>) {
+  const task = await claim(boss, job.data, job.id);
   if (!task) return;
   const guard = guardTask(task, job.signal);
   try {
     if (task.state === "cancel_requested") throw new Cancelled();
-    await execute(task, guard.signal, boss);
+    if (job.data.stage === "slides") await generateSlides(boss, task, guard.signal);
+    else if (task.options.artifact === "slide_deck") await scheduleSlides(boss, task);
+    else await execute(task, guard.signal, boss);
   } catch (error) {
     if (error instanceof StaleRun || job.signal.aborted) return;
     const cause = guard.signal.aborted ? guard.signal.reason : error;

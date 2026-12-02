@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { message, post, request } from "./api";
+import { ConnectionsPanel } from "./connections";
 
 export type Channel = { id: string; threadId: string; name: string; description: string; ownerId: string };
 export type Invite = { id: string; channelId: string; name: string; from: string };
@@ -130,6 +131,7 @@ export function ChannelSettings({ channelId, bindable, onChanged, onLeave }: {
         <span>@{bot.name}</span>
         {details.canManage && <button className="quiet" disabled={busy} onClick={() => void send({ action: "unbind", botId: bot.id }, "Bot 已移除。")}>移除 Bot</button>}
       </li>)}</ul>
+      {details.canManage && <ConnectionsPanel scope="channel" channelId={channelId} onSaved={onChanged} />}
     </>}
   </section>;
 }

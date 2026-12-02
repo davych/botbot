@@ -35,25 +35,30 @@ async function* frames(source: ReadableStream<Uint8Array>) {
 
 export class PlatformAgUiAgent extends AbstractAgent {
   activeTask: string | undefined;
-  submission: ((text: string) => { options?: TaskOptions; botIds?: string[] }) | undefined;
+  resumeAfter = 0;
+  submission: ((text: string) => { options?: TaskOptions; botIds?: string[]; mentions?: string[] }) | undefined;
   onActivity: ((activity: Activity | undefined) => void) | undefined;
   onSettled: (() => void) | undefined;
+  onSubmitted: (() => void) | undefined;
 
   run(input: RunAgentInput) { return this.subscribeToTask(input, true); }
   protected connect(input: RunAgentInput) { return this.subscribeToTask(input, false); }
 
-  async cancel() {
-    if (!this.activeTask) return;
-    const response = await fetch("/api/tasks/" + this.activeTask + "/cancel", { method: "POST" });
+  async cancel(taskId: string) {
+    const response = await fetch("/api/tasks/" + taskId + "/cancel", { method: "POST" });
     if (!response.ok) throw new Error("无法停止任务。");
     const { state } = await response.json();
-    this.onActivity?.({ id: this.activeTask, state });
+    if (state === "cancel_requested") this.onActivity?.({ id: taskId, state });
+    else { this.onActivity?.(undefined); this.onSettled?.(); }
   }
 
   private async send(input: RunAgentInput, signal: AbortSignal): Promise<string | undefined> {
     const last = input.messages.at(-1);
     const text = last?.role === "user" && typeof last.content === "string" ? last.content : "";
-    const body = JSON.stringify({ ...input, messages: input.messages.slice(-1), forwardedProps: this.submission?.(text) });
+    const submission = this.submission?.(text);
+    const prefix = submission?.mentions?.filter(mention => !text.includes(mention)).join(" ");
+    const messages = last?.role === "user" && prefix ? [{ ...last, content: prefix + " " + text }] : input.messages.slice(-1);
+    const body = JSON.stringify({ ...input, messages, forwardedProps: { options: submission?.options, botIds: submission?.botIds } });
     for (let attempt = 1; ; attempt++) {
       try {
         const response = await fetch("/api/ag-ui", {
@@ -61,7 +66,7 @@ export class PlatformAgUiAgent extends AbstractAgent {
           body, signal, cache: "no-store",
         });
         const result = await response.json();
-        if (response.ok) return result.tasks[0]?.id;
+        if (response.ok) { this.onSubmitted?.(); return result.tasks[0]?.id; }
         if (response.status < 500) throw new ClientError(result.error ?? "消息发送失败。");
       } catch (error) {
         if (signal.aborted || error instanceof ClientError || attempt >= 3) throw error;
@@ -85,11 +90,12 @@ export class PlatformAgUiAgent extends AbstractAgent {
         }
         this.activeTask = taskId;
         this.onActivity?.({ id: taskId, state: "queued" });
-        let after = 0;
+        let after = submit ? 0 : this.resumeAfter;
         let started = false;
         let attempts = 0;
         let terminal = false;
         const openText = new Set<string>();
+        const seenTools = new Set<string>();
         while (!controller.signal.aborted && !terminal) {
           try {
             const response = await fetch("/api/tasks/" + taskId + "/events?afterSeq=" + after, {
@@ -117,6 +123,8 @@ export class PlatformAgUiAgent extends AbstractAgent {
               }
               if (event.type === EventType.TEXT_MESSAGE_START) openText.add(event.messageId);
               if (event.type === EventType.TEXT_MESSAGE_END) openText.delete(event.messageId);
+              if (event.type === EventType.TOOL_CALL_START) seenTools.add(event.toolCallId);
+              if (event.type === EventType.TOOL_CALL_RESULT && !seenTools.has(event.toolCallId)) continue;
               if (event.type === EventType.STATE_SNAPSHOT && typeof event.snapshot?.state === "string") {
                 this.onActivity?.({ id: taskId, state: event.snapshot.state });
               }

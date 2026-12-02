@@ -22,6 +22,10 @@ test("idempotent send, reload resumes with GET, cancellation reaches a running j
 
   const ongoing = await context.request.post(url, { data: { text: "这个任务允许停止", clientId: randomUUID() } });
   const cancelId = (await ongoing.json()).tasks[0].id;
+  await expect.poll(async () => {
+    const snapshot = await (await context.request.get("/api/threads/" + id)).json();
+    return snapshot.recent.find((row: { id: string }) => row.id === cancelId)?.state;
+  }).toBe("running");
   const cancelled = await context.request.post("/api/tasks/" + cancelId + "/cancel");
   expect(cancelled.ok()).toBe(true);
   await expect.poll(async () => {

@@ -71,14 +71,15 @@ export const tasks = pgTable("agent_tasks", {
   jobId: uuid("job_id"), runId: uuid("run_id"), fence: integer("fence").notNull().default(0),
   startedAt: timestamp("started_at", { withTimezone: true }), detail: text("detail"),
   options: jsonb("options").$type<import("@/shared/contracts/chat").TaskOptions>().notNull().default({}),
-  state: text("state", { enum: ["queued", "running", "waiting_approval", "succeeded", "failed", "cancel_requested", "cancelled", "needs_attention"] }).notNull().default("queued"),
+  storageVersionId: uuid("storage_version_id").references((): AnyPgColumn => storageVersions.id),
+  state: text("state", { enum: ["queued", "running", "waiting_approval", "waiting_tool", "succeeded", "failed", "cancel_requested", "cancelled", "needs_attention"] }).notNull().default("queued"),
   createdAt: created(), updatedAt: updated(),
 }, t => [
   foreignKey({ columns: [t.messageId, t.threadId], foreignColumns: [messages.id, messages.threadId] }),
   unique("task_thread_scope").on(t.id, t.threadId),
   unique("task_message_target").on(t.messageId, t.botId).nullsNotDistinct(),
   index("task_thread").on(t.threadId, t.createdAt),
-  uniqueIndex("task_one_running").on(t.threadId).where(sql`${t.state} in ('running','waiting_approval','cancel_requested')`),
+  uniqueIndex("task_one_running").on(t.threadId).where(sql`${t.state} in ('running','waiting_approval','waiting_tool','cancel_requested')`),
 ]);
 
 export const taskEvents = pgTable("task_events", {
@@ -276,3 +277,63 @@ export const channelEvents = pgTable("channel_events", {
   kind: text("kind", { enum: ["member", "bot", "message", "task", "artifact"] }).notNull(),
   subjectId: text("subject_id"), state: text("state"), version: integer("version").notNull().default(1), createdAt: created(),
 }, t => [index("channel_event_cursor").on(t.channelId, t.seq)]);
+
+export const mcpConnections = pgTable("mcp_connections", {
+  id: id(), name: text("name").notNull(),
+  scope: text("scope", { enum: ["private", "channel", "system"] }).notNull(),
+  ownerId: text("owner_id").notNull().references(() => user.id),
+  channelId: uuid("channel_id").references(() => channels.id),
+  currentId: uuid("current_id"), enabled: boolean("enabled").notNull().default(true), createdAt: created(),
+}, t => [check("mcp_channel_scope", sql`(${t.scope} = 'channel') = (${t.channelId} IS NOT NULL)`),
+  index("mcp_owner_scope").on(t.ownerId, t.scope), index("mcp_channel").on(t.channelId)]);
+
+export const mcpVersions = pgTable("mcp_connection_versions", {
+  id: id(), connectionId: uuid("connection_id").notNull().references(() => mcpConnections.id),
+  version: integer("version").notNull(), url: text("url").notNull(),
+  secretId: uuid("secret_id").references(() => secretRefs.id),
+  authKind: text("auth_kind", { enum: ["none", "bearer", "api-key"] }).notNull(),
+  tools: jsonb("tools").$type<import("@/shared/contracts/mcp").RemoteTool[]>().notNull(),
+  createdAt: created(),
+}, t => [unique("mcp_version_number").on(t.connectionId, t.version), unique("mcp_version_scope").on(t.connectionId, t.id)]);
+
+export const botMcp = pgTable("bot_mcp_bindings", {
+  botVersionId: uuid("bot_version_id").notNull().references(() => botVersions.id),
+  connectionId: uuid("connection_id").notNull().references(() => mcpConnections.id),
+}, t => [unique("bot_mcp_unique").on(t.botVersionId, t.connectionId)]);
+
+export const taskMcp = pgTable("task_mcp_pins", {
+  taskId: uuid("task_id").notNull().references(() => tasks.id),
+  versionId: uuid("version_id").notNull().references(() => mcpVersions.id),
+}, t => [unique("task_mcp_unique").on(t.taskId, t.versionId)]);
+
+export const toolApprovals = pgTable("tool_approvals", {
+  id: id(), taskId: uuid("task_id").notNull().references(() => tasks.id),
+  callId: uuid("call_id").notNull().unique().references(() => toolCalls.id),
+  state: text("state", { enum: ["pending", "approved", "denied"] }).notNull().default("pending"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: created(), updatedAt: updated(),
+}, t => [index("task_approval_state").on(t.taskId, t.state)]);
+
+export type ThreadSummary = { goals: string[]; constraints: string[]; completed: string[]; pending: string[]; numbers: string[]; artifacts: string[] };
+
+export const threadContexts = pgTable("thread_contexts", {
+  id: id(), threadId: uuid("thread_id").notNull().references(() => threads.id),
+  version: integer("version").notNull(), throughSeq: bigint("through_seq", { mode: "number" }).notNull(),
+  sourceIds: jsonb("source_ids").$type<string[]>().notNull(), summary: jsonb("summary").$type<ThreadSummary>().notNull(),
+  createdAt: created(),
+}, t => [unique("thread_summary_version").on(t.threadId, t.version), unique("thread_summary_coverage").on(t.threadId, t.throughSeq)]);
+
+export const userBotMemories = pgTable("user_bot_memories", {
+  id: id(), userId: text("user_id").notNull().references(() => user.id),
+  botId: uuid("bot_id").notNull().references(() => bots.id), text: text("text").notNull(),
+  sourceId: uuid("source_id").notNull().references(() => threads.id),
+  deleted: boolean("deleted").notNull().default(false), createdAt: created(), updatedAt: updated(),
+}, t => [index("memory_private_scope").on(t.userId, t.botId, t.deleted)]);
+
+export const slideDrafts = pgTable("slide_drafts", {
+  id: id(), taskId: uuid("task_id").notNull().references(() => tasks.id),
+  attempt: integer("attempt").notNull(), status: text("status", { enum: ["candidate", "invalid", "ready"] }).notNull(),
+  spec: jsonb("spec").$type<import("@/shared/contracts/slides").SlideSpec>(),
+  checks: jsonb("checks").$type<import("@/shared/contracts/slides").SlideCheck[]>().notNull().default([]),
+  screenshotHash: text("screenshot_hash"), createdAt: created(),
+}, t => [unique("slide_draft_attempt").on(t.taskId, t.attempt), check("slide_repair_limit", sql`${t.attempt} between 0 and 2`)]);

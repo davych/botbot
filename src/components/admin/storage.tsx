@@ -34,13 +34,17 @@ export function StoragePanel() {
     <div className="settings-heading"><h2 id="storage-title">对象存储</h2><p className="muted">管理私有桶和新产物的默认写入位置。</p></div>
     <ul className="settings-list">
       {rows.map(row => <li key={row.id}>
-        <div><strong>{row.name}</strong><p className="muted">{row.kind.toUpperCase()} · {row.bucket} · {row.defaultWrite ? "默认写入" : "可选"}</p></div>
+        <div><strong>{row.name}</strong><p className="muted">{row.kind.toUpperCase()} · {row.bucket} · {row.defaultWrite ? "默认写入" : row.writeEnabled ? "可选" : "暂停写入"}</p></div>
         <div className="row-actions">
           <button className="quiet" disabled={busy} onClick={() => { setEditing(row); setKind(row.kind); }}>编辑</button>
           <button className="quiet" disabled={busy} onClick={() => void run(async () => {
             const result = await post<Record<string, boolean>>("/api/admin/storage", { action: "test", versionId: row.versionId });
             setStatus(Object.entries(result).map(([key, ok]) => key + " " + (ok ? "通过" : "失败")).join(" · "));
           })}>测试读写</button>
+          <button className="quiet" type="button" disabled={busy} onClick={() => void run(async () => {
+            await post("/api/admin/storage", { action: "write-state", id: row.id, enabled: !row.writeEnabled });
+            setRows(await request("/api/admin/storage"));
+          })}>{row.writeEnabled ? "暂停写入" : "启用写入"}</button>
         </div>
       </li>)}
     </ul>

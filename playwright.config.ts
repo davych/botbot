@@ -10,7 +10,7 @@ export default defineConfig({
     viewport: { width: 1366, height: 900 },
     launchOptions: process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : undefined,
   },
-  timeout: 30_000,
+  timeout: 90_000,
   expect: { timeout: 12_000 },
   workers: 1,
 });

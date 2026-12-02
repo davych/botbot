@@ -35,7 +35,12 @@ export function checkRequirements(spec: SlideSpec, required: Expectations): Slid
   const checks: SlideCheck[] = [];
   if (required.pageCount && spec.slides.length !== required.pageCount) checks.push({ code: "page_count", detail: "页数与要求不一致" });
   if (required.language && spec.language !== required.language) checks.push({ code: "language", detail: "语言与要求不一致" });
-  const content = JSON.stringify(spec.slides);
+  const content = spec.slides.map(slide => {
+    const { image, sources, ...fields } = slide;
+    void image;
+    void sources;
+    return JSON.stringify(fields);
+  }).join(" ");
   for (const section of required.sections ?? []) {
     if (!spec.slides.some(slide => slide.title.includes(section))) checks.push({ code: "section", detail: "缺少章节 " + section });
   }

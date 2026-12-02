@@ -14,6 +14,7 @@ function validateEndpoint(input: z.infer<typeof providerInput>) {
   const demoEndpoint = process.env.BOTBOT_DEMO === "true" ? process.env.BOTBOT_TEST_PROVIDER_ORIGIN : undefined;
   if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
       (endpoint.origin !== new URL(apiEndpoints[input.kind]).origin && endpoint.origin !== demoEndpoint) ||
+      (endpoint.origin !== demoEndpoint && !["/", "/v1", "/v1/"].includes(endpoint.pathname)) ||
       (endpoint.protocol !== "https:" && endpoint.origin !== demoEndpoint)) {
     throw new HttpError(400, "该类型只接受官方 API 地址。");
   }

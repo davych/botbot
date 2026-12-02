@@ -15,6 +15,13 @@ test("private MinIO preview keeps immutable old versions and denies another acco
     expect(me.actor.role).toBe("user");
     expect((await context.request.get("/api/admin/storage")).status()).toBe(403);
     const threadId = me.threads[0].id;
+    const bot = await (await context.request.post("/api/bots", { data: { name: "私有验收 Bot", description: "个人偏好验证" } })).json();
+    const privateThread = await (await context.request.post("/api/threads", { data: { botId: bot.id } })).json();
+    const memory = await context.request.post("/api/memories", { data: { action: "save", threadId: privateThread.id, text: "只在私聊使用这个偏好。" } });
+    expect(memory.status()).toBe(200);
+    const task = await context.request.post("/api/threads/" + privateThread.id + "/messages", { data: { text: "私聊验收", clientId: randomUUID() } });
+    expect(task.status()).toBe(202);
+    const { tasks } = await task.json();
     const bytes = await sharp({ create: { width: 240, height: 160, channels: 3, background: "#3b664b" } }).png().toBuffer();
     const upload = await context.request.post("/api/threads/" + threadId + "/assets", {
       multipart: { file: { name: "activity.png", mimeType: "image/png", buffer: bytes } },
@@ -42,6 +49,8 @@ test("private MinIO preview keeps immutable old versions and denies another acco
       expect((await stranger.request.get("/api/threads/" + threadId)).status()).toBe(404);
       expect((await stranger.request.get("/api/artifacts/" + one.id)).status()).toBe(404);
       expect((await stranger.request.get("/api/assets/" + asset.id + "/content")).status()).toBe(404);
+      expect((await stranger.request.get("/api/memories?thread=" + privateThread.id)).status()).toBe(404);
+      expect((await stranger.request.get("/api/tasks/" + tasks[0].id + "/events")).status()).toBe(404);
     } finally { await stranger.close(); }
   } finally { await admin.close(); }
 });

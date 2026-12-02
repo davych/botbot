@@ -2,17 +2,18 @@
 
 import { useState } from "react";
 import { message, post, request } from "./api";
+import { ConnectionsPanel, type Connection } from "./connections";
 
 export type ModelChoice = { id: string; name: string; provider: string; modelId: string };
 export type OwnBot = {
   id: string; name: string; kind: "private" | "system"; published: boolean; enabled: boolean;
   current: { description: string; soul: string; modelId: string | null; version: number };
-  skills: string[]; tools: string[];
+  skills: string[]; tools: string[]; mcpIds: string[];
 };
 export type SharedBot = { id: string; name: string; description: string };
 export type BotSettings = {
   bots: OwnBot[]; system: SharedBot[]; models: ModelChoice[]; skills: { id: string; name: string; version: number }[];
-  tools: { id: string; name: string }[]; demo: boolean;
+  tools: { id: string; name: string }[]; demo: boolean; mcp: Connection[];
 };
 
 export function BotPanel({ settings, admin, reload, open }: {
@@ -60,7 +61,7 @@ export function BotPanel({ settings, admin, reload, open }: {
           await post("/api/bots", {
             id: editing?.id, name: data.get("name"), kind, description: data.get("description"), soul: data.get("soul"),
             modelId: data.get("modelId") || null, published: data.has("published"), enabled: data.has("enabled"),
-            skills: data.getAll("skill"), tools: data.getAll("tool"),
+            skills: data.getAll("skill"), tools: data.getAll("tool"), mcpIds: data.getAll("mcp"),
           });
           element.reset();
           setEditing(undefined);
@@ -90,11 +91,15 @@ export function BotPanel({ settings, admin, reload, open }: {
           <label className="check" key={skill.id}><input name="skill" value={skill.id} type="checkbox" defaultChecked={editing?.skills.includes(skill.id)} />{skill.name} · v{skill.version}</label>)}</fieldset>}
         {!!settings.tools.length && <fieldset><legend>工具</legend>{settings.tools.map(tool =>
           <label className="check" key={tool.id}><input name="tool" value={tool.id} type="checkbox" defaultChecked={editing?.tools.includes(tool.id)} />{tool.name}</label>)}</fieldset>}
+        {settings.mcp.some(row => row.enabled && row.scope === kind) &&
+          <fieldset><legend>MCP 连接</legend>{settings.mcp.filter(row => row.enabled && row.scope === kind).map(row =>
+            <label className="check" key={row.id}><input name="mcp" value={row.id} type="checkbox" defaultChecked={editing?.mcpIds.includes(row.id)} />{row.name}</label>)}</fieldset>}
         <div className="row-actions">
           <button className="primary" disabled={busy}>{busy ? "处理中…" : editing ? "保存 Bot 版本" : "创建 Bot"}</button>
           {editing && <button className="quiet" type="button" onClick={() => { setEditing(undefined); setKind("private"); }}>取消编辑</button>}
         </div>
       </form>
+      <ConnectionsPanel scope="private" onSaved={reload} />
     </section>
     <section className="settings-section">
       <div className="settings-heading"><h2>系统 Bot</h2><p className="muted">已发布并可用的 Bot。</p></div>

@@ -47,8 +47,13 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
     {!data && !error && <p className="preview-status" role="status">正在读取预览…</p>}
     {data && selected && <div className="preview-layout">
       <nav className="preview-pages" aria-label="幻灯片目录">
-        {data.spec.slides.map((slide, index) => <button type="button" aria-current={page === index ? "page" : undefined}
-          key={index} onClick={() => setPage(index)}><span>{index + 1}</span>{slide.title}</button>)}
+        {data.spec.slides.map((slide, index) => <div className="preview-page-item" key={index}>
+          <div className="slide-thumbnail" aria-hidden="true"><SlideRenderer slide={{ ...slide, image: undefined }}
+            theme={data.spec.theme} page={index + 1} total={data.spec.slides.length} assetUrl={() => ""} /></div>
+          <button type="button" aria-current={page === index ? "page" : undefined} onClick={() => setPage(index)}>
+            <span className="page-label"><small>{index + 1}</small>{slide.title}</span>
+          </button>
+        </div>)}
       </nav>
       <section className="preview-work">
         <div className="preview-stage" ref={stage} tabIndex={0} aria-label="幻灯片画布"

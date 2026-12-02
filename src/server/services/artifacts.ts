@@ -10,9 +10,9 @@ import { slideSpec, type SlideSpec } from "@/shared/contracts/slides";
 import { lockThread } from "../agent/state";
 import { channelEvent } from "./channel-events";
 
-export async function listArtifacts(actorId: string, threadId: string) {
-  await requireThread(actorId, threadId);
-  return db.select({
+export async function listArtifacts(actorId: string, threadId: string, database: typeof db | Transaction = db) {
+  await requireThread(actorId, threadId, database);
+  return database.select({
     id: artifacts.id, title: artifacts.title, versionId: artifacts.currentId, version: artifactVersions.version,
   }).from(artifacts).innerJoin(artifactVersions, eq(artifacts.currentId, artifactVersions.id))
     .where(eq(artifacts.threadId, threadId)).orderBy(desc(artifacts.createdAt));

@@ -7,6 +7,10 @@ import { Thread, type Active, type History } from "./chat/thread";
 import { ApiError, message, post, request } from "./api";
 import { BotPanel, type BotSettings } from "./bots";
 import { ChannelsPanel, ChannelSettings, type Channel, type ChannelBot, type Invite } from "./channels";
+import { Approvals } from "./chat/approvals";
+import { Memories } from "./chat/memories";
+import { DraftChecks, SlideOptions } from "./chat/slides";
+import type { TaskOptions } from "@/shared/contracts/chat";
 
 const auth = createAuthClient();
 type Space = BotSettings & {
@@ -16,7 +20,7 @@ type Space = BotSettings & {
 type View = "chat" | "bots" | "channels";
 type Publication = { id: string; title: string; versionId: string; version: number };
 type Snapshot = {
-  thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string };
+  thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string };
   history: History[]; active: Active[]; recent: Active[]; artifacts: Publication[];
   channelCursor: number; bots: ChannelBot[];
 };
@@ -24,6 +28,7 @@ type Snapshot = {
 export const taskNames: Record<string, string> = {
   queued: "排队中", running: "进行中", succeeded: "已完成", failed: "未完成", cancel_requested: "正在停止",
   cancelled: "已停止", needs_attention: "需调整", waiting_approval: "待审批",
+  waiting_tool: "正在安排预览检查",
 };
 
 export function Workspace() {
@@ -35,6 +40,9 @@ export function Workspace() {
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<View>("chat");
   const [settings, setSettings] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  const [slideForm, setSlideForm] = useState(false);
+  const [slideOptions, setSlideOptions] = useState<TaskOptions>();
   const selected = useRef<string | undefined>(undefined);
   const cursor = useRef(0);
 
@@ -59,6 +67,8 @@ export function Workspace() {
     if (selected.current !== id) return;
     cursor.current = next.channelCursor;
     setSettings(false);
+    setSlideOptions(undefined);
+    setSlideForm(false);
     setSnapshot(next);
     setView("chat");
     window.history.replaceState(null, "", "/?thread=" + id);
@@ -77,7 +87,9 @@ export function Workspace() {
     try {
       const data = await refreshSpace();
       const available = [...data.threads.map(thread => thread.id), ...data.channels.map(channel => channel.threadId)];
-      const requested = new URL(location.href).searchParams.get("thread");
+      const query = new URL(location.href).searchParams;
+      if (query.get("view") === "bots") { setView("bots"); return; }
+      const requested = query.get("thread");
       const id = requested && available.includes(requested) ? requested : available[0];
       if (id) await openThread(id);
       else setView("bots");
@@ -187,14 +199,25 @@ export function Workspace() {
         {view === "chat" && snapshot && <>
           <header className="conversation-title">
             <div><h2>{snapshot.thread.name}</h2><p className="muted">{channelId ? "频道主讨论" : "私人会话"}</p></div>
-            {channelId && <button type="button" className="quiet" aria-expanded={settings} onClick={() => setSettings(!settings)}>频道设置</button>}
+            <div className="row-actions">
+              <button type="button" className="quiet" aria-expanded={slideForm} onClick={() => { setSlideForm(!slideForm); setSettings(false); }}>生成幻灯片</button>
+              {channelId && <button type="button" className="quiet" aria-expanded={settings} onClick={() => { setSettings(!settings); setSlideForm(false); }}>频道设置</button>}
+              {!channelId && snapshot.thread.botId && <button type="button" className="quiet" aria-expanded={settings}
+                onClick={() => { setSettings(!settings); setSlideForm(false); }}>个人记忆</button>}
+            </div>
           </header>
           {settings && channelId && <ChannelSettings key={channelId} channelId={channelId}
             bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]}
             onChanged={() => refreshThread(snapshot.thread.id)} onLeave={leave} />}
+          {settings && !channelId && snapshot.thread.botId && <Memories key={threadId} threadId={snapshot.thread.id} />}
+          {slideForm && <SlideOptions key={threadId} id={snapshot.thread.id} versions={snapshot.artifacts} options={slideOptions}
+            update={options => { setSlideOptions(options); setSlideForm(false); }} />}
+          {slideOptions && <div className="slide-mode" role="status">下一条消息将{slideOptions.baseVersionId ? "修订当前版本" : "生成幻灯片"}
+            <button type="button" className="quiet" onClick={() => setSlideOptions(undefined)}>清除设置</button></div>}
           <div className="conversation-body">
-            <Thread key={snapshot.thread.id} id={snapshot.thread.id} history={snapshot.history} active={snapshot.active}
-              actorId={space.actor.id} bots={snapshot.bots} channel={Boolean(channelId)}
+            <Thread key={snapshot.thread.id + ":" + generation} id={snapshot.thread.id} history={snapshot.history} active={snapshot.active}
+              actorId={space.actor.id} bots={snapshot.bots} channel={Boolean(channelId)} options={slideOptions}
+              onSubmitted={() => setSlideOptions(undefined)}
               reload={() => void refreshThread(snapshot.thread.id).catch(error => setError(message(error)))} />
             <aside className="thread-meta" aria-label="会话产物和任务">
               <section>
@@ -214,8 +237,14 @@ export function Workspace() {
                 <h3>近期任务</h3>
                 <ul className="meta-tasks">{snapshot.recent.slice(0, 5).map(task => <li key={task.id}>
                   <span data-state={task.state}>{taskNames[task.state] ?? task.state}</span>{task.detail && <p className="muted">{task.detail}</p>}
+                  {task.state === "needs_attention" && task.actorId === space.actor.id && <DraftChecks taskId={task.id} />}
                 </li>)}</ul>
               </section>}
+              {snapshot.active.filter(task => task.state === "waiting_approval" && task.actorId === space.actor.id).map(task =>
+                <Approvals key={task.id} taskId={task.id} onResolved={async () => {
+                  await refreshThread(snapshot.thread.id);
+                  setGeneration(value => value + 1);
+                }} />)}
             </aside>
           </div>
         </>}

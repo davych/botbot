@@ -1,7 +1,7 @@
-import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { EventType } from "@ag-ui/core";
 import { db } from "../db";
-import { channelEvents, messages, taskEvents, tasks } from "../db/schema";
+import { artifacts, artifactVersions, channelEvents, messages, taskEvents, tasks, toolCalls } from "../db/schema";
 import { type Actor, HttpError, requireThread } from "../dal";
 import { webQueue } from "../queue";
 import { finalStates, lockThread, nextTask, openStates } from "../agent/state";
@@ -9,6 +9,8 @@ import { privateBot } from "./bots";
 import { channelBot, channelDirectory } from "./channels";
 import { channelEvent } from "./channel-events";
 import { resolveModel } from "../providers/config";
+import { pinConnections } from "../mcp/config";
+import { listArtifacts } from "./artifacts";
 import type { SendMessage } from "@/shared/contracts/chat";
 
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
@@ -40,6 +42,8 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
         botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,
         providerVersionId: model?.providerVersion.id, options: input.options ?? {},
       }).returning();
+      const remote = await pinConnections(tx, task, channelId);
+      if (remote && model && !model.modelVersion.capabilities.tools) throw new HttpError(409, "所选模型缺少 MCP 工具调用能力。");
       planned.push(task);
     }
     if (planned.length) await nextTask(boss, tx, input.threadId);
@@ -56,6 +60,8 @@ export async function snapshot(actorId: string, threadId: string) {
     const history = (await tx.select().from(messages).where(eq(messages.threadId, threadId)).orderBy(desc(messages.seq)).limit(250)).reverse();
     const active = await tx.select({
       id: tasks.id, state: tasks.state, actorId: tasks.actorId, detail: tasks.detail,
+      afterSeq: sql<number>`coalesce((select max(e.seq) from task_events e
+        where e.task_id = ${tasks.id} and e.event->'outcome'->>'type' = 'interrupt'), 0)`.mapWith(Number),
     }).from(tasks).where(and(
       eq(tasks.threadId, threadId), inArray(tasks.state, openStates),
     )).orderBy(asc(tasks.createdAt));
@@ -66,7 +72,21 @@ export async function snapshot(actorId: string, threadId: string) {
     const [cursor] = channelId ? await tx.select({ seq: channelEvents.seq }).from(channelEvents)
       .where(eq(channelEvents.channelId, channelId)).orderBy(desc(channelEvents.seq)).limit(1) : [];
     const bots = channelId ? await channelDirectory(channelId, tx) : [];
-    return { thread, history, active, recent, channelCursor: cursor?.seq ?? 0, bots };
+    const replies = history.flatMap(row => row.replyTaskId ? [row.replyTaskId] : []);
+    const published = replies.length ? await tx.select({
+      taskId: artifactVersions.taskId, id: artifacts.id, title: artifacts.title, version: artifactVersions.version, versionId: artifactVersions.id,
+    }).from(artifactVersions).innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
+      .where(inArray(artifactVersions.taskId, replies)) : [];
+    const tools = replies.length ? await tx.select({ taskId: toolCalls.taskId, id: toolCalls.id, name: toolCalls.name })
+      .from(toolCalls).where(and(inArray(toolCalls.taskId, replies), eq(toolCalls.state, "succeeded"))) : [];
+    const items = await listArtifacts(actorId, threadId, tx);
+    return { thread, history: history.map(row => ({
+      ...row, publication: published.find(item => item.taskId === row.replyTaskId),
+      toolSummaries: tools.filter(tool => tool.taskId === row.replyTaskId).map(tool => ({
+        id: tool.id, name: tool.name === "record_task_note" ? "整理需求" : tool.name.split("_").slice(2).join("_") || tool.name,
+        text: tool.name === "record_task_note" ? "需求已读取" : "调用已完成",
+      })),
+    })), active, recent, channelCursor: cursor?.seq ?? 0, bots, artifacts: items };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 

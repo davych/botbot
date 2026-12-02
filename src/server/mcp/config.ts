@@ -1,0 +1,141 @@
+import { createHash } from "node:crypto";
+import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { db, type Transaction } from "../db";
+import { auditEvents, botMcp, channels, mcpConnections, mcpVersions, taskMcp } from "../db/schema";
+import { HttpError, requireThread, type Actor } from "../dal";
+import { requireAdmin } from "../storage/config";
+import { readSecret, saveSecret } from "../secrets";
+import { channelThread } from "../services/channels";
+import { mcpAuth, type McpAuth, type McpInput, type RemoteTool } from "@/shared/contracts/mcp";
+import { discoverTools, invokeTool } from "./transport";
+import { mcpUrl } from "./network";
+import { requireTaskAccess, type Task } from "../agent/state";
+
+async function requireOwner(who: Actor, scope: McpInput["scope"], channelId?: string, database: typeof db | Transaction = db) {
+  if (scope === "system") requireAdmin(who);
+  if (scope === "channel") {
+    if (!channelId) throw new HttpError(404, "找不到频道。");
+    const thread = await channelThread(channelId, database);
+    await requireThread(who.id, thread.id, database);
+    const channel = await database.query.channels.findFirst({ where: eq(channels.id, channelId) });
+    if (channel?.ownerId !== who.id) throw new HttpError(403, "仅频道创建者可以授权 MCP。");
+  }
+}
+
+async function authFor(version: typeof mcpVersions.$inferSelect | undefined): Promise<McpAuth> {
+  return version?.secretId ? mcpAuth.parse(await readSecret(version.secretId)) : { kind: "none" };
+}
+
+export async function saveConnection(who: Actor, input: McpInput) {
+  const channelId = input.scope === "channel" ? input.channelId : undefined;
+  await requireOwner(who, input.scope, channelId);
+  const before = input.id ? await db.query.mcpConnections.findFirst({ where: eq(mcpConnections.id, input.id) }) : undefined;
+  if (input.id && (!before || before.scope !== input.scope || (before.channelId ?? undefined) !== channelId ||
+      (input.scope === "private" && before.ownerId !== who.id))) throw new HttpError(404, "找不到可管理的 MCP 连接。");
+  const current = before?.currentId ? await db.query.mcpVersions.findFirst({ where: eq(mcpVersions.id, before.currentId) }) : undefined;
+  const url = mcpUrl(input.url);
+  const auth = input.auth ?? await authFor(current);
+  if (current && current.url !== url.href && !input.auth && auth.kind !== "none") {
+    throw new HttpError(409, "更换 MCP 地址需要重新提供凭据。");
+  }
+  const tools = input.enabled ? await discoverTools(url.href, auth, input.allowRead).catch(() => {
+    throw new HttpError(422, "无法发现 MCP 工具。请检查地址、凭据及服务状态。");
+  }) : current?.tools ?? [];
+  return db.transaction(async tx => {
+    await requireOwner(who, input.scope, channelId, tx);
+    const [locked] = before ? await tx.select().from(mcpConnections).where(eq(mcpConnections.id, before.id)).for("update") : [];
+    if (before && before.currentId !== locked?.currentId) throw new HttpError(409, "连接已经更新，请重新打开设置。");
+    const fields = { name: input.name, enabled: input.enabled };
+    const [row] = before
+      ? await tx.update(mcpConnections).set(fields).where(eq(mcpConnections.id, before.id)).returning()
+      : await tx.insert(mcpConnections).values({ ...fields, scope: input.scope, ownerId: who.id, channelId }).returning();
+    const version = await tx.query.mcpVersions.findFirst({ where: eq(mcpVersions.connectionId, row.id), orderBy: desc(mcpVersions.version) });
+    const secretId = auth.kind === "none" ? null : input.auth ? await saveSecret(tx, auth) : current?.secretId;
+    const [saved] = await tx.insert(mcpVersions).values({
+      connectionId: row.id, version: (version?.version ?? 0) + 1, url: url.href, authKind: auth.kind, secretId, tools,
+    }).returning();
+    await tx.update(mcpConnections).set({ currentId: saved.id }).where(eq(mcpConnections.id, row.id));
+    await tx.insert(auditEvents).values({ actorId: who.id, action: "mcp.saved", subjectId: row.id });
+    return { id: row.id, name: row.name, version: saved.version, tools: tools.map(tool => ({ name: tool.name, readOnly: tool.readOnly })) };
+  });
+}
+
+export async function connectionList(who: Actor, channelId?: string) {
+  if (channelId) await requireOwner(who, "channel", channelId);
+  const privateScope = and(eq(mcpConnections.scope, "private"), eq(mcpConnections.ownerId, who.id));
+  const rows = await db.select({
+    id: mcpConnections.id, name: mcpConnections.name, enabled: mcpConnections.enabled, scope: mcpConnections.scope,
+    url: mcpVersions.url, kind: mcpVersions.authKind, version: mcpVersions.version, tools: mcpVersions.tools,
+  }).from(mcpConnections).innerJoin(mcpVersions, eq(mcpVersions.id, mcpConnections.currentId)).where(channelId
+    ? and(eq(mcpConnections.scope, "channel"), eq(mcpConnections.channelId, channelId))
+    : who.role === "admin" ? or(privateScope, eq(mcpConnections.scope, "system")) : privateScope).orderBy(mcpConnections.name);
+  return rows.map(row => ({
+    ...row, tools: row.tools.map(tool => ({ name: tool.name, description: tool.description, readOnly: tool.readOnly })),
+  }));
+}
+
+export async function bindBotConnections(tx: Transaction, who: Actor, botId: string, kind: "private" | "system", ids: string[]) {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return;
+  const rows = await tx.select().from(mcpConnections).where(and(inArray(mcpConnections.id, unique), eq(mcpConnections.enabled, true)));
+  if (rows.length !== unique.length || rows.some(row => kind === "private"
+    ? row.scope !== "private" || row.ownerId !== who.id
+    : row.scope !== "system" || who.role !== "admin")) throw new HttpError(403, "Bot 绑定的 MCP 作用域不匹配。");
+  await tx.insert(botMcp).values(unique.map(connectionId => ({ botVersionId: botId, connectionId })));
+}
+
+export async function pinConnections(tx: Transaction, task: Task, channelId: string | null) {
+  const records = channelId
+    ? await tx.select({ id: mcpConnections.currentId, tools: mcpVersions.tools }).from(mcpConnections)
+        .innerJoin(mcpVersions, eq(mcpVersions.id, mcpConnections.currentId))
+        .where(and(eq(mcpConnections.channelId, channelId), eq(mcpConnections.scope, "channel"), eq(mcpConnections.enabled, true)))
+    : task.botVersionId ? await tx.select({ id: mcpConnections.currentId, tools: mcpVersions.tools }).from(botMcp)
+        .innerJoin(mcpConnections, eq(mcpConnections.id, botMcp.connectionId))
+        .innerJoin(mcpVersions, eq(mcpVersions.id, mcpConnections.currentId))
+        .where(and(eq(botMcp.botVersionId, task.botVersionId), eq(mcpConnections.enabled, true),
+          or(and(eq(mcpConnections.scope, "private"), eq(mcpConnections.ownerId, task.actorId)), eq(mcpConnections.scope, "system")))) : [];
+  const active = records.filter(row => row.id && row.tools.length);
+  if (active.length > 8) throw new HttpError(409, "任务使用的 MCP 连接超过上限。");
+  if (active.length) await tx.insert(taskMcp).values(active.map(row => ({ taskId: task.id, versionId: row.id! })));
+  return active.length;
+}
+
+export type ScopedTool = RemoteTool & {
+  alias: string; connection: string; version: typeof mcpVersions.$inferSelect;
+};
+
+export async function remoteTools(task: Task): Promise<ScopedTool[]> {
+  const thread = await requireTaskAccess(task);
+  const rows = await db.select({ version: mcpVersions, connection: mcpConnections }).from(taskMcp)
+    .innerJoin(mcpVersions, eq(mcpVersions.id, taskMcp.versionId))
+    .innerJoin(mcpConnections, eq(mcpConnections.id, mcpVersions.connectionId))
+    .where(and(eq(taskMcp.taskId, task.id), eq(mcpConnections.enabled, true)));
+  return rows.filter(({ connection }) => thread.channelId
+    ? connection.scope === "channel" && connection.channelId === thread.channelId
+    : connection.scope === "system" || (connection.scope === "private" && connection.ownerId === task.actorId))
+    .flatMap(({ connection, version }) => version.tools.map(tool => ({
+      ...tool, alias: "mcp_" + createHash("sha256").update(connection.id + ":" + tool.name).digest("hex").slice(0, 16) + "_" + tool.name.slice(0, 35),
+      connection: connection.name, version,
+    }))).slice(0, 30);
+}
+
+export async function callRemote(task: Task, alias: string, input: Record<string, unknown>, signal: AbortSignal) {
+  const entry = (await remoteTools(task)).find(tool => tool.alias === alias);
+  if (!entry) throw new HttpError(404, "该 MCP 工具授权已撤销。");
+  const auth = await authFor(entry.version);
+  signal.throwIfAborted();
+  return invokeTool(entry.version.url, auth, entry, input, signal);
+}
+
+export async function testConnection(who: Actor, id: string, name: string, input: Record<string, unknown>, signal: AbortSignal) {
+  const row = await db.query.mcpConnections.findFirst({ where: eq(mcpConnections.id, id) });
+  if (!row?.enabled || !row.currentId || (row.scope === "private" && row.ownerId !== who.id)) throw new HttpError(404, "找不到连接。");
+  await requireOwner(who, row.scope, row.channelId ?? undefined);
+  const version = await db.query.mcpVersions.findFirst({ where: eq(mcpVersions.id, row.currentId) });
+  const tool = version?.tools.find(tool => tool.name === name && tool.readOnly);
+  if (!tool || !version) throw new HttpError(403, "只能测试已授权的只读工具。");
+  const auth = await authFor(version);
+  return { preview: await invokeTool(version.url, auth, tool, input, signal).catch(() => {
+    throw new HttpError(422, "MCP 测试失败，请检查工具参数和服务状态。");
+  }) };
+}

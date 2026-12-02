@@ -1,23 +1,27 @@
 import { EventType } from "@ag-ui/core";
-import { tool, type ToolSet } from "ai";
+import { jsonSchema, tool, type ToolSet } from "ai";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db";
 import { botTools, taskNotes, toolCalls } from "../db/schema";
 import { checkRun, saveEvents, type RunningTask } from "./state";
+import type { ScopedTool } from "../mcp/config";
 
 const noteInput = z.object({ note: z.string().trim().min(1).max(1500) }).strict();
 export const builtInTools = {
   record_task_note: { label: "整理需求", description: "把这个任务的明确要求或已作决定记入当前会话。", inputSchema: noteInput },
 } as const;
 
-export async function toolsFor(task: RunningTask, demo: boolean): Promise<ToolSet> {
+export async function toolsFor(task: RunningTask, demo: boolean, remote: ScopedTool[]): Promise<ToolSet> {
   const ids = task.botVersionId ? await db.select({ id: botTools.toolId }).from(botTools).where(eq(botTools.botVersionId, task.botVersionId)) : [];
   const allow = new Set(ids.map(row => row.id));
   if (demo) allow.add("record_task_note");
   const declared: ToolSet = {};
   for (const [id, definition] of Object.entries(builtInTools)) {
     if (allow.has(id)) declared[id] = tool({ description: definition.description, inputSchema: definition.inputSchema });
+  }
+  for (const entry of remote) {
+    declared[entry.alias] = tool({ description: entry.description, inputSchema: jsonSchema(entry.inputSchema) });
   }
   return declared;
 }

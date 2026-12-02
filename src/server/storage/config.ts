@@ -82,6 +82,16 @@ export async function defaultStorage() {
   return config.currentId;
 }
 
+export async function storageState(who: Actor, id: string, writeEnabled: boolean) {
+  requireAdmin(who);
+  await db.transaction(async tx => {
+    await tx.execute("select pg_advisory_xact_lock(17400001)");
+    const [saved] = await tx.update(storageConfigs).set({ writeEnabled, defaultWrite: writeEnabled ? undefined : false })
+      .where(eq(storageConfigs.id, id)).returning({ id: storageConfigs.id });
+    if (!saved) throw new HttpError(404, "找不到存储配置。");
+  });
+}
+
 export async function openStorage(versionId: string) {
   const location = await db.query.storageVersions.findFirst({ where: eq(storageVersions.id, versionId) });
   if (!location || !location.readEnabled) throw new HttpError(409, "存储版本不可读。");
@@ -106,8 +116,7 @@ export async function testStorage(who: Actor, versionId: string) {
   } finally {
     try {
       if (result.put) {
-        await driver.delete(key);
-        result.delete = true;
+        result.delete = await driver.delete(key).then(() => true, () => false);
       }
     } finally {
       driver.close();

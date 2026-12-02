@@ -1,11 +1,12 @@
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Transaction } from "../db";
-import { auditEvents, bots, botSkills, botTools, botVersions, modelProfiles, skillVersions, toolDefinitions } from "../db/schema";
+import { auditEvents, bots, botMcp, botSkills, botTools, botVersions, modelProfiles, skillVersions, toolDefinitions } from "../db/schema";
 import { HttpError, type Actor } from "../dal";
 import { requireAdmin } from "../storage/config";
 import { modelList, resolveModel } from "../providers/config";
 import { botInput, botSkillInput } from "@/shared/contracts/config";
+import { bindBotConnections, connectionList } from "../mcp/config";
 
 export async function saveBot(who: Actor, input: z.infer<typeof botInput>) {
   if (input.kind === "system") requireAdmin(who);
@@ -41,6 +42,7 @@ export async function saveBot(who: Actor, input: z.infer<typeof botInput>) {
     }).returning();
     if (skillIds.length) await tx.insert(botSkills).values(skillIds.map(skillId => ({ botVersionId: saved.id, skillId })));
     if (toolIds.length) await tx.insert(botTools).values(toolIds.map(toolId => ({ botVersionId: saved.id, toolId })));
+    await bindBotConnections(tx, who, saved.id, input.kind, input.mcpIds);
     await tx.update(bots).set({ currentId: saved.id }).where(eq(bots.id, bot.id));
     await tx.insert(auditEvents).values({ actorId: who.id, action: "bot.saved", subjectId: bot.id });
     return { id: bot.id, versionId: saved.id };
@@ -54,16 +56,18 @@ export async function botSettings(who: Actor) {
   }).from(bots).innerJoin(botVersions, eq(botVersions.id, bots.currentId)).where(who.role === "admin"
     ? or(and(eq(bots.ownerId, who.id), eq(bots.kind, "private")), eq(bots.kind, "system"))
     : and(eq(bots.ownerId, who.id), eq(bots.kind, "private"))).orderBy(bots.name);
-  const [models, skills, tools] = await Promise.all([modelList(), db.select().from(skillVersions), db.select().from(toolDefinitions)]);
+  const [models, skills, tools, mcp] = await Promise.all([modelList(), db.select().from(skillVersions), db.select().from(toolDefinitions), connectionList(who)]);
   const versionIds = rows.map(row => row.current.id);
-  const [skillsByVersion, toolsByVersion] = versionIds.length ? await Promise.all([
+  const [skillsByVersion, toolsByVersion, mcpByVersion] = versionIds.length ? await Promise.all([
     db.select().from(botSkills).where(inArray(botSkills.botVersionId, versionIds)),
     db.select().from(botTools).where(inArray(botTools.botVersionId, versionIds)),
-  ]) : [[], []];
+    db.select().from(botMcp).where(inArray(botMcp.botVersionId, versionIds)),
+  ]) : [[], [], []];
   return {
     bots: rows.map(row => ({ ...row, skills: skillsByVersion.filter(s => s.botVersionId === row.current.id).map(s => s.skillId),
-      tools: toolsByVersion.filter(t => t.botVersionId === row.current.id).map(t => t.toolId) })),
-    models, skills, tools, demo: process.env.BOTBOT_DEMO === "true",
+      tools: toolsByVersion.filter(t => t.botVersionId === row.current.id).map(t => t.toolId),
+      mcpIds: mcpByVersion.filter(m => m.botVersionId === row.current.id).map(m => m.connectionId) })),
+    models, skills, tools, mcp, demo: process.env.BOTBOT_DEMO === "true",
   };
 }
 
