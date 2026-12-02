@@ -1,0 +1,139 @@
+import { EventType, type BaseEvent } from "@ag-ui/core";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import type { PgBoss } from "pg-boss";
+import { db, type Transaction } from "../db";
+import { agentRuns, bots, messages, taskEvents, tasks, threads } from "../db/schema";
+import { HttpError, requireThread } from "../dal";
+import { enqueue } from "../queue";
+import { privateBot } from "../services/bots";
+
+export type Task = typeof tasks.$inferSelect;
+export type RunningTask = Task & { runId: string };
+export const openStates = ["queued", "running", "waiting_approval", "cancel_requested"] as const;
+export const finalStates = ["succeeded", "failed", "cancelled", "needs_attention"] as const;
+export type FinalState = typeof finalStates[number];
+
+export class StaleRun extends Error {}
+export class Cancelled extends Error {}
+export class NeedsAttention extends Error {}
+
+export async function lockThread(tx: Transaction, id: string) {
+  const [row] = await tx.select({ id: threads.id }).from(threads).where(eq(threads.id, id)).for("update");
+  if (!row) throw new HttpError(404, "找不到会话。");
+}
+
+export async function nextTask(boss: PgBoss, tx: Transaction, threadId: string) {
+  const [head] = await tx.select({ id: tasks.id, jobId: tasks.jobId, state: tasks.state }).from(tasks)
+    .innerJoin(messages, eq(messages.id, tasks.messageId))
+    .where(and(eq(tasks.threadId, threadId), inArray(tasks.state, openStates)))
+    .orderBy(asc(messages.seq), asc(tasks.createdAt), asc(tasks.id)).limit(1);
+  if (!head || head.state !== "queued" || head.jobId) return;
+  const jobId = await enqueue(boss, tx, head.id);
+  await tx.update(tasks).set({ jobId }).where(eq(tasks.id, head.id));
+}
+
+export async function requireTaskAccess(task: Task, database: typeof db | Transaction = db) {
+  await requireThread(task.actorId, task.threadId, database);
+  if (task.botId) await privateBot(database, task.actorId, task.botId);
+}
+
+export async function claim(taskId: string, jobId: string): Promise<RunningTask | null> {
+  const task = await db.query.tasks.findFirst({ where: eq(tasks.id, taskId) });
+  if (!task) return null;
+  return db.transaction(async tx => {
+    await lockThread(tx, task.threadId);
+    const [current] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for("update");
+    if (!current || current.jobId !== jobId || !["queued", "running", "cancel_requested"].includes(current.state)) return null;
+    if (current.runId) {
+      await tx.update(agentRuns).set({ state: "interrupted", updatedAt: new Date() })
+        .where(and(eq(agentRuns.id, current.runId), eq(agentRuns.state, "running")));
+    }
+    const fence = current.fence + 1;
+    const [run] = await tx.insert(agentRuns).values({ taskId: task.id, parentId: current.runId, fence }).returning();
+    const state = current.state === "cancel_requested" ? "cancel_requested" : "running";
+    const [row] = await tx.update(tasks).set({
+      state, runId: run.id, fence, startedAt: current.startedAt ?? new Date(), updatedAt: new Date(), detail: null,
+    }).where(eq(tasks.id, taskId)).returning();
+    await saveEvents(tx, task.id, [
+      { type: EventType.RUN_STARTED, threadId: task.threadId, runId: run.id },
+      { type: EventType.STATE_SNAPSHOT, snapshot: { taskId, state, attempt: fence } },
+    ]);
+    return { ...row, runId: run.id };
+  });
+}
+
+export async function checkRun(tx: Transaction, task: RunningTask, authorize = true) {
+  const [current] = await tx.select().from(tasks).where(eq(tasks.id, task.id)).for("update");
+  if (!current || current.fence !== task.fence || current.runId !== task.runId) throw new StaleRun();
+  if (authorize) {
+    if (current.state === "cancel_requested") throw new Cancelled();
+    if (current.state !== "running") throw new StaleRun();
+    await requireTaskAccess(current, tx);
+  }
+  return current;
+}
+
+export async function saveEvents(tx: Transaction, taskId: string, events: BaseEvent[]) {
+  if (events.length) await tx.insert(taskEvents).values(events.map(event => ({ taskId, event })));
+}
+
+export async function emit(task: RunningTask, ...events: BaseEvent[]) {
+  await db.transaction(async tx => {
+    await checkRun(tx, task);
+    await saveEvents(tx, task.id, events);
+  });
+}
+
+export async function finish(boss: PgBoss, task: RunningTask, requested: FinalState, detail?: string, message?: { id: string; text: string }) {
+  await db.transaction(async tx => {
+    await lockThread(tx, task.threadId);
+    const current = await checkRun(tx, task, false);
+    if (!["running", "cancel_requested"].includes(current.state)) throw new StaleRun();
+    let state: FinalState = current.state === "cancel_requested" ? "cancelled" : requested;
+    if (state === "succeeded") {
+      try { await requireTaskAccess(task, tx); }
+      catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        state = "cancelled";
+      }
+    }
+    if (state === "succeeded" && message) {
+      const bot = task.botId ? await tx.query.bots.findFirst({ where: eq(bots.id, task.botId) }) : undefined;
+      await tx.insert(messages).values({
+        id: message.id, threadId: task.threadId, role: "assistant", authorName: bot?.name ?? "演示 Bot",
+        body: message.text, authorBotId: task.botId, replyTaskId: task.id,
+      });
+    }
+    const safeDetail = state === "cancelled" ? "任务已停止。" : detail;
+    await saveEvents(tx, task.id, [
+      { type: EventType.STATE_SNAPSHOT, snapshot: { taskId: task.id, state } },
+      state === "succeeded"
+        ? { type: EventType.RUN_FINISHED, threadId: task.threadId, runId: task.runId }
+        : { type: EventType.RUN_ERROR, message: safeDetail ?? "任务未完成。", code: state },
+    ]);
+    await tx.update(tasks).set({ state, detail: safeDetail, updatedAt: new Date() }).where(eq(tasks.id, task.id));
+    await tx.update(agentRuns).set({ state, updatedAt: new Date() }).where(eq(agentRuns.id, task.runId));
+    await nextTask(boss, tx, task.threadId);
+  });
+}
+
+export async function cancelTask(boss: PgBoss, actorId: string, id: string) {
+  const initial = await db.query.tasks.findFirst({ where: eq(tasks.id, id) });
+  if (!initial || initial.actorId !== actorId) throw new HttpError(404, "找不到可停止的任务。");
+  return db.transaction(async tx => {
+    await lockThread(tx, initial.threadId);
+    await requireThread(actorId, initial.threadId, tx);
+    const [current] = await tx.select().from(tasks).where(eq(tasks.id, id)).for("update");
+    if (current.state === "queued" || current.state === "waiting_approval") {
+      await tx.update(tasks).set({ state: "cancelled", detail: "任务已停止。", updatedAt: new Date() }).where(eq(tasks.id, id));
+      await saveEvents(tx, id, [{ type: EventType.RUN_ERROR, message: "任务已停止。", code: "cancelled" }]);
+      await nextTask(boss, tx, current.threadId);
+      return { state: "cancelled" };
+    }
+    if (current.state === "running") {
+      await tx.update(tasks).set({ state: "cancel_requested", updatedAt: new Date() }).where(eq(tasks.id, id));
+      return { state: "cancel_requested" };
+    }
+    return { state: current.state };
+  });
+}

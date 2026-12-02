@@ -1,21 +1,28 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AssistantRuntimeProvider, ComposerPrimitive, fromThreadMessageLike, MessagePrimitive, ThreadPrimitive, useAuiState } from "@assistant-ui/react";
 import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
 import { PlatformAgUiAgent } from "./platform-agent";
 
 export type History = { id: string; role: "assistant" | "user"; body: string; authorName: string };
-export type Active = { id: string; state: string };
+export type Active = { id: string; state: string; actorId: string; detail?: string };
 
-export function Thread({ id, history, active }: { id: string; history: History[]; active: Active[] }) {
+export function Thread({ id, history, active, actorId, reload }: {
+  id: string; history: History[]; active: Active[]; actorId: string; reload: () => void;
+}) {
   const [error, setError] = useState("");
+  const [running, setRunning] = useState<{ id: string; state: string } | undefined>(active[0]);
+  const reloadRef = useRef(reload);
+  useEffect(() => { reloadRef.current = reload; }, [reload]);
   const agent = useMemo(() => {
     const agent = new PlatformAgUiAgent({
       threadId: id,
       initialMessages: history.map(message => ({ id: message.id, role: message.role, content: message.body, name: message.authorName })),
     });
     agent.activeTask = active[0]?.id;
+    agent.onActivity = setRunning;
+    agent.onRecovered = () => reloadRef.current();
     return agent;
   }, [id, history, active]);
   const adapter = useMemo(() => ({
@@ -32,8 +39,9 @@ export function Thread({ id, history, active }: { id: string; history: History[]
     append: async () => {},
   }), [history, agent]);
   const runtime = useAgUiRuntime({ agent, adapters: { history: adapter }, showThinking: false,
-    onError: () => setError("连接或任务出现问题，请重新打开会话查看状态。"),
+    onError: error => setError(error.message === "任务已停止。" ? error.message : "连接或任务未完成，打开会话查看状态。"),
   });
+  const canStop = running && (!active[0] || active[0].actorId === actorId);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.Root className="thread">
@@ -42,9 +50,12 @@ export function Thread({ id, history, active }: { id: string; history: History[]
           <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
         </ThreadPrimitive.Viewport>
         {error && <p role="alert" className="error">{error}</p>}
+        {running && <div className="run-actions"><span role="status">{running.state === "cancel_requested" ? "正在停止…" : running.state === "queued" ? "任务排队中" : "Bot 正在运行"}</span>
+          {canStop && <button type="button" className="quiet" disabled={running.state === "cancel_requested"}
+            onClick={() => { void agent.cancel().catch(() => setError("无法停止任务。")); }}>停止任务</button>}</div>}
         <ComposerPrimitive.Root className="composer">
           <ComposerPrimitive.Input aria-label="消息" placeholder="输入消息…" rows={2} />
-          <ComposerPrimitive.Send className="primary">发送</ComposerPrimitive.Send>
+          <ComposerPrimitive.Send className="primary" onClick={() => setError("")}>发送</ComposerPrimitive.Send>
         </ComposerPrimitive.Root>
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>

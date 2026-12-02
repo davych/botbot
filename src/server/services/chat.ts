@@ -1,9 +1,10 @@
-import { and, asc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import { EventType } from "@ag-ui/core";
 import { db } from "../db";
-import { messages, taskEvents, tasks, threads } from "../db/schema";
-import { type Actor, requireThread } from "../dal";
-import { enqueue, webQueue } from "../queue";
+import { messages, taskEvents, tasks } from "../db/schema";
+import { type Actor, HttpError, requireThread } from "../dal";
+import { webQueue } from "../queue";
+import { finalStates, lockThread, nextTask, openStates } from "../agent/state";
 import { privateBot } from "./bots";
 import { resolveModel } from "../providers/config";
 import type { SendMessage } from "@/shared/contracts/chat";
@@ -11,7 +12,7 @@ import type { SendMessage } from "@/shared/contracts/chat";
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
   const boss = await webQueue();
   return db.transaction(async tx => {
-    await tx.select({ id: threads.id }).from(threads).where(eq(threads.id, input.threadId)).for("update");
+    await lockThread(tx, input.threadId);
     const thread = await requireThread(who.id, input.threadId, tx);
     const [previous] = await tx.select().from(messages).where(and(
       eq(messages.authorId, who.id), eq(messages.threadId, input.threadId), eq(messages.clientId, input.clientId),
@@ -20,6 +21,9 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       const previousTasks = await tx.select().from(tasks).where(eq(tasks.messageId, previous.id));
       return { message: previous, tasks: previousTasks };
     }
+    const queued = await tx.select({ id: tasks.id }).from(tasks)
+      .where(and(eq(tasks.threadId, input.threadId), inArray(tasks.state, openStates))).limit(20);
+    if (queued.length === 20) throw new HttpError(429, "会话排队任务已满，请等待已有任务完成。");
     const [message] = await tx.insert(messages).values({
       threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
     }).returning();
@@ -28,11 +32,9 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     const [task] = await tx.insert(tasks).values({
       threadId: input.threadId, messageId: message.id, actorId: who.id,
       botId: selected?.bot.id, botVersionId: selected?.version.id, modelVersionId: model?.modelVersion.id,
-      providerVersionId: model?.providerVersion.id,
+      providerVersionId: model?.providerVersion.id, options: input.options ?? {},
     }).returning();
-    const active = await tx.select({ id: tasks.id }).from(tasks)
-      .where(and(eq(tasks.threadId, input.threadId), inArray(tasks.state, ["queued", "running", "waiting_approval", "cancel_requested"])));
-    if (active.length === 1) await enqueue(boss, tx, task.id);
+    await nextTask(boss, tx, task.threadId);
     rollback?.();
     return { message, tasks: [task] };
   });
@@ -41,15 +43,18 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
 export async function snapshot(actorId: string, threadId: string) {
   return db.transaction(async tx => {
     const thread = await requireThread(actorId, threadId, tx);
-    const history = await tx.select().from(messages).where(eq(messages.threadId, threadId)).orderBy(asc(messages.seq));
-    const active = await tx.select().from(tasks).where(and(
-      eq(tasks.threadId, threadId), inArray(tasks.state, ["queued", "running", "waiting_approval", "cancel_requested"]),
+    const history = (await tx.select().from(messages).where(eq(messages.threadId, threadId)).orderBy(desc(messages.seq)).limit(250)).reverse();
+    const active = await tx.select({
+      id: tasks.id, state: tasks.state, actorId: tasks.actorId, detail: tasks.detail,
+    }).from(tasks).where(and(
+      eq(tasks.threadId, threadId), inArray(tasks.state, openStates),
     )).orderBy(asc(tasks.createdAt));
-    return { thread, history, active };
+    const recent = await tx.select({
+      id: tasks.id, state: tasks.state, actorId: tasks.actorId, detail: tasks.detail,
+    }).from(tasks).where(eq(tasks.threadId, threadId)).orderBy(desc(tasks.createdAt)).limit(12);
+    return { thread, history, active, recent };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
-
-export const finalStates = ["succeeded", "failed", "cancelled", "needs_attention"] as const;
 
 export function taskStream(task: typeof tasks.$inferSelect, actorId: string, after: number, protocol: boolean, signal: AbortSignal) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -86,7 +91,7 @@ export function taskStream(task: typeof tasks.$inferSelect, actorId: string, aft
             write(": heartbeat\n\n");
             heartbeat = Date.now();
           }
-          await new Promise<void>(resolve => { wake = resolve; timer = setTimeout(resolve, 250); });
+          await new Promise<void>(resolve => { wake = resolve; timer = setTimeout(resolve, 300); });
         }
       } catch {
         write("data: " + JSON.stringify(protocol ? { type: EventType.RUN_ERROR, message: "订阅已停止。" } : { error: "订阅已停止。" }) + "\n\n");

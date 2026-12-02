@@ -47,10 +47,12 @@ export const messages = pgTable("messages", {
   authorId: text("author_id").references(() => user.id), authorName: text("author_name").notNull(),
   role: text("role", { enum: ["user", "assistant"] }).notNull(), body: text("body").notNull(),
   clientId: text("client_id"), createdAt: created(),
+  authorBotId: uuid("author_bot_id").references((): AnyPgColumn => bots.id),
+  replyTaskId: uuid("reply_task_id").unique().references((): AnyPgColumn => tasks.id),
 }, t => [
   unique("message_scope").on(t.id, t.threadId),
   unique("message_idempotency").on(t.threadId, t.authorId, t.clientId),
-  check("message_author", sql`(${t.role} = 'user' and ${t.authorId} is not null) or (${t.role} = 'assistant' and ${t.authorId} is null)`),
+  check("message_author", sql`(${t.role} = 'user' and ${t.authorId} is not null and ${t.authorBotId} is null and ${t.replyTaskId} is null) or (${t.role} = 'assistant' and ${t.authorId} is null)`),
   index("message_order").on(t.threadId, t.seq),
 ]);
 
@@ -62,10 +64,14 @@ export const tasks = pgTable("agent_tasks", {
   botVersionId: uuid("bot_version_id").references((): AnyPgColumn => botVersions.id),
   modelVersionId: uuid("model_version_id").references((): AnyPgColumn => modelVersions.id),
   providerVersionId: uuid("provider_version_id").references((): AnyPgColumn => providerVersions.id),
+  jobId: uuid("job_id"), runId: uuid("run_id"), fence: integer("fence").notNull().default(0),
+  startedAt: timestamp("started_at", { withTimezone: true }), detail: text("detail"),
+  options: jsonb("options").$type<import("@/shared/contracts/chat").TaskOptions>().notNull().default({}),
   state: text("state", { enum: ["queued", "running", "waiting_approval", "succeeded", "failed", "cancel_requested", "cancelled", "needs_attention"] }).notNull().default("queued"),
   createdAt: created(), updatedAt: updated(),
 }, t => [
   foreignKey({ columns: [t.messageId, t.threadId], foreignColumns: [messages.id, messages.threadId] }),
+  unique("task_thread_scope").on(t.id, t.threadId),
   index("task_thread").on(t.threadId, t.createdAt),
   uniqueIndex("task_one_running").on(t.threadId).where(sql`${t.state} in ('running','waiting_approval','cancel_requested')`),
 ]);
@@ -210,3 +216,30 @@ export const auditEvents = pgTable("audit_events", {
   action: text("action").notNull(), subjectId: text("subject_id").notNull(),
   createdAt: created(),
 }, t => [index("audit_created").on(t.createdAt)]);
+
+export const agentRuns = pgTable("agent_runs", {
+  id: id(), taskId: uuid("task_id").notNull().references(() => tasks.id),
+  parentId: uuid("parent_id").references((): AnyPgColumn => agentRuns.id),
+  fence: integer("fence").notNull(), state: text("state").notNull().default("running"),
+  protocol: integer("protocol").notNull().default(1), createdAt: created(), updatedAt: updated(),
+}, t => [unique("run_fence").on(t.taskId, t.fence)]);
+
+export const checkpoints = pgTable("task_checkpoints", {
+  id: id(), taskId: uuid("task_id").notNull().references(() => tasks.id),
+  version: integer("version").notNull().default(1), step: integer("step").notNull(),
+  messageId: uuid("message_id").notNull(), text: text("text").notNull(), finish: text("finish").notNull(),
+  createdAt: created(),
+}, t => [unique("checkpoint_step").on(t.taskId, t.step)]);
+
+export const toolCalls = pgTable("tool_calls", {
+  id: id(), taskId: uuid("task_id").notNull().references(() => tasks.id),
+  step: integer("step").notNull(), position: integer("position").notNull(), modelId: text("model_id").notNull(),
+  name: text("name").notNull(), args: jsonb("args").$type<unknown>().notNull(),
+  state: text("state", { enum: ["pending", "started", "succeeded", "denied", "waiting_approval", "failed"] }).notNull().default("pending"),
+  output: jsonb("output").$type<unknown>(), updatedAt: updated(), createdAt: created(),
+}, t => [unique("tool_call_step").on(t.taskId, t.step, t.position)]);
+
+export const taskNotes = pgTable("task_notes", {
+  callId: uuid("call_id").primaryKey().references(() => toolCalls.id),
+  threadId: uuid("thread_id").notNull().references(() => threads.id), note: text("note").notNull(), createdAt: created(),
+}, t => [index("thread_task_notes").on(t.threadId, t.createdAt)]);

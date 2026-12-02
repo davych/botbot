@@ -1,0 +1,209 @@
+import { randomUUID } from "node:crypto";
+import { EventType, type BaseEvent } from "@ag-ui/core";
+import { streamText, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
+import { and, eq } from "drizzle-orm";
+import type { Job, PgBoss } from "pg-boss";
+import { db } from "../db";
+import { checkpoints, tasks, toolCalls, usageRecords } from "../db/schema";
+import { HttpError } from "../dal";
+import { demoModel, fixtureSections } from "../providers/demo";
+import { pinnedModel } from "../providers/model";
+import { buildContext } from "./context";
+import { Cancelled, NeedsAttention, StaleRun, checkRun, claim, emit, finish, requireTaskAccess, saveEvents, type RunningTask } from "./state";
+import { builtInTools, executeLocalTool, readCalls, toolsFor } from "./tools";
+
+const maxSteps = 20;
+const maxElapsed = 600_000;
+type ModelCall = { modelId: string; name: string; args: unknown };
+
+function testCrash(phase: string) {
+  if (process.env.BOTBOT_DEMO === "true" && process.env.BOTBOT_TEST_CRASH_PHASE === phase) process.kill(process.pid, "SIGKILL");
+}
+
+function guardTask(task: RunningTask, jobSignal: AbortSignal) {
+  const controller = new AbortController();
+  let checking = false;
+  const timer = setInterval(() => {
+    if (checking || controller.signal.aborted) return;
+    checking = true;
+    void (async () => {
+      const row = await db.query.tasks.findFirst({ where: eq(tasks.id, task.id) });
+      if (!row || row.fence !== task.fence) throw new StaleRun();
+      if (row.state === "cancel_requested") throw new Cancelled();
+      await requireTaskAccess(task);
+    })().catch(error => controller.abort(error)).finally(() => { checking = false; });
+  }, 350);
+  const remaining = Math.max(1, maxElapsed - (Date.now() - (task.startedAt?.getTime() ?? Date.now())));
+  const signal = AbortSignal.any([controller.signal, jobSignal, AbortSignal.timeout(remaining)]);
+  return { signal, close: () => clearInterval(timer) };
+}
+
+function redact(text: string, secret?: string) {
+  return secret ? text.replaceAll(secret, "[已隐藏]") : text;
+}
+
+function modelReplyOptions(model: LanguageModel, tools: ToolSet, system: string, transcript: ModelMessage[], signal: AbortSignal, maxOutputTokens?: number) {
+  return { model, tools, system, messages: transcript, abortSignal: signal, maxOutputTokens, maxRetries: 0, onError: () => {} };
+}
+
+async function runModelStep(task: RunningTask, step: number, options: ReturnType<typeof modelReplyOptions>, secret?: string) {
+  const response = streamText(options);
+  const id = randomUUID();
+  let body = "";
+  let emitted = 0;
+  let lastFlush = 0;
+  let streamEnded = false;
+  let finishReason: string | undefined;
+  let partial = false;
+  const calls: ModelCall[] = [];
+  const openTexts = new Set<string>();
+
+  async function flush(end = false) {
+    const safe = redact(body, secret);
+    const boundary = end ? safe.length : Math.max(0, safe.length - (secret?.length ?? 1) + 1);
+    if (boundary <= emitted) return;
+    const chunk = safe.slice(emitted, boundary);
+    const events: BaseEvent[] = [];
+    if (emitted === 0) events.push({ type: EventType.TEXT_MESSAGE_START, messageId: id, role: "assistant" });
+    events.push({ type: EventType.TEXT_MESSAGE_CONTENT, messageId: id, delta: chunk });
+    await emit(task, ...events);
+    if (emitted === 0) testCrash("model");
+    emitted = boundary;
+    lastFlush = Date.now();
+  }
+
+  try {
+    for await (const part of response.fullStream) {
+      options.abortSignal.throwIfAborted();
+      switch (part.type) {
+        case "text-start": openTexts.add(part.id); break;
+        case "text-end": openTexts.delete(part.id); break;
+        case "text-delta":
+          body += part.text;
+          if (body.length > 160_000) throw new Error("Output limit exceeded");
+          if (Date.now() - lastFlush > 100 || body.length - emitted > 512) await flush();
+          break;
+        case "tool-call": {
+          if (part.invalid || !Object.hasOwn(options.tools, part.toolName)) throw new NeedsAttention("工具参数不符合契约。");
+          if (calls.length >= 8) throw new NeedsAttention("单步工具调用超出上限。");
+          const args = JSON.stringify(part.input);
+          if (!args || args.length > 128_000 || (secret && args.includes(secret))) throw new NeedsAttention("工具参数超出限制。");
+          calls.push({ modelId: part.toolCallId, name: part.toolName, args: part.input });
+          break;
+        }
+        case "finish": streamEnded = true; finishReason = part.finishReason; break;
+        case "abort":
+        case "error": partial = true; break;
+      }
+    }
+    options.abortSignal.throwIfAborted();
+    if (partial || !streamEnded || openTexts.size || !["stop", "tool-calls"].includes(finishReason ?? "") ||
+        (finishReason === "tool-calls" && !calls.length) || (!calls.length && !body.trim())) {
+      throw new Error("Incomplete model stream");
+    }
+    await flush(true);
+    const usage = await response.totalUsage;
+    return db.transaction(async tx => {
+      await checkRun(tx, task);
+      const [checkpoint] = await tx.insert(checkpoints).values({
+        taskId: task.id, step, messageId: id, text: redact(body, secret), finish: finishReason!,
+      }).returning();
+      const events: BaseEvent[] = [];
+      if (emitted) events.push({ type: EventType.TEXT_MESSAGE_END, messageId: id });
+      if (calls.length > 0) {
+        const saved = await tx.insert(toolCalls).values(calls.map((call, position) => ({ ...call, taskId: task.id, step, position }))).returning();
+        for (const call of saved) {
+          const display = call.name in builtInTools ? builtInTools[call.name as keyof typeof builtInTools].label : call.name;
+          events.push(
+            { type: EventType.TOOL_CALL_START, toolCallId: call.id, toolCallName: display, parentMessageId: id },
+            { type: EventType.TOOL_CALL_ARGS, toolCallId: call.id, delta: "{}" },
+            { type: EventType.TOOL_CALL_END, toolCallId: call.id },
+          );
+        }
+      }
+      await tx.insert(usageRecords).values({
+        taskId: task.id, step, modelVersionId: task.modelVersionId, providerVersionId: task.providerVersionId,
+        inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0,
+      });
+      await saveEvents(tx, task.id, events);
+      return checkpoint;
+    });
+  } catch (error) {
+    if (emitted && !options.abortSignal.aborted) await emit(task, { type: EventType.TEXT_MESSAGE_END, messageId: id }).catch(() => {});
+    throw error;
+  }
+}
+
+async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
+  const configured = task.modelVersionId && task.providerVersionId
+    ? await pinnedModel(task.modelVersionId, task.providerVersionId) : null;
+  const demo = !configured && process.env.BOTBOT_DEMO === "true";
+  if (!configured && !demo) throw new HttpError(409, "请在 Bot 中配置模型。");
+  const { source, system, transcript } = await buildContext(task);
+  const available = await toolsFor(task, demo);
+  if (configured && (!configured.capabilities.text || !configured.capabilities.stream ||
+      (Object.keys(available).length > 0 && !configured.capabilities.tools))) {
+    throw new HttpError(409, "模型欠缺此 Bot 需要的文本流或工具能力。");
+  }
+  for (let step = 0; step < maxSteps; step++) {
+    signal.throwIfAborted();
+    await requireTaskAccess(task);
+    const fixtureCall = demo && step === 0 && !source.body.startsWith("/fixture-interrupt")
+      ? { name: "record_task_note", input: { note: source.body.slice(0, 1200) } } : undefined;
+    const model = configured?.model ?? demoModel(fixtureCall ? [] : fixtureSections(source.body), {
+      call: fixtureCall, delay: process.env.BOTBOT_TEST_MODEL_DELAY ? Number(process.env.BOTBOT_TEST_MODEL_DELAY) : undefined,
+      interrupt: source.body.startsWith("/fixture-interrupt"),
+    });
+    const modelSignal = AbortSignal.any([signal, AbortSignal.timeout(configured?.timeoutMs ?? 60_000)]);
+    const checkpoint = await db.query.checkpoints.findFirst({ where: and(eq(checkpoints.taskId, task.id), eq(checkpoints.step, step)) })
+      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, transcript, modelSignal, configured?.capabilities.outputTokens), configured?.apiKey);
+    const pending = await readCalls(task.id, step);
+    if (!pending.length) {
+      await finish(boss, task, "succeeded", undefined, { id: checkpoint.messageId, text: checkpoint.text });
+      return;
+    }
+    for (const call of pending) {
+      signal.throwIfAborted();
+      if (call.state !== "succeeded") {
+        await executeLocalTool(task, call.id);
+        testCrash("tool");
+      }
+    }
+    const results = await readCalls(task.id, step);
+    transcript.push({
+      role: "assistant",
+      content: [
+        ...(checkpoint.text ? [{ type: "text" as const, text: checkpoint.text }] : []),
+        ...results.map(call => ({ type: "tool-call" as const, toolCallId: call.modelId, toolName: call.name, input: call.args })),
+      ],
+    }, {
+      role: "tool",
+      content: results.map(call => ({
+        type: "tool-result", toolCallId: call.modelId, toolName: call.name,
+        output: { type: "text", value: JSON.stringify(call.output) },
+      })),
+    });
+  }
+  await finish(boss, task, "needs_attention", "已达到任务的模型步数上限。");
+}
+
+export async function runJob(boss: PgBoss, job: Job<{ taskId: string }>) {
+  const task = await claim(job.data.taskId, job.id);
+  if (!task) return;
+  const guard = guardTask(task, job.signal);
+  try {
+    if (task.state === "cancel_requested") throw new Cancelled();
+    await execute(task, guard.signal, boss);
+  } catch (error) {
+    if (error instanceof StaleRun || job.signal.aborted) return;
+    const cause = guard.signal.aborted ? guard.signal.reason : error;
+    if (cause instanceof StaleRun) return;
+    const state = cause instanceof Cancelled || (cause instanceof HttpError && cause.status === 404) ? "cancelled"
+      : cause instanceof NeedsAttention || cause instanceof HttpError ? "needs_attention" : "failed";
+    const detail = cause instanceof HttpError || cause instanceof NeedsAttention ? cause.message : "流或工具未完成，请重新发送。";
+    if (state === "failed") console.warn("Agent task incomplete", { taskId: task.id, runId: task.runId });
+    await finish(boss, task, state, detail).catch(failure => { if (!(failure instanceof StaleRun)) throw failure; });
+  } finally {
+    guard.close();
+  }
+}

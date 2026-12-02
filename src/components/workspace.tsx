@@ -7,7 +7,7 @@ import { message, post } from "./api";
 import { BotPanel, type BotSettings } from "./bots";
 
 const auth = createAuthClient();
-type Workspace = BotSettings & { actor: { name: string; role: string }; threads: { id: string; name: string }[] };
+type Workspace = BotSettings & { actor: { id: string; name: string; role: string }; threads: { id: string; name: string }[] };
 type Snapshot = { thread: { id: string; name: string }; history: History[]; active: Active[]; artifacts: { id: string; title: string; versionId: string; version: number }[] };
 
 export function Workspace() {
@@ -103,7 +103,8 @@ export function Workspace() {
         </header>
         {snapshot?.artifacts.length ? <ul className="artifact-strip" aria-label="会话产物">{snapshot.artifacts.map(item =>
           <li key={item.id}><a href={"/artifacts/" + item.id + "?version=" + item.versionId}>{item.title} · 第 {item.version} 版</a></li>)}</ul> : null}
-        {snapshot && <Thread key={snapshot.thread.id} id={snapshot.thread.id} history={snapshot.history} active={snapshot.active} />}
+        {snapshot && <Thread key={snapshot.thread.id} id={snapshot.thread.id} history={snapshot.history} active={snapshot.active}
+          actorId={space.actor.id} reload={() => void openThread(snapshot.thread.id).catch(error => setError(message(error)))} />}
         </>}
         {error && <p role="alert" className="error">{error}</p>}
       </main>
