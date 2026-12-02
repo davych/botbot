@@ -67,13 +67,45 @@ pnpm worker
 
 开发时可在终端 1 用 `pnpm dev --hostname 127.0.0.1 --port 5300`。打开 `http://localhost:5300`。构建产物启动、数据库迁移和管理员初始化可以独立执行。
 
+## 使用容器运行发布构建
+
+需要 Docker Engine 和 Compose，及可用的 PostgreSQL、MinIO 镜像。沿用上文的 `.env` 模板和随机密钥生成步骤。为容器设置 `BETTER_AUTH_URL=http://localhost:5377`，其余数据库、Worker 和 MinIO 的内部连接由 Compose 提供。以下命令使用独立的项目和端口，可与宿主机开发方式共存。若默认 MinIO 镜像无法拉取，按上文构建同版本镜像并设置 `MINIO_IMAGE`。
+
+```sh
+export BOTBOT_WEB_PORT=5377 BOTBOT_POSTGRES_PORT=57432
+export BOTBOT_MINIO_PORT=57900 BOTBOT_MINIO_CONSOLE_PORT=57901
+export BOTBOT_RELEASE_TAG=release-1
+compose_release() {
+  docker compose -p botbot-release -f compose.yaml -f compose.release.yaml "$@"
+}
+
+compose_release build web worker bootstrap
+compose_release up -d --wait postgres minio
+curl --fail --retry 15 --retry-all-errors http://127.0.0.1:57900/minio/health/ready
+compose_release run --rm bootstrap
+compose_release run --rm bootstrap scripts/init-minio.ts
+compose_release run --rm bootstrap scripts/init-admin.ts
+compose_release up -d --wait --no-build web worker
+```
+
+打开 `http://localhost:5377`。在平台管理中设置 MinIO API 地址 `http://minio:9000`，这是容器网络的服务地址。浏览器通过 Web 鉴权代理预览素材。仅本地 HTTP 演示使用 `BOTBOT_ALLOW_INSECURE_STORAGE=true`。连接已有 PostgreSQL 时通过 `BOTBOT_CONTAINER_DATABASE_URL` 提供应用容器可访问的地址。
+
+也可独立构建 `docker build --target web -t botbot-web:release-1 .` 或 `docker build --target worker -t botbot-worker:release-1 .`。两个目标均以非 root 用户运行。Worker 自带锁定版本 Playwright 对应的 Chromium 和 Noto CJK 字体。一次性 `ops` 目标提供匹配 PostgreSQL 主版本的工具，负责迁移、初始化和联合备份。构建上下文排除 `.env*`、私钥和常见凭据文件，环境变量在运行时传入。 [Docker 多阶段构建](https://docs.docker.com/build/building/multi-stage/) · [Playwright 容器文档](https://playwright.dev/docs/docker)
+
+更新前保留已验证的旧镜像标签和一次联合备份。为新版本构建新的 `BOTBOT_RELEASE_TAG`，停止 Worker，让正在执行的任务进入可恢复状态。若有迁移，执行一次 `compose_release run --rm bootstrap`，再执行 `compose_release up -d --wait --no-build web worker`。数据库兼容新旧镜像时，用旧标签重启两个服务即可回滚。对于不兼容迁移，先停 Web 与 Worker，保留迁移前备份。需要回滚时，在独立库与桶恢复并验证备份，再用旧镜像及恢复库启动。
+
+```sh
+compose_release stop worker
+BOTBOT_RELEASE_TAG=release-1 compose_release up -d --wait --no-build web worker
+```
+
 ## 管理员配置
 
 ![平台管理页展示 OpenAI 连接和模型配置，API Key 字段留空](docs/screenshots/admin.png)
 
 1. 用引导账号登录，打开 **平台管理**。在 **Provider 与模型** 中添加 OpenAI 或 DeepSeek 连接。分别填写各自的 API Key，留空 API 地址会使用官方地址。保存后添加模型，填入该账户实际可调用的 API 模型 ID。
 2. 按模型支持情况开放文本、流式、工具调用和结构化输出。**探测模型** 发送固定测试提示验证文本流。幻灯片生成需要声明结构化输出能力，使用 Skill 之外的执行工具时需要工具调用能力。
-3. 在 **对象存储** 添加 MinIO，使用 API 端口 `59000`、区域、私有桶名和访问凭据，勾选路径式寻址及默认写入。**测试读写** 会分别显示 put、get、head、hash 和 delete。腾讯云 COS 使用对应区域和含 APPID 的完整桶名，默认按虚拟主机方式寻址。
+3. 在 **对象存储** 添加 MinIO。宿主机使用 `http://127.0.0.1:59000`，容器使用 `http://minio:9000`。填写区域、私有桶名和访问凭据，勾选路径式寻址及默认写入。**测试读写** 会分别显示 put、get、head、hash 和 delete。腾讯云 COS 使用对应区域和含 APPID 的完整桶名，默认按虚拟主机方式寻址。
 4. 需要公开 Bot 时进入 **我的 Bot**，类型选 **系统 Bot**，保存时勾选 **启用** 和 **发布到系统 Bot 目录**。普通账号可从系统目录开始私聊或将开放 Bot 加入自己管理的频道。
 
 演示环境可跳过添加 Provider 和模型，用 **确定性演示模型** 创建 Bot。生成和打开幻灯片仍需要配置真实运行的本地 MinIO。切换默认存储后，新版本写入新位置，旧版本继续读取自己的位置引用。
@@ -129,7 +161,35 @@ Worker 故障演练由测试启动自己管理的 Worker。先结束常规 Worke
 BOTBOT_TEST_RECOVERY=true BOTBOT_TEST_UPLOAD_RECOVERY=true pnpm exec vitest run tests/recovery.test.ts
 ```
 
-运行 `pnpm storage:clean` 可以重试清理已超过保留期的未引用对象。联合备份以 PostgreSQL dump 与对象 hash 清单为一组保存，`pnpm data restore` 需要空的目标库。本地演练使用 PostgreSQL 容器中同版本的客户端。源库连接来自 `.env`：
+### PostgreSQL 与 MinIO 联合备份
+
+一次备份将数据库 dump、对象内容和 SHA-256 清单写入同一新目录。dump 与产物、素材、存储配置及凭据引用使用 PostgreSQL 同一个导出快照。备份期间仍可写入新产物和切换默认写入配置。应用内过期对象清理会跳过当次执行，存储凭据轮换返回 409。若清理或轮换已经开始，备份会提示重试。源桶需保留已引用对象和读取权限，避免独立的生命周期规则删除或覆盖这些对象。 [PostgreSQL 快照导出](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION) · [pg_dump](https://www.postgresql.org/docs/16/app-pgdump.html)
+
+未完成的目录不会发布 `manifest.json`，应排查后使用新目录重试。备份文件包含账户和会话数据，目录须按私有数据保管。将加密密钥另行备份。恢复使用空库与专用私有桶，在校验全部对象前保持目标 Web 和 Worker 离线。恢复中途失败时，保留原备份，在新的空目标库重试，并确认目标桶中残留对象的来源。
+
+使用发布容器时，沿用上文的 `compose_release` 和环境变量。示例将同一 MinIO 实例上的恢复对象写入另一个私有桶，源库和源桶保留。目标 MinIO 仍使用数据库中记录的 API 地址和凭据。
+
+```sh
+install -d -m 700 backups
+compose_release run --rm --no-deps --user "$(id -u):$(id -g)" \
+  -v "$PWD/backups:/archives" bootstrap scripts/backup.ts backup /archives/local-release
+compose_release exec -T postgres createdb -U botbot botbot_restore
+MINIO_BUCKET=botbot-restore compose_release run --rm --no-deps bootstrap scripts/init-minio.ts
+BOTBOT_CONTAINER_DATABASE_URL=postgres://botbot:botbot@postgres:5432/botbot_restore \
+  compose_release run --rm --no-deps --user "$(id -u):$(id -g)" \
+  -v "$PWD/backups:/archives:ro" -e BOTBOT_RESTORE_MINIO_BUCKET=botbot-restore \
+  bootstrap scripts/backup.ts restore /archives/local-release
+```
+
+在隔离演练项目切换到恢复库，登录原账号并打开原预览及配图。
+
+```sh
+compose_release stop worker
+BOTBOT_CONTAINER_DATABASE_URL=postgres://botbot:botbot@postgres:5432/botbot_restore \
+  compose_release up -d --wait --no-build web worker
+```
+
+宿主机方式可用下面的命令。源库连接来自 `.env`，MinIO API 需能从宿主机访问。运行 `pnpm storage:clean` 可重试清理已超过保留期的未引用对象。
 
 ```sh
 mkdir -p backups
@@ -144,5 +204,22 @@ DATABASE_URL=postgres://botbot:botbot@127.0.0.1:56432/botbot_restore \
 ```
 
 最后一条命令需要备份中有带图片的私人预览。也可以用恢复库的 `DATABASE_URL` 启动 Web，登录原账号并打开原预览。恢复需要原有加密密钥和目标私有桶的访问权限。使用系统的 `pg_dump` 和 `pg_restore` 时，与数据库保持主版本一致，并省略容器选项。
+
+### 复现并发发布的一致性回归
+
+在上文宿主机演示环境创建两个新数据库、两个专用私有桶。测试在快照导出后才提交第二个存储配置版本、第二张图片与第二版幻灯片，随后调用实际的 `pg_dump`。恢复后验证数据库、预览和素材均对应原版本。
+
+```sh
+docker compose -p botbot-mvp exec -T postgres createdb -U botbot botbot_snapshot_source
+docker compose -p botbot-mvp exec -T postgres createdb -U botbot botbot_snapshot_target
+MINIO_BUCKET=botbot-snapshot-source pnpm init-minio
+MINIO_BUCKET=botbot-snapshot-target pnpm init-minio
+export BOTBOT_SNAPSHOT_SOURCE=postgres://botbot:botbot@127.0.0.1:56432/botbot_snapshot_source
+DATABASE_URL="$BOTBOT_SNAPSHOT_SOURCE" pnpm migrate
+DATABASE_URL="$BOTBOT_SNAPSHOT_SOURCE" MINIO_BUCKET=botbot-snapshot-source \
+  BOTBOT_BACKUP_TEST_RESTORE_URL=postgres://botbot:botbot@127.0.0.1:56432/botbot_snapshot_target \
+  BOTBOT_RESTORE_MINIO_BUCKET=botbot-snapshot-target BOTBOT_PG_TOOLS_CONTAINER=botbot-mvp-postgres-1 \
+  BOTBOT_TEST_BACKUP=true pnpm exec vitest run tests/backup.test.ts
+```
 
 逐项验收结果、部署环境差异和实测命令见 [实施与验收记录](docs/implementation.md)。方案参考官方的 [assistant-ui AG-UI](https://www.assistant-ui.com/docs/runtimes/ag-ui/overview)、[AG-UI SSE](https://docs.ag-ui.com/spec/1.0/basic/transports/http-sse)、[pg-boss 事务适配器](https://pgboss.io/api/adapters)、[Better Auth](https://better-auth.com/docs/integrations/next)、[AI SDK DeepSeek](https://ai-sdk.dev/providers/ai-sdk-providers/deepseek) 和 [COS 访问域名](https://www.tencentcloud.com/document/product/436/6224)。
