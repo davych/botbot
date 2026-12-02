@@ -44,9 +44,13 @@ export function checkRequirements(spec: SlideSpec, required: Expectations): Slid
   for (const section of required.sections ?? []) {
     if (!spec.slides.some(slide => slide.title.includes(section))) checks.push({ code: "section", detail: "缺少章节 " + section });
   }
-  const numbers = new Set(content.match(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?/g) ?? []);
+  const numericToken = /[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?/g;
+  const numbers = [...content.matchAll(numericToken)];
   for (const number of required.numbers ?? []) {
-    if (!numbers.has(number)) checks.push({ code: "number", detail: "缺少关键数字 " + number });
+    const [expected] = number.matchAll(numericToken);
+    if (!expected || !numbers.some(found =>
+      found[0] === expected[0] && content.startsWith(number, found.index - expected.index),
+    )) checks.push({ code: "number", detail: "缺少关键数字 " + number });
   }
   for (const source of required.sources ?? []) {
     if (!spec.slides.some(slide => slide.sources?.includes(source))) checks.push({ code: "source", detail: "缺少来源 " + source });

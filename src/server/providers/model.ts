@@ -6,12 +6,13 @@ import { db } from "../db";
 import { auditEvents, modelProfiles, modelVersions, providerConnections, providerVersions } from "../db/schema";
 import { HttpError, type Actor } from "../dal";
 import { requireAdmin } from "../storage/config";
-import { providerSecret, resolveModel } from "./config";
+import { providerSecret, resolveModel, validateEndpoint } from "./config";
 
 export async function instantiate(kind: "openai" | "deepseek", config: typeof providerVersions.$inferSelect, modelId: string) {
+  const baseURL = validateEndpoint({ kind, endpoint: config.endpoint });
   const apiKey = await providerSecret(config.secretId);
   const guardedFetch: typeof fetch = (request, init) => fetch(request, { ...init, redirect: "error" });
-  const options = { apiKey, baseURL: config.endpoint, fetch: guardedFetch };
+  const options = { apiKey, baseURL, fetch: guardedFetch };
   const model: LanguageModel = kind === "openai" ? createOpenAI(options).chat(modelId) : createDeepSeek(options)(modelId);
   return { model, apiKey, timeoutMs: config.timeoutMs };
 }

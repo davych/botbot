@@ -101,6 +101,48 @@ compose_release stop worker
 BOTBOT_RELEASE_TAG=release-1 compose_release up -d --wait --no-build web worker
 ```
 
+## 本机 LiteLLM、Codex CLI 与 MinIO
+
+这套环境使用 Compose 项目 `botbot-codex-local`。Web 和单个 Worker 通过 Docker 内网访问 LiteLLM 和同一个私有 MinIO 桶。LiteLLM 调用宿主机上的桥接服务，由当前用户的 ChatGPT 登录执行 `codex exec`。原开发和发布实例可以同时运行。
+
+需要 Linux x86-64、Docker Compose、systemd 用户管理器、Node.js 24、`curl`、`openssl` 和已登录 ChatGPT 的 Codex CLI。桥接启动参数已用 Codex CLI `0.173.0` 验证。LiteLLM 镜像固定为 `1.111.1` 及其摘要，初始化 MinIO 使用带 SHA-256 校验的 MinIO Client `RELEASE.2025-08-13T08-35-41Z`。 [LiteLLM 版本](https://github.com/BerriAI/litellm/releases/tag/v1.111.1) · [OpenAI 兼容端点配置](https://docs.litellm.ai/docs/providers/openai_compatible) · [MinIO Client 版本](https://github.com/minio/mc/releases/tag/RELEASE.2025-08-13T08-35-41Z)
+
+可以用 `BOTBOT_CODEX_NODE_BIN` 指定宿主机 Node.js 24 的绝对路径。
+
+```sh
+codex login status
+docker image inspect botbot-minio:RELEASE.2025-09-07T16-13-09Z >/dev/null 2>&1 || pnpm minio:build
+bash scripts/codex-local.sh up
+bash scripts/codex-local.sh status
+```
+
+首次启动生成仅当前用户可读写的 `.env.codex-local`。在本机打开该文件查看 `BOTBOT_ADMIN_EMAIL` 和 `BOTBOT_ADMIN_PASSWORD`，用它们登录 Web。LiteLLM REST 客户端使用同一文件中的 `LITELLM_MASTER_KEY` 作为 Bearer 凭据。MinIO 控制台使用 `MINIO_ROOT_USER` 和 `MINIO_ROOT_PASSWORD`。应用通过平台配置保存加密后的 MinIO 专用凭据，权限覆盖桶内 `botbot/` 前缀的对象读、写和删除。原有 `.env` 用于原开发环境。
+
+| 服务 | 地址 |
+| --- | --- |
+| botbot Web | `http://127.0.0.1:5387` |
+| LiteLLM REST | `http://127.0.0.1:4400/v1`，模型 ID 为 `codex-local` |
+| MinIO API 与控制台 | `http://127.0.0.1:58900` 和 `http://127.0.0.1:58901`，私有桶为 `botbot-codex-local` |
+| PostgreSQL | `127.0.0.1:58432` |
+
+在 botbot 中选择已初始化的 **Codex Local** 私有 Bot，开始私聊并提出普通问题。再要求生成一份可下载的 Markdown 活动通知，从聊天卡片打开预览和下载。平台管理中使用 OpenAI 类型连接，Web 和 Worker 只允许访问部署明示的兼容地址 `http://litellm:4000/v1`，两者都以 `http://minio:9000` 访问默认存储。
+
+宿主机桥接只监听用户运行目录中的私有 Unix socket。Docker 内网中的转发容器通过只读挂载连接此 socket，桥接用独立 Bearer 凭据认证。每次请求以 stdin 将聊天与应用函数声明交给只读、禁审批的临时 Codex 会话。CLI 禁用 shell、Web 搜索、插件、MCP 等本机工具，产物等应用函数由 botbot Worker 执行。Codex CLI 的 JSONL 在消息完成时给出正文，桥接在等候期间维持 SSE 连接，并在结果就绪时发送正文或函数调用及结束事件。
+
+```sh
+curl --fail http://127.0.0.1:58900/minio/health/ready
+bash scripts/codex-local.sh check
+journalctl --user -u botbot-codex-bridge -n 20 --no-pager
+```
+
+`check` 验证 LiteLLM 鉴权、`/v1/models`、普通和 SSE 聊天、管理员登录、MinIO 读写探测，并创建一段真实 botbot 会话及一份 Markdown 产物，核对同版本预览和下载。桥接日志中的请求 ID、子进程 PID 和完成状态可用于对照请求。
+
+```sh
+bash scripts/codex-local.sh stop
+```
+
+Compose 服务和 systemd 用户桥接在启动终端退出后继续运行。停止命令保留 PostgreSQL 和 MinIO 的命名卷以及本地密钥。重新运行 `up` 即可恢复服务。
+
 ## 管理员配置
 
 ![平台管理页的分区导航和 OpenAI 连接及模型表单，API Key 字段留空](docs/screenshots/admin.png)

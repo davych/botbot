@@ -9,16 +9,20 @@ import { modelInput, providerInput } from "@/shared/contracts/config";
 
 export const apiEndpoints = { openai: "https://api.openai.com/v1", deepseek: "https://api.deepseek.com" } as const;
 
-function validateEndpoint(input: z.infer<typeof providerInput>) {
+export function validateEndpoint(input: Pick<z.infer<typeof providerInput>, "kind" | "endpoint">) {
   const endpoint = new URL(input.endpoint ?? apiEndpoints[input.kind]);
+  const base = endpoint.href.replace(/\/$/, "");
+  const compatibleEndpoint = process.env.BOTBOT_OPENAI_COMPATIBLE_ENDPOINT?.replace(/\/$/, "");
+  const compatible = input.kind === "openai" && base === compatibleEndpoint;
   const demoEndpoint = process.env.BOTBOT_DEMO === "true" ? process.env.BOTBOT_TEST_PROVIDER_ORIGIN : undefined;
   if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
-      (endpoint.origin !== new URL(apiEndpoints[input.kind]).origin && endpoint.origin !== demoEndpoint) ||
-      (endpoint.origin !== demoEndpoint && !["/", "/v1", "/v1/"].includes(endpoint.pathname)) ||
-      (endpoint.protocol !== "https:" && endpoint.origin !== demoEndpoint)) {
-    throw new HttpError(400, "该类型只接受官方 API 地址。");
+      !["http:", "https:"].includes(endpoint.protocol) ||
+      (!compatible && endpoint.origin !== demoEndpoint &&
+        (endpoint.origin !== new URL(apiEndpoints[input.kind]).origin ||
+          !["/", "/v1", "/v1/"].includes(endpoint.pathname)))) {
+    throw new HttpError(400, "请选择官方 API 地址或部署已配置的 OpenAI 兼容地址。");
   }
-  return endpoint.href.replace(/\/$/, "");
+  return base;
 }
 
 export async function putProvider(who: Actor, input: z.infer<typeof providerInput>) {

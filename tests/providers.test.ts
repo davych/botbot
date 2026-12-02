@@ -1,11 +1,11 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool } from "@/server/db";
 import { tasks, threads, user } from "@/server/db/schema";
-import { providerList, putModel, putProvider } from "@/server/providers/config";
+import { providerList, putModel, putProvider, validateEndpoint } from "@/server/providers/config";
 import { probeModel } from "@/server/providers/model";
 import { botInput, modelInput, providerInput } from "@/shared/contracts/config";
 import { runJob } from "@/server/agent/runner";
@@ -17,6 +17,25 @@ import { saveStorage, storageInput } from "@/server/storage/config";
 import { demoSpec } from "@/shared/contracts/slides";
 
 afterAll(async () => { await (await webQueue()).stop(); await pool.end(); });
+
+test("an OpenAI-compatible deployment allows only its configured API base", () => {
+  const endpoint = "http://litellm:4000/v1";
+  vi.stubEnv("BOTBOT_DEMO", "false");
+  vi.stubEnv("BOTBOT_OPENAI_COMPATIBLE_ENDPOINT", endpoint);
+  try {
+    expect(validateEndpoint({ kind: "openai", endpoint: endpoint + "/" })).toBe(endpoint);
+    expect(validateEndpoint({ kind: "openai" })).toBe("https://api.openai.com/v1");
+    expect(validateEndpoint({ kind: "deepseek" })).toBe("https://api.deepseek.com");
+    expect(() => validateEndpoint({ kind: "deepseek", endpoint })).toThrow();
+    expect(() => validateEndpoint({ kind: "openai", endpoint: endpoint + "/other" })).toThrow();
+    expect(() => validateEndpoint({ kind: "openai", endpoint: endpoint + "?query=1" })).toThrow();
+    expect(() => validateEndpoint({ kind: "openai", endpoint: "http://other:4000/v1" })).toThrow();
+    vi.stubEnv("BOTBOT_OPENAI_COMPATIBLE_ENDPOINT", "");
+    expect(() => validateEndpoint({ kind: "openai", endpoint })).toThrow();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 test("direct OpenAI and DeepSeek SDKs sign and parse their own HTTP stream and retain history across a Bot model change", { timeout: 30_000 }, async () => {
   const seen: { path: string | undefined; auth: string | undefined; model: string }[] = [];

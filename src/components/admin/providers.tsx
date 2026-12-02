@@ -69,7 +69,7 @@ export function ProviderPanel() {
       <div className="settings-grid">
         <Label className="field">连接名称<Input name="name" defaultValue={providerEdit?.name} required /></Label>
         <Label className="field">Provider<NativeSelect name="kind" defaultValue={providerEdit?.kind ?? "openai"}><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option></NativeSelect></Label>
-        <Label className="field">官方 API 地址<Input name="endpoint" type="url" defaultValue={providerEdit?.endpoint} placeholder="留空使用官方默认地址" /></Label>
+        <Label className="field">API 地址<Input name="endpoint" type="url" defaultValue={providerEdit?.endpoint} placeholder="留空使用官方默认地址" /></Label>
         <Label className="field">API Key<Input name="apiKey" type="password" autoComplete="new-password" minLength={8} required={!providerEdit} /></Label>
         <Label className="field">超时（毫秒）<Input name="timeoutMs" type="number" defaultValue={providerEdit?.timeoutMs ?? 60000} min={2000} max={180000} required /></Label>
         <Label className="field">并发上限<Input name="concurrency" type="number" defaultValue={providerEdit?.concurrency ?? 5} min={1} max={20} required /></Label>
