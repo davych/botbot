@@ -1,0 +1,135 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { message, post, request } from "./api";
+
+export type Channel = { id: string; threadId: string; name: string; description: string; ownerId: string };
+export type Invite = { id: string; channelId: string; name: string; from: string };
+export type ChannelBot = { id: string; name: string; kind: "private" | "system" };
+
+export function ChannelsPanel({ channels, invites, open, refresh }: {
+  channels: Channel[]; invites: Invite[]; open: (threadId: string) => Promise<void>; refresh: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try { await action(); } catch (error) { setError(message(error)); } finally { setBusy(false); }
+  }
+  return <div className="settings settings-in-workspace">
+    <header className="settings-top"><h2>频道</h2></header>
+    {error && <p className="error" role="alert">{error}</p>}
+    <section className="settings-section">
+      <h2>站内邀请</h2>
+      {invites.length ? <ul className="settings-list">{invites.map(invite => <li key={invite.id}>
+        <div><strong>{invite.name}</strong><p className="muted">{invite.from} 邀请你加入</p></div>
+        <div className="row-actions">
+          <button className="primary" disabled={busy} onClick={() => void run(async () => {
+            const row = await post<{ threadId: string }>("/api/channels/invitations", { id: invite.id, accept: true });
+            await refresh();
+            await open(row.threadId);
+          })}>加入频道</button>
+          <button className="quiet" disabled={busy} onClick={() => void run(async () => {
+            await post("/api/channels/invitations", { id: invite.id, accept: false });
+            await refresh();
+          })}>婉拒</button>
+        </div>
+      </li>)}</ul> : <p className="muted">当前没有待处理邀请。</p>}
+    </section>
+    <section className="settings-section">
+      <h2>我的频道</h2>
+      {channels.length ? <ul className="settings-list">{channels.map(channel => <li key={channel.id}>
+        <div><strong>{channel.name}</strong>{channel.description && <p className="muted">{channel.description}</p>}</div>
+        <button className="quiet" onClick={() => void run(() => open(channel.threadId))}>打开频道</button>
+      </li>)}</ul> : <p className="muted">创建频道可和其他账号讨论，并调用绑定的 Bot。</p>}
+      <form className="settings-form" onSubmit={event => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        void run(async () => {
+          const row = await post<{ threadId: string }>("/api/channels", { name: data.get("name"), description: data.get("description") });
+          await refresh();
+          await open(row.threadId);
+        });
+      }}>
+        <h3>创建频道</h3>
+        <label>频道名称<input name="name" maxLength={80} required /></label>
+        <label>频道说明<input name="description" maxLength={400} /></label>
+        <div className="row-actions"><button className="primary" disabled={busy}>创建频道</button></div>
+      </form>
+    </section>
+  </div>;
+}
+
+type Details = { channel: Channel; members: { id: string; name: string; enabled: boolean }[]; bots: ChannelBot[]; canManage: boolean };
+
+export function ChannelSettings({ channelId, bindable, onChanged, onLeave }: {
+  channelId: string; bindable: { id: string; name: string }[]; onChanged: () => Promise<void>; onLeave: () => void;
+}) {
+  const [details, setDetails] = useState<Details>();
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const url = "/api/channels/" + channelId;
+  useEffect(() => {
+    const controller = new AbortController();
+    void request<Details>(url, { signal: controller.signal }).then(setDetails).catch(error => {
+      if (!controller.signal.aborted) setError(message(error));
+    });
+    return () => controller.abort();
+  }, [url]);
+
+  async function send(data: object, result: string, leave = false) {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      await post(url, data);
+      if (leave) onLeave();
+      else {
+        setDetails(await request(url));
+        await onChanged();
+        setStatus(result);
+      }
+    } catch (error) { setError(message(error)); }
+    finally { setBusy(false); }
+  }
+
+  return <section className="channel-settings" aria-label="频道设置">
+    <h3>频道设置</h3>
+    {error && <p className="error" role="alert">{error}</p>}
+    {status && <p role="status">{status}</p>}
+    {!details && !error && <p className="muted" role="status">正在读取成员与 Bot…</p>}
+    {details && <>
+      {details.canManage ? <form className="inline-form" onSubmit={event => {
+        event.preventDefault();
+        const element = event.currentTarget;
+        const email = new FormData(element).get("email");
+        void send({ action: "invite", email }, "邀请已发送。");
+      }}>
+        <label>成员邮箱<input name="email" type="email" required placeholder="已注册账号的邮箱" /></label>
+        <button className="primary" disabled={busy}>发送邀请</button>
+      </form> : <button className="quiet" disabled={busy} onClick={() => void send({ action: "leave" }, "", true)}>退出频道</button>}
+      <ul className="settings-list" aria-label="频道成员">{details.members.map(member => <li key={member.id}>
+        <span>{member.name}{member.id === details.channel.ownerId ? " · 创建者" : member.enabled ? "" : " · 停用"}</span>
+        {details.canManage && member.id !== details.channel.ownerId &&
+          <button className="quiet" disabled={busy} onClick={() => void send({ action: "remove-member", userId: member.id }, "成员已移除。")}>移除成员</button>}
+      </li>)}</ul>
+      {details.canManage && <form className="inline-form" onSubmit={event => {
+        event.preventDefault();
+        const botId = new FormData(event.currentTarget).get("botId");
+        void send({ action: "bind", botId }, "Bot 已加入频道。");
+      }}>
+        <label>选择 Bot<select name="botId" required defaultValue="">
+          <option value="">选择可加入的 Bot</option>
+          {bindable.filter(bot => !details.bots.some(bound => bound.id === bot.id)).map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
+        </select></label>
+        <button className="primary" disabled={busy}>加入 Bot</button>
+      </form>}
+      <ul className="settings-list" aria-label="已绑定的 Bot">{details.bots.map(bot => <li key={bot.id}>
+        <span>@{bot.name}</span>
+        {details.canManage && <button className="quiet" disabled={busy} onClick={() => void send({ action: "unbind", botId: bot.id }, "Bot 已移除。")}>移除 Bot</button>}
+      </li>)}</ul>
+    </>}
+  </section>;
+}

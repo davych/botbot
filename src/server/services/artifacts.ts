@@ -7,6 +7,8 @@ import { HttpError, requireThread } from "../dal";
 import { defaultStorage } from "../storage/config";
 import { commitObject, imageLimit, jsonLimit, readObject, stageObject } from "../storage/objects";
 import { slideSpec, type SlideSpec } from "@/shared/contracts/slides";
+import { lockThread } from "../agent/state";
+import { channelEvent } from "./channel-events";
 
 export async function listArtifacts(actorId: string, threadId: string) {
   await requireThread(actorId, threadId);
@@ -56,6 +58,7 @@ export async function publishSpec(options: {
     "slides/" + (options.intentId ?? taskId ?? randomUUID()), Buffer.from(JSON.stringify(spec)), "application/json", signal);
   signal?.throwIfAborted();
   return db.transaction(async tx => {
+    await lockThread(tx, threadId);
     await options.guard?.(tx);
     await requireThread(actorId, threadId, tx);
     const [artifact] = base
@@ -70,6 +73,7 @@ export async function publishSpec(options: {
     await tx.update(artifacts).set({ currentId: version.id, title: spec.title }).where(eq(artifacts.id, artifact.id));
     await commitObject(tx, object.pendingId);
     const result = { id: artifact.id, versionId: version.id, version: version.version, title: spec.title };
+    await channelEvent(tx, threadId, { kind: "artifact", id: artifact.id, state: "ready" });
     await options.committed?.(tx, result);
     return result;
   });
@@ -122,6 +126,7 @@ export async function saveAsset(actorId: string, threadId: string, file: File, s
   const assetId = randomUUID();
   const object = await stageObject(await defaultStorage(), "assets/" + assetId, bytes, type, signal);
   return db.transaction(async tx => {
+    await lockThread(tx, threadId);
     await requireThread(actorId, threadId, tx);
     const [saved] = await tx.insert(assets).values({
       id: assetId, threadId, name: file.name.slice(0, 150) || "Image", type, width, height, size: bytes.length,

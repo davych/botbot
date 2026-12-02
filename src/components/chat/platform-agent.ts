@@ -35,9 +35,9 @@ async function* frames(source: ReadableStream<Uint8Array>) {
 
 export class PlatformAgUiAgent extends AbstractAgent {
   activeTask: string | undefined;
-  options: TaskOptions | undefined;
+  submission: ((text: string) => { options?: TaskOptions; botIds?: string[] }) | undefined;
   onActivity: ((activity: Activity | undefined) => void) | undefined;
-  onRecovered: (() => void) | undefined;
+  onSettled: (() => void) | undefined;
 
   run(input: RunAgentInput) { return this.subscribeToTask(input, true); }
   protected connect(input: RunAgentInput) { return this.subscribeToTask(input, false); }
@@ -51,7 +51,9 @@ export class PlatformAgUiAgent extends AbstractAgent {
   }
 
   private async send(input: RunAgentInput, signal: AbortSignal): Promise<string | undefined> {
-    const body = JSON.stringify({ ...input, messages: input.messages.slice(-1), forwardedProps: { options: this.options } });
+    const last = input.messages.at(-1);
+    const text = last?.role === "user" && typeof last.content === "string" ? last.content : "";
+    const body = JSON.stringify({ ...input, messages: input.messages.slice(-1), forwardedProps: this.submission?.(text) });
     for (let attempt = 1; ; attempt++) {
       try {
         const response = await fetch("/api/ag-ui", {
@@ -78,6 +80,7 @@ export class PlatformAgUiAgent extends AbstractAgent {
           subscriber.next({ type: EventType.RUN_STARTED, threadId: input.threadId, runId: input.runId });
           subscriber.next({ type: EventType.RUN_FINISHED, threadId: input.threadId, runId: input.runId });
           subscriber.complete();
+          this.onSettled?.();
           return;
         }
         this.activeTask = taskId;
@@ -85,7 +88,6 @@ export class PlatformAgUiAgent extends AbstractAgent {
         let after = 0;
         let started = false;
         let attempts = 0;
-        let recovered = false;
         let terminal = false;
         const openText = new Set<string>();
         while (!controller.signal.aborted && !terminal) {
@@ -106,7 +108,6 @@ export class PlatformAgUiAgent extends AbstractAgent {
               const event = EventSchema.parse(frame.event);
               if (event.type === EventType.RUN_STARTED) {
                 if (started) {
-                  recovered = true;
                   for (const messageId of openText) subscriber.next({ type: EventType.TEXT_MESSAGE_END, messageId });
                   openText.clear();
                   subscriber.next({ type: EventType.MESSAGES_SNAPSHOT, messages: input.messages });
@@ -139,7 +140,7 @@ export class PlatformAgUiAgent extends AbstractAgent {
           await retryDelay(attempts);
         }
         subscriber.complete();
-        if (recovered && terminal) this.onRecovered?.();
+        if (terminal) this.onSettled?.();
       })().catch((error: unknown) => {
         if (!controller.signal.aborted) {
           this.onActivity?.(undefined);

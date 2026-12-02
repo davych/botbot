@@ -1,11 +1,13 @@
 import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import { EventType } from "@ag-ui/core";
 import { db } from "../db";
-import { messages, taskEvents, tasks } from "../db/schema";
+import { channelEvents, messages, taskEvents, tasks } from "../db/schema";
 import { type Actor, HttpError, requireThread } from "../dal";
 import { webQueue } from "../queue";
 import { finalStates, lockThread, nextTask, openStates } from "../agent/state";
 import { privateBot } from "./bots";
+import { channelBot, channelDirectory } from "./channels";
+import { channelEvent } from "./channel-events";
 import { resolveModel } from "../providers/config";
 import type { SendMessage } from "@/shared/contracts/chat";
 
@@ -27,16 +29,24 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     const [message] = await tx.insert(messages).values({
       threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
     }).returning();
-    const selected = thread.botId ? await privateBot(tx, who.id, thread.botId) : null;
-    const model = selected?.version.modelId ? await resolveModel(selected.version.modelId, tx) : null;
-    const [task] = await tx.insert(tasks).values({
-      threadId: input.threadId, messageId: message.id, actorId: who.id,
-      botId: selected?.bot.id, botVersionId: selected?.version.id, modelVersionId: model?.modelVersion.id,
-      providerVersionId: model?.providerVersion.id, options: input.options ?? {},
-    }).returning();
-    await nextTask(boss, tx, task.threadId);
+    const channelId = thread.channelId;
+    const selected = channelId ? await Promise.all([...new Set(input.botIds ?? [])].map(id => channelBot(tx, channelId, id)))
+      : [thread.botId ? await privateBot(tx, who.id, thread.botId) : null];
+    const planned = [];
+    for (const target of selected) {
+      const model = target?.version.modelId ? await resolveModel(target.version.modelId, tx) : null;
+      const [task] = await tx.insert(tasks).values({
+        threadId: input.threadId, messageId: message.id, actorId: who.id,
+        botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,
+        providerVersionId: model?.providerVersion.id, options: input.options ?? {},
+      }).returning();
+      planned.push(task);
+    }
+    if (planned.length) await nextTask(boss, tx, input.threadId);
+    await channelEvent(tx, input.threadId, { kind: "message", id: message.id });
+    for (const task of planned) await channelEvent(tx, input.threadId, { kind: "task", id: task.id, state: "queued" });
     rollback?.();
-    return { message, tasks: [task] };
+    return { message, tasks: planned };
   });
 }
 
@@ -52,7 +62,11 @@ export async function snapshot(actorId: string, threadId: string) {
     const recent = await tx.select({
       id: tasks.id, state: tasks.state, actorId: tasks.actorId, detail: tasks.detail,
     }).from(tasks).where(eq(tasks.threadId, threadId)).orderBy(desc(tasks.createdAt)).limit(12);
-    return { thread, history, active, recent };
+    const channelId = thread.channelId;
+    const [cursor] = channelId ? await tx.select({ seq: channelEvents.seq }).from(channelEvents)
+      .where(eq(channelEvents.channelId, channelId)).orderBy(desc(channelEvents.seq)).limit(1) : [];
+    const bots = channelId ? await channelDirectory(channelId, tx) : [];
+    return { thread, history, active, recent, channelCursor: cursor?.seq ?? 0, bots };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
@@ -80,6 +94,7 @@ export function taskStream(task: typeof tasks.$inferSelect, actorId: string, aft
               .orderBy(asc(taskEvents.seq)).limit(100),
             task: await tx.query.tasks.findFirst({ where: eq(tasks.id, task.id) }),
           }), { isolationLevel: "repeatable read", accessMode: "read only" });
+          if (result.rows.length) await requireThread(actorId, task.threadId);
           for (const row of result.rows) {
             after = row.seq;
             write("id: " + row.seq + "\ndata: " + JSON.stringify(protocol ? row.event : { seq: row.seq, version: row.version, event: row.event }) + "\n\n");

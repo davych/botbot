@@ -6,6 +6,8 @@ import { agentRuns, bots, messages, taskEvents, tasks, threads } from "../db/sch
 import { HttpError, requireThread } from "../dal";
 import { enqueue } from "../queue";
 import { privateBot } from "../services/bots";
+import { channelBot } from "../services/channels";
+import { channelEvent } from "../services/channel-events";
 
 export type Task = typeof tasks.$inferSelect;
 export type RunningTask = Task & { runId: string };
@@ -33,8 +35,12 @@ export async function nextTask(boss: PgBoss, tx: Transaction, threadId: string) 
 }
 
 export async function requireTaskAccess(task: Task, database: typeof db | Transaction = db) {
-  await requireThread(task.actorId, task.threadId, database);
-  if (task.botId) await privateBot(database, task.actorId, task.botId);
+  const thread = await requireThread(task.actorId, task.threadId, database);
+  if (task.botId) {
+    if (thread.channelId) await channelBot(database, thread.channelId, task.botId);
+    else await privateBot(database, task.actorId, task.botId);
+  }
+  return thread;
 }
 
 export async function claim(taskId: string, jobId: string): Promise<RunningTask | null> {
@@ -58,11 +64,13 @@ export async function claim(taskId: string, jobId: string): Promise<RunningTask 
       { type: EventType.RUN_STARTED, threadId: task.threadId, runId: run.id },
       { type: EventType.STATE_SNAPSHOT, snapshot: { taskId, state, attempt: fence } },
     ]);
+    await channelEvent(tx, task.threadId, { kind: "task", id: task.id, state });
     return { ...row, runId: run.id };
   });
 }
 
 export async function checkRun(tx: Transaction, task: RunningTask, authorize = true) {
+  if (authorize) await lockThread(tx, task.threadId);
   const [current] = await tx.select().from(tasks).where(eq(tasks.id, task.id)).for("update");
   if (!current || current.fence !== task.fence || current.runId !== task.runId) throw new StaleRun();
   if (authorize) {
@@ -103,6 +111,7 @@ export async function finish(boss: PgBoss, task: RunningTask, requested: FinalSt
         id: message.id, threadId: task.threadId, role: "assistant", authorName: bot?.name ?? "演示 Bot",
         body: message.text, authorBotId: task.botId, replyTaskId: task.id,
       });
+      await channelEvent(tx, task.threadId, { kind: "message", id: message.id });
     }
     const safeDetail = state === "cancelled" ? "任务已停止。" : detail;
     await saveEvents(tx, task.id, [
@@ -113,6 +122,7 @@ export async function finish(boss: PgBoss, task: RunningTask, requested: FinalSt
     ]);
     await tx.update(tasks).set({ state, detail: safeDetail, updatedAt: new Date() }).where(eq(tasks.id, task.id));
     await tx.update(agentRuns).set({ state, updatedAt: new Date() }).where(eq(agentRuns.id, task.runId));
+    await channelEvent(tx, task.threadId, { kind: "task", id: task.id, state });
     await nextTask(boss, tx, task.threadId);
   });
 }
@@ -127,11 +137,13 @@ export async function cancelTask(boss: PgBoss, actorId: string, id: string) {
     if (current.state === "queued" || current.state === "waiting_approval") {
       await tx.update(tasks).set({ state: "cancelled", detail: "任务已停止。", updatedAt: new Date() }).where(eq(tasks.id, id));
       await saveEvents(tx, id, [{ type: EventType.RUN_ERROR, message: "任务已停止。", code: "cancelled" }]);
+      await channelEvent(tx, current.threadId, { kind: "task", id, state: "cancelled" });
       await nextTask(boss, tx, current.threadId);
       return { state: "cancelled" };
     }
     if (current.state === "running") {
       await tx.update(tasks).set({ state: "cancel_requested", updatedAt: new Date() }).where(eq(tasks.id, id));
+      await channelEvent(tx, current.threadId, { kind: "task", id, state: "cancel_requested" });
       return { state: "cancel_requested" };
     }
     return { state: current.state };

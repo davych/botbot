@@ -13,9 +13,10 @@ export function POST(request: Request) {
     if (message?.role !== "user" || typeof message.content !== "string") throw new HttpError(400, "请输入消息。");
     const data = await submit(who, sendMessageInput.parse({
       threadId: input.threadId, clientId: message.id, text: message.content, options: input.forwardedProps?.options,
+      botIds: input.forwardedProps?.botIds,
     }));
     const { tasks } = data;
-    if (request.headers.get("accept") === "application/json") return json(data, 202);
+    if (request.headers.get("accept") === "application/json" || tasks.length === 0) return json(data, 202);
     return taskStream(tasks[0], who.id, 0, true, request.signal);
   });
 }

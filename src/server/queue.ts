@@ -12,6 +12,7 @@ export async function startQueue(supervise: boolean) {
     supervise,
     schedule: false,
     superviseIntervalSeconds: 5,
+    monitorIntervalSeconds: 5,
     application_name: supervise ? "botbot-worker" : "botbot-web",
   });
   boss.on("error", () => console.error("pg-boss connection or supervisor error"));

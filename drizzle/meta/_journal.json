@@ -29,6 +29,13 @@
       "when": 1796206346163,
       "tag": "0003_agent_checkpoints_and_fencing",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796206886443,
+      "tag": "0004_channel_membership_and_events",
+      "breakpoints": true
     }
   ]
 }

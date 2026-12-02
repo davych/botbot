@@ -12,5 +12,6 @@ export type TaskOptions = z.infer<typeof taskOptions>;
 export const sendMessageInput = z.object({
   threadId: uuid, clientId: z.string().min(1).max(100), text: z.string().trim().min(1).max(16000),
   options: taskOptions.optional(),
+  botIds: z.array(uuid).max(8).optional(),
 });
 export type SendMessage = z.infer<typeof sendMessageInput>;

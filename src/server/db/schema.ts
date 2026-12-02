@@ -37,10 +37,14 @@ export const verification = pgTable("verification", {
 }, t => [index("verification_identifier").on(t.identifier)]);
 
 export const threads = pgTable("threads", {
-  id: id(), name: text("name").notNull(), ownerId: text("owner_id").notNull().references(() => user.id),
+  id: id(), name: text("name").notNull(), ownerId: text("owner_id").references(() => user.id),
+  kind: text("kind", { enum: ["private", "channel"] }).notNull().default("private"),
+  channelId: uuid("channel_id").unique().references((): AnyPgColumn => channels.id),
   botId: uuid("bot_id").references((): AnyPgColumn => bots.id),
   createdAt: created(),
-}, t => [index("thread_owner").on(t.ownerId)]);
+}, t => [index("thread_owner").on(t.ownerId), check("thread_scope",
+  sql`(${t.kind} = 'private' AND ${t.ownerId} IS NOT NULL AND ${t.channelId} IS NULL)
+    OR (${t.kind} = 'channel' AND ${t.channelId} IS NOT NULL AND ${t.ownerId} IS NULL AND ${t.botId} IS NULL)`)]);
 
 export const messages = pgTable("messages", {
   id: id(), seq: seq(), threadId: uuid("thread_id").notNull().references(() => threads.id),
@@ -58,7 +62,7 @@ export const messages = pgTable("messages", {
 
 export const tasks = pgTable("agent_tasks", {
   id: id(), threadId: uuid("thread_id").notNull().references(() => threads.id),
-  messageId: uuid("message_id").notNull().unique(),
+  messageId: uuid("message_id").notNull(),
   actorId: text("actor_id").notNull().references(() => user.id),
   botId: uuid("bot_id").references((): AnyPgColumn => bots.id),
   botVersionId: uuid("bot_version_id").references((): AnyPgColumn => botVersions.id),
@@ -72,6 +76,7 @@ export const tasks = pgTable("agent_tasks", {
 }, t => [
   foreignKey({ columns: [t.messageId, t.threadId], foreignColumns: [messages.id, messages.threadId] }),
   unique("task_thread_scope").on(t.id, t.threadId),
+  unique("task_message_target").on(t.messageId, t.botId).nullsNotDistinct(),
   index("task_thread").on(t.threadId, t.createdAt),
   uniqueIndex("task_one_running").on(t.threadId).where(sql`${t.state} in ('running','waiting_approval','cancel_requested')`),
 ]);
@@ -243,3 +248,31 @@ export const taskNotes = pgTable("task_notes", {
   callId: uuid("call_id").primaryKey().references(() => toolCalls.id),
   threadId: uuid("thread_id").notNull().references(() => threads.id), note: text("note").notNull(), createdAt: created(),
 }, t => [index("thread_task_notes").on(t.threadId, t.createdAt)]);
+
+export const channels = pgTable("channels", {
+  id: id(), name: text("name").notNull(), description: text("description").notNull().default(""),
+  ownerId: text("owner_id").notNull().references(() => user.id), createdAt: created(),
+});
+
+export const channelMembers = pgTable("channel_members", {
+  channelId: uuid("channel_id").notNull().references(() => channels.id),
+  userId: text("user_id").notNull().references(() => user.id), createdAt: created(),
+}, t => [unique("channel_member").on(t.channelId, t.userId), index("channel_membership").on(t.userId, t.channelId)]);
+
+export const channelBots = pgTable("channel_bots", {
+  channelId: uuid("channel_id").notNull().references(() => channels.id),
+  botId: uuid("bot_id").notNull().references(() => bots.id), createdAt: created(),
+}, t => [unique("channel_bot").on(t.channelId, t.botId)]);
+
+export const channelInvitations = pgTable("channel_invitations", {
+  id: id(), channelId: uuid("channel_id").notNull().references(() => channels.id),
+  inviterId: text("inviter_id").notNull().references(() => user.id), inviteeId: text("invitee_id").notNull().references(() => user.id),
+  state: text("state", { enum: ["pending", "accepted", "declined", "revoked"] }).notNull().default("pending"), createdAt: created(),
+}, t => [uniqueIndex("pending_invitation").on(t.channelId, t.inviteeId).where(sql`${t.state} = 'pending'`),
+  index("invitations_by_invitee").on(t.inviteeId, t.state)]);
+
+export const channelEvents = pgTable("channel_events", {
+  seq: seq().primaryKey(), channelId: uuid("channel_id").notNull().references(() => channels.id),
+  kind: text("kind", { enum: ["member", "bot", "message", "task", "artifact"] }).notNull(),
+  subjectId: text("subject_id"), state: text("state"), version: integer("version").notNull().default(1), createdAt: created(),
+}, t => [index("channel_event_cursor").on(t.channelId, t.seq)]);
