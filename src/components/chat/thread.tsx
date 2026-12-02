@@ -47,17 +47,18 @@ function SyncHistory({ runtime, initial, history }: { runtime: AssistantRuntime;
   return null;
 }
 
-export function Thread({ id, history, active, actorId, actorName, botName, bots, channel, reload, options, onSubmitted, extras }: {
+export function Thread({ id, history, active, actorId, actorName, botName, bots, channel, reload, options, onSubmitted, extras, onReference }: {
   id: string; history: History[]; active: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
   actorName: string; botName: string; reload: () => void; options?: TaskOptions; onSubmitted: () => void; extras?: ReactNode;
+  onReference: (item: Publication) => void;
 }) {
   const [initial] = useState(() => ({ history, active: active[0] }));
   const [error, setError] = useState("");
   const [running, setRunning] = useState<{ id: string; state: string } | undefined>(initial.active);
   const [reconnecting, setReconnecting] = useState(false);
   const [mentions, setMentions] = useState<string[]>([]);
-  const details = useRef({ reload, bots, mentions, options, onSubmitted });
-  useEffect(() => { details.current = { reload, bots, mentions, options, onSubmitted }; }, [reload, bots, mentions, options, onSubmitted]);
+  const details = useRef({ reload, bots, mentions, options, onSubmitted, onReference });
+  useEffect(() => { details.current = { reload, bots, mentions, options, onSubmitted, onReference }; }, [reload, bots, mentions, options, onSubmitted, onReference]);
 
   const agent = useMemo(() => {
     const agent = new PlatformAgUiAgent({ threadId: id });
@@ -86,7 +87,7 @@ export function Thread({ id, history, active, actorId, actorName, botName, bots,
   const canStop = current && (owner ? owner === actorId : Boolean(running));
   const messageComponents = useMemo(() => ({
     UserMessage: () => <UserMessage fallback={actorName} actorId={actorId} />,
-    AssistantMessage: () => <AssistantMessage fallback={channel ? "Bot" : botName} />,
+    AssistantMessage: () => <AssistantMessage fallback={channel ? "Bot" : botName} onReference={item => details.current.onReference(item)} />,
   }), [actorId, actorName, botName, channel]);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -102,7 +103,6 @@ export function Thread({ id, history, active, actorId, actorName, botName, bots,
           </div>
         </ThreadPrimitive.Viewport>
         <footer className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 pt-2 pb-4 sm:px-7 sm:pb-6">
-          {extras}
           {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
           {current && <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
             <span role="status">{reconnecting ? "正在重新连接…" : current.state === "waiting_approval" ? "等待调用审批"
@@ -112,6 +112,7 @@ export function Thread({ id, history, active, actorId, actorName, botName, bots,
               onClick={() => { void agent.cancel(current.id).catch(() => setError("无法停止任务。")); }}><SquareIcon />停止任务</Button>}
           </div>}
           <ComposerPrimitive.Root className="grid min-w-0 gap-2 rounded-lg border bg-background p-2.5 focus-within:border-ring">
+            {extras}
             {channel && bots.length > 0 && <div className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto p-1" role="group" aria-label="选择要调用的 Bot">
               {bots.map(bot => <Toggle type="button" variant="outline" size="sm" className="max-w-full max-md:min-h-10"
                 key={bot.id} pressed={mentions.includes(bot.id)}
@@ -148,7 +149,7 @@ function UserMessage({ fallback, actorId }: { fallback: string; actorId: string 
   </MessagePrimitive.Root>;
 }
 
-function AssistantMessage({ fallback }: { fallback: string }) {
+function AssistantMessage({ fallback, onReference }: { fallback: string; onReference: (item: Publication) => void }) {
   const id = useAuiState(state => state.message.id);
   const item = useAuiState(state => state.message.metadata.custom?.publication) as Publication | undefined;
   return <MessagePrimitive.Root data-message-id={id} className="grid min-w-0 justify-items-start gap-2 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
@@ -156,6 +157,6 @@ function AssistantMessage({ fallback }: { fallback: string }) {
       tools: { Fallback: ({ toolName, result, status }) => <div className="flex max-w-full items-start gap-2 rounded-md border px-2.5 py-1.5 text-xs text-muted-foreground" role="status">
         <WrenchIcon className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0 wrap-anywhere">{toolName} · {result ? String(result) : status.type === "running" ? "执行中" : "等待结果"}</span>
       </div> },
-    }} />{item && <PreviewLink item={item} />}
+    }} />{item && <PreviewLink item={item} onReference={onReference} />}
   </MessagePrimitive.Root>;
 }

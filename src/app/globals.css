@@ -107,6 +107,16 @@
 .field[data-slot="label"] { @apply grid min-w-0 gap-2 leading-normal; }
 .field > [data-slot="native-select-wrapper"] { @apply w-full min-w-0; }
 
+.artifact-document :is(h1, h2, h3, h4) { @apply mt-5 mb-2 font-semibold; }
+.artifact-document h1 { @apply text-2xl; }
+.artifact-document h2 { @apply text-xl; }
+.artifact-document :is(p, pre, blockquote, table, ol, ul) { @apply my-3; }
+.artifact-document ul { @apply list-disc pl-6; }
+.artifact-document ol { @apply list-decimal pl-6; }
+.artifact-document pre { @apply overflow-x-auto rounded-md bg-muted p-3 text-sm; }
+.artifact-document blockquote { @apply border-l pl-3 text-muted-foreground; }
+.artifact-document :is(td, th) { @apply border px-2 py-1; }
+
 @media (prefers-reduced-motion: reduce) {
   [data-slot="sheet-content"], [data-slot="sheet-overlay"], [data-slot="sidebar-container"], [data-slot="sidebar-gap"] {
     animation-duration: 0s !important;

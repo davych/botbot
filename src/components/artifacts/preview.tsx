@@ -2,18 +2,20 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, MaximizeIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, MaximizeIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SlideRenderer } from "./slide-renderer";
-import type { SlideSpec } from "@/shared/contracts/slides";
+import { ArtifactContentView } from "./content";
+import type { ArtifactContent } from "@/shared/contracts/artifacts";
 
-type Preview = {
+type Preview = ArtifactContent & {
   id: string; threadId: string; title: string; versionId: string; currentId: string;
-  versions: { id: string; version: number }[]; spec: SlideSpec;
+  versions: { id: string; version: number }[];
+  download: { extension: string; label: string };
 };
 
 export function Preview({ id, initialVersion }: { id: string; initialVersion?: string }) {
@@ -22,7 +24,8 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
   const [page, setPage] = useState(0);
   const [error, setError] = useState("");
   const stage = useRef<HTMLDivElement>(null);
-  const selected = data?.spec.slides[page];
+  const loading = Boolean(version && data?.versionId !== version && !error);
+  const selected = data?.kind === "slide_deck" ? data.spec.slides[page] : undefined;
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
@@ -45,18 +48,25 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
         <Link href={data ? "/?thread=" + data.threadId : "/"}><ArrowLeftIcon />返回会话</Link>
       </Button>
       <h1 className="min-w-0 flex-1 text-base font-semibold wrap-anywhere sm:text-lg">{data?.title ?? "幻灯片预览"}</h1>
-      {data && <Label className="shrink-0">版本<NativeSelect value={data.versionId} onChange={event => {
+      {data && <Label className="shrink-0">版本<NativeSelect value={version ?? data.versionId} onChange={event => {
+        setError("");
         setVersion(event.target.value);
         window.history.replaceState(null, "", "?version=" + event.target.value);
       }}>
         {data.versions.map(item => <option value={item.id} key={item.id}>第 {item.version} 版{item.id === data.currentId ? "（当前）" : ""}</option>)}
       </NativeSelect></Label>}
+      {data && !loading && !error && <Button asChild variant="outline" size="sm" className="max-sm:min-h-11">
+        <a href={"/api/artifacts/" + id + "/download?version=" + data.versionId}>
+          <DownloadIcon />下载 {data.download.label} <span className="hidden sm:inline">(.{data.download.extension})</span>
+        </a>
+      </Button>}
     </header>
     {error && <div className="p-4"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>}
-    {!data && !error && <div className="mx-auto w-full max-w-3xl p-5" role="status" aria-label="正在读取预览">
+    {(!data || loading) && !error && <div className="mx-auto w-full max-w-3xl p-5" role="status" aria-label="正在读取预览">
       <Skeleton className="aspect-video w-full" />
     </div>}
-    {data && selected && <div className="flex min-w-0 flex-1 flex-col md:grid md:grid-cols-[15rem_minmax(0,1fr)]">
+    {data && !loading && !error && data.kind !== "slide_deck" && <ArtifactContentView content={data} />}
+    {data?.kind === "slide_deck" && selected && !loading && !error && <div className="flex min-w-0 flex-1 flex-col md:grid md:grid-cols-[15rem_minmax(0,1fr)]">
       <nav className="flex min-w-0 gap-1 overflow-x-auto border-b bg-sidebar p-2 md:flex-col md:overflow-visible md:border-r md:border-b-0 md:p-3" aria-label="幻灯片目录">
         {data.spec.slides.map((slide, index) => <Button key={index} type="button" variant={page === index ? "secondary" : "ghost"}
           className="h-auto min-h-11 shrink-0 justify-start whitespace-normal md:w-full" aria-current={page === index ? "page" : undefined}

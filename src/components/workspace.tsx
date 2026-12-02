@@ -2,7 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BotIcon, HashIcon, ListTodoIcon, PresentationIcon, Settings2Icon, UserRoundIcon } from "lucide-react";
+import { BotIcon, HashIcon, ListTodoIcon, Settings2Icon, UserRoundIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -12,9 +12,9 @@ import type { TaskOptions } from "@/shared/contracts/chat";
 import { ApiError, message, post, request } from "./api";
 import { BotPanel, type BotSettings } from "./bots";
 import { ChannelsPanel, ChannelSettings, type Channel, type ChannelBot, type Invite } from "./channels";
-import { PreviewLink, TaskBadge, ThreadDetails, type Publication } from "./chat/details";
+import { TaskBadge, ThreadDetails, type Publication } from "./chat/details";
 import { Memories } from "./chat/memories";
-import { SlideOptions } from "./chat/slides";
+import { Attachments } from "./chat/attachments";
 import { Thread, type Active, type History } from "./chat/thread";
 import { authClient, WorkspaceLogin } from "./workspace-login";
 import { threadHref, WorkspaceSidebar } from "./workspace-sidebar";
@@ -48,10 +48,8 @@ export function Workspace() {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
-  const [slidePanel, setSlidePanel] = useState<string>();
-  const [slides, setSlides] = useState<{ threadId: string; options: TaskOptions }>();
+  const [draft, setDraft] = useState<{ threadId: string; options: TaskOptions; referenceTitle?: string }>();
   const selected = useRef<string | null>(null);
   const cursor = useRef(0);
   const shouldFocus = useRef(false);
@@ -127,7 +125,8 @@ export function Workspace() {
   const thread = requested && snapshot?.thread.id === requested ? snapshot : undefined;
   const channelId = thread?.thread.channelId;
   const threadId = thread?.thread.id;
-  const options = slides?.threadId === threadId ? slides?.options : undefined;
+  const currentDraft = draft?.threadId === threadId ? draft : undefined;
+  const options = currentDraft?.options;
 
   useEffect(() => {
     if (!shouldFocus.current || newItem || (view === "chat" && !threadId)) return;
@@ -193,22 +192,6 @@ export function Workspace() {
         </div>
         {thread && <div key={thread.thread.id} className="flex flex-wrap items-center gap-1.5 max-sm:w-full max-sm:pl-1 sm:justify-end">
           {task && <span role="status" className="hidden md:block"><TaskBadge state={task.state} /></span>}
-          <Sheet open={slidePanel === thread.thread.id} onOpenChange={open => setSlidePanel(open ? thread.thread.id : undefined)}>
-            <SheetTrigger asChild><Button variant="outline" size="sm" className="max-sm:min-h-11">
-              <PresentationIcon />生成幻灯片
-            </Button></SheetTrigger>
-            <SheetContent className="w-full gap-0 sm:max-w-lg">
-              <SheetHeader><SheetTitle>生成幻灯片</SheetTitle>
-                <SheetDescription>设置素材、页数或修订版本，应用后在消息框发送需求。</SheetDescription></SheetHeader>
-              <div className="min-h-0 overflow-y-auto px-4 pb-5">
-                <SlideOptions id={thread.thread.id} versions={thread.artifacts} options={options}
-                  update={options => {
-                    setSlides(options ? { threadId: thread.thread.id, options } : undefined);
-                    setSlidePanel(undefined);
-                  }} />
-              </div>
-            </SheetContent>
-          </Sheet>
           {(channelId || thread.thread.botId) && <Sheet>
             <SheetTrigger asChild><Button variant="ghost" size="sm" className="max-sm:min-h-11">
               {channelId ? <Settings2Icon /> : <UserRoundIcon />}{channelId ? "频道设置" : "个人记忆"}
@@ -231,13 +214,10 @@ export function Workspace() {
               <SheetHeader><SheetTitle>会话详情</SheetTitle>
                 <SheetDescription>查看网页预览、近期任务与工具审批。</SheetDescription></SheetHeader>
               <div className="min-h-0 overflow-y-auto px-4 pb-5">
-                <ThreadDetails {...thread} actorId={space.actor.id} demo={space.demo} busy={busy} onDemo={async () => {
-                  setBusy(true);
-                  setError("");
-                  try { await post("/api/demo/preview", { threadId: thread.thread.id }); await refreshThread(thread.thread.id); }
-                  catch (error) { setError(message(error)); }
-                  finally { setBusy(false); }
-                }} onResolved={async () => {
+                <ThreadDetails active={thread.active} recent={thread.recent} actorId={space.actor.id}
+                  artifacts={thread.artifacts.filter(item => !thread.history.some(row => row.publication?.versionId === item.versionId))}
+                  onReference={item => setDraft({ threadId: thread.thread.id, options: { ...options, baseVersionId: item.versionId },
+                    referenceTitle: item.title + " · 第 " + item.version + " 版" })} onResolved={async () => {
                   await refreshThread(thread.thread.id);
                   setGeneration(value => value + 1);
                 }} />
@@ -262,14 +242,12 @@ export function Workspace() {
       </div>}
       {thread && <Thread key={thread.thread.id + ":" + generation} id={thread.thread.id} history={thread.history} active={thread.active}
         actorId={space.actor.id} actorName={space.actor.name} botName={thread.thread.name} bots={thread.bots} channel={Boolean(channelId)} options={options}
-        onSubmitted={() => setSlides(undefined)} reload={() => void refreshThread(thread.thread.id).catch(error => setError(message(error)))}
-        extras={<>
-          {thread.artifacts[0] && <ul aria-label="会话产物"><li><PreviewLink item={thread.artifacts[0]} /></li></ul>}
-          {options && <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
-            <span>下一条消息将{options.baseVersionId ? "修订当前版本" : "生成幻灯片"}</span>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setSlides(undefined)}>清除设置</Button>
-          </div>}
-        </>} />}
+        onSubmitted={() => setDraft(undefined)} reload={() => void refreshThread(thread.thread.id).catch(error => setError(message(error)))}
+        onReference={item => setDraft({ threadId: thread.thread.id, options: { ...options, baseVersionId: item.versionId },
+          referenceTitle: item.title + " · 第 " + item.version + " 版" })}
+        extras={<Attachments threadId={thread.thread.id} options={options} referenceTitle={currentDraft?.referenceTitle}
+          onAssets={assetIds => setDraft({ threadId: thread.thread.id, options: { ...options, assetIds }, referenceTitle: currentDraft?.referenceTitle })}
+          clearReference={() => setDraft({ threadId: thread.thread.id, options: { assetIds: options?.assetIds } })} />} />}
     </SidebarInset>
   </SidebarProvider>;
 }

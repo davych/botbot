@@ -65,13 +65,18 @@ test("two members share authors, messages and preview versions until removal", a
     await expect(page.locator("[data-message-id='" + a.history[1].id + "']")).toBeVisible();
     await expect(guestPage.locator("[data-message-id='" + a.history[1].id + "']")).toBeVisible();
 
-    const publication = await context.request.post("/api/demo/preview", { data: { threadId: channel.threadId } });
-    expect(publication.status()).toBe(201);
-    const item = await publication.json();
-    const link = "/artifacts/" + item.id + "?version=" + item.versionId;
+    await mention.click();
+    await guestPage.getByRole("textbox", { name: "消息" }).fill("写一份周六 14:00 在社区教室集合的通知。");
+    await guestPage.getByRole("button", { name: "发送", exact: true }).click();
+    const card = guestPage.getByTestId("artifact-card").getByRole("link", { name: /预览 活动通知/ });
+    await expect(card).toBeVisible({ timeout: 35_000 });
+    const link = (await card.getAttribute("href"))!;
+    const item = (await (await context.request.get(snapshotUrl)).json()).artifacts[0];
     await expect(page.locator("a[href='" + link + "']")).toBeVisible();
     await expect(guestPage.locator("a[href='" + link + "']")).toBeVisible();
     expect((await guest.request.get("/api/artifacts/" + item.id)).status()).toBe(200);
+    const download = "/api/artifacts/" + item.id + "/download?version=" + item.versionId;
+    expect((await guest.request.get(download)).status()).toBe(200);
 
     const duplicateTargets = { clientId: randomUUID(), text: "核对目标去重。", botIds: [systemBot.id, systemBot.id, privateBot.id] };
     const sendUrl = snapshotUrl + "/messages";
@@ -88,6 +93,7 @@ test("two members share authors, messages and preview versions until removal", a
       guest.request.get(snapshotUrl), guest.request.get("/api/tasks/" + a.recent[0].id + "/events"), guest.request.get("/api/artifacts/" + item.id),
     ]);
     expect([thread.status(), task.status(), artifact.status()]).toEqual([404, 404, 404]);
+    expect((await guest.request.get(download)).status()).toBe(404);
     expect(a.thread.ownerId).toBeNull();
     expect(alice.user.id).not.toBe(bob.user.id);
   } finally { await guest.close(); await admin.close(); }

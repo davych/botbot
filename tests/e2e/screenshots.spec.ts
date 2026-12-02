@@ -1,142 +1,144 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import sharp from "sharp";
 import { adminContext, configureStorage, register } from "./fixtures";
-
-const directory = process.env.BOTBOT_CAPTURE_DIR;
-const baseURL = process.env.BOTBOT_TEST_URL ?? "http://localhost:5300";
 
 async function send(page: Page, text: string) {
   await page.getByRole("textbox", { name: "消息", exact: true }).fill(text);
   await page.getByRole("button", { name: "发送", exact: true }).click();
 }
 
-test("capture the running workspace, two-member channel, preview and administrator page", async ({ page, browser, context }) => {
-  test.skip(!directory, "Set BOTBOT_CAPTURE_DIR to record current local build screenshots.");
+async function download(page: Page, name: RegExp, path: string) {
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name }).click(),
+  ]);
+  await file.saveAs(path);
+  return { name: file.suggestedFilename(), bytes: await readFile(path) };
+}
+
+test("one composer makes three typed artifacts with working version-specific downloads", async ({ page, browser, context }, info) => {
   test.setTimeout(210_000);
-  await mkdir(directory!, { recursive: true });
-  const admin = await adminContext(browser);
-  const second = await browser.newContext({ baseURL, viewport: { width: 1366, height: 900 } });
-  try {
-    await configureStorage(admin.request, "工作区预览 · MinIO", "readme-fixtures");
-    const adminPage = await admin.newPage();
-    await adminPage.setViewportSize({ width: 1366, height: 900 });
-    await adminPage.goto("/admin");
-    const provider = adminPage.getByRole("region", { name: "Provider 与模型" });
-    const providers: { name: string }[] = await (await admin.request.get("/api/admin/providers")).json();
-    const existingProvider = providers.some(row => row.name === "OpenAI 工作区");
-    if (existingProvider) {
-      await provider.getByRole("listitem").filter({ hasText: "OpenAI 工作区" })
-        .getByRole("button", { name: "编辑连接" }).click();
-    }
-    await provider.getByLabel("连接名称").fill("OpenAI 工作区");
-    await expect(provider.getByLabel("连接名称").locator("..")).toHaveCSS("display", "grid");
-    if (!existingProvider) await provider.getByLabel("API Key", { exact: true }).fill("synthetic-readme-key");
-    await adminPage.getByRole("button", { name: "保存连接" }).click();
-    await expect(adminPage.getByText("Provider 连接已保存。")).toBeVisible();
-    const models: { name: string }[] = await (await admin.request.get("/api/admin/models")).json();
-    if (models.some(row => row.name === "OpenAI 文本与工具")) {
-      await provider.getByRole("listitem").filter({ hasText: "OpenAI 文本与工具" })
-        .getByRole("button", { name: "编辑模型" }).click();
-    }
-    await adminPage.getByLabel("模型名称").fill("OpenAI 文本与工具");
-    await adminPage.getByLabel("所属连接").selectOption({ label: "OpenAI 工作区" });
-    await adminPage.getByLabel("API 模型 ID").fill("gpt-4.1-mini");
-    await adminPage.getByLabel("工具调用", { exact: true }).check();
-    await adminPage.getByLabel("结构化输出").check();
-    await adminPage.getByRole("button", { name: "保存模型" }).click();
-    await expect(adminPage.getByText("模型配置已保存。")).toBeVisible();
-    await expect(provider.getByLabel("API Key", { exact: true })).toHaveValue("");
-    await adminPage.evaluate(() => window.scrollTo(0, 0));
-    await adminPage.screenshot({ path: join(directory!, "admin.png"), animations: "disabled" });
-
-    await register(context.request, "林晨");
-    const guest = await register(second.request, "余笙");
-    await page.goto("/");
-    await page.getByRole("link", { name: "我的 Bot", exact: true }).click();
-    await page.getByLabel("Bot 名称").fill("项目助手");
-    await page.getByLabel("说明", { exact: true }).fill("整理社区工作坊的目标、分工和后续行动。");
-    await page.getByLabel("Soul").fill("用简洁的中文，优先说清谁做什么和什么时候做。");
-    await page.getByRole("button", { name: "创建 Bot", exact: true }).click();
-    await expect(page.getByText("Bot 版本已保存。")).toBeVisible();
-    await page.getByRole("button", { name: "开始私聊", exact: true }).first().click();
-    await expect(page.getByRole("heading", { name: "项目助手" })).toBeVisible();
-    await send(page, "我们计划办一场社区工作坊。请先整理讨论目标和活动约束。");
-    await expect(page.getByText("我们可以先整理目标与约束", { exact: false })).toBeVisible();
-    await expect(page.getByText("需求已读取", { exact: false })).toBeVisible();
-    await expect(page.getByText("已完成", { exact: true })).toBeVisible();
-    const sendButton = await page.getByRole("button", { name: "发送", exact: true }).boundingBox();
-    expect(sendButton?.width).toBeGreaterThanOrEqual(60);
-    await page.screenshot({ path: join(directory!, "chat.png"), animations: "disabled" });
-
-    await page.getByRole("link", { name: "频道", exact: true }).click();
-    await page.getByLabel("频道名称").fill("社区工作坊筹备");
-    await page.getByLabel("频道说明").fill("协调周六活动的议程、人员和场地。");
-    await page.getByRole("button", { name: "创建频道", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "社区工作坊筹备" })).toBeVisible();
-    await page.getByRole("button", { name: "频道设置", exact: true }).click();
-    await page.getByLabel("选择 Bot").selectOption({ label: "项目助手" });
-    await page.getByRole("button", { name: "加入 Bot", exact: true }).click();
-    await expect(page.getByText("Bot 已加入频道。")).toBeVisible();
-    await page.getByLabel("成员邮箱").fill(guest.email);
-    await page.getByRole("button", { name: "发送邀请" }).click();
-    await expect(page.getByText("邀请已发送。")).toBeVisible();
-    await page.getByRole("dialog", { name: "频道设置" }).getByRole("button", { name: "关闭", exact: true }).click();
-
-    const teammate = await second.newPage();
-    await teammate.goto("/");
-    await teammate.getByRole("link", { name: /^频道(?:\s|$)/ }).click();
-    await teammate.getByRole("button", { name: "加入频道" }).click();
-    await expect(teammate.getByRole("heading", { name: "社区工作坊筹备" })).toBeVisible();
-    await send(page, "周六下午讨论场地、议题和分组。我们准备邀请 30 位居民。");
-    await expect(teammate.getByText("周六下午讨论场地", { exact: false })).toBeVisible();
-    await teammate.getByRole("button", { name: "@项目助手", exact: true }).click();
-    await teammate.getByRole("button", { name: "生成幻灯片", exact: true }).click();
-    await teammate.getByLabel("指定页数").fill("4");
-    await teammate.getByRole("button", { name: "应用到下一条消息" }).click();
-    await send(teammate, "请把活动设计成四页分享材料：活动目标、规模与分工。");
-    const artifactList = teammate.getByRole("list", { name: "会话产物" });
-    await expect(artifactList.getByRole("link", { name: /社区共创活动/ })).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByRole("list", { name: "会话产物" }).getByRole("link")).toBeVisible();
-    const threadId = new URL(teammate.url()).searchParams.get("thread");
-    const threadUrl = "/api/threads/" + threadId;
-    const first = await (await second.request.get(threadUrl)).json();
-    const revised = await second.request.post(threadUrl + "/messages", { data: {
-      text: "保留四页正文，修订封面标题。", clientId: randomUUID(), botIds: [first.bots[0].id],
-      options: { artifact: "slide_deck", baseVersionId: first.artifacts[0].versionId },
-    } });
-    expect(revised.status()).toBe(202);
-    await expect(artifactList.getByRole("link", { name: /第 2 版/ })).toBeVisible({ timeout: 45_000 });
-    await expect(teammate.getByText("林晨", { exact: true })).toBeVisible();
-    await expect(teammate.getByText("项目助手", { exact: true }).last()).toBeVisible();
-    await teammate.screenshot({ path: join(directory!, "channel.png"), animations: "disabled" });
-
-    await artifactList.getByRole("link").click();
-    await teammate.getByRole("combobox", { name: "版本" }).selectOption(first.artifacts[0].versionId);
-    const canvas = teammate.getByLabel("幻灯片画布");
-    await expect(canvas.getByRole("heading", { name: "社区共创活动", exact: true })).toBeVisible();
-    await teammate.getByRole("button", { name: /活动规模/ }).click();
-    await expect(teammate.getByRole("heading", { name: "活动规模" })).toBeVisible();
-    await expect(canvas.getByText("120 分钟", { exact: true })).toBeVisible();
-    const frame = (await canvas.boundingBox())!;
-    expect(frame.width / frame.height).toBeCloseTo(16 / 9, 2);
-    await teammate.screenshot({ path: join(directory!, "slides.png"), animations: "disabled" });
-
-    for (const target of [page, teammate]) {
-      await target.setViewportSize({ width: 390, height: 844 });
-      expect(await target.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    }
-    await expect(teammate.getByRole("button", { name: "下一页" })).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "消息", exact: true })).toBeVisible();
-    await canvas.focus();
-    await teammate.keyboard.press("ArrowRight");
-    await expect(teammate.getByRole("heading", { name: "活动当天" })).toBeVisible();
-    await teammate.getByRole("button", { name: "全屏", exact: true }).click();
-    await expect.poll(() => teammate.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
-    await teammate.evaluate(() => document.exitFullscreen());
-  } finally {
-    await second.close();
-    await admin.close();
+  const directory = process.env.BOTBOT_CAPTURE_DIR;
+  if (directory) await mkdir(directory, { recursive: true });
+  async function capture(file: string) {
+    if (directory) await page.screenshot({ path: join(directory, file), animations: "disabled" });
   }
+  const admin = await adminContext(browser);
+  try { await configureStorage(admin.request, "聊天产物验证", "artifact-chat/" + randomUUID()); }
+  finally { await admin.close(); }
+  await register(context.request, "林晨");
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "演示会话" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "生成幻灯片" })).toHaveCount(0);
+  const thread = page.url();
+  const cards = page.getByTestId("artifact-card");
+  await send(page, "早上好，先一起聊聊活动。");
+  await expect(page.getByText(/我们可以先整理目标与约束/)).toBeVisible();
+  await expect(cards).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /^下载/ })).toHaveCount(0);
+
+  await send(page, "周六 14:00 在社区教室集合。帮我写好发给同事。");
+  const doc = cards.filter({ hasText: "活动通知" });
+  const first = doc.getByRole("link", { name: /预览 活动通知 · 第 1 版/ });
+  await expect(first).toBeVisible({ timeout: 30_000 });
+  await expect(cards).toHaveCount(1);
+  const oldUrl = (await first.getAttribute("href"))!;
+  await first.click();
+  await expect(page.getByRole("article", { name: "文档预览" })).toContainText("周六 14:00");
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await capture("document.png");
+  const oldDoc = await download(page, /下载 Markdown/, info.outputPath("notification-v1.md"));
+  expect(oldDoc.name).toMatch(/\.md$/);
+  expect(oldDoc.bytes.toString()).toContain("周六 14:00");
+  await page.getByRole("link", { name: "返回会话" }).click();
+
+  await send(page, "把三项活动预算做成表格：场地 320 元，宣传 180 元，材料 240 元。");
+  await cards.filter({ hasText: "活动预算表" }).getByRole("link", { name: /预览/ }).click({ timeout: 30_000 });
+  await expect(page.getByRole("table")).toContainText("宣传");
+  await expect(page.getByRole("cell", { name: "180" })).toBeVisible();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await capture("table.png");
+  const table = await download(page, /下载 CSV/, info.outputPath("budget.csv"));
+  expect(table.name).toMatch(/\.csv$/);
+  expect(table.bytes.subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+  expect(table.bytes.toString()).toContain('"宣传","180"');
+  await page.getByRole("link", { name: "返回会话" }).click();
+
+  await page.getByRole("button", { name: "添加素材" }).click();
+  const sheet = page.getByRole("dialog", { name: "添加素材" });
+  const image = await sharp({ create: { width: 360, height: 200, channels: 3, background: "#617e65" } }).png().toBuffer();
+  await sheet.getByLabel("上传图片").setInputFiles({ name: "活动示意.png", mimeType: "image/png", buffer: image });
+  await sheet.getByRole("button", { name: "上传并选中" }).click();
+  await expect(sheet.getByRole("checkbox", { name: "活动示意.png" })).toBeChecked();
+  await sheet.getByRole("button", { name: "关闭" }).click();
+  await send(page, "做三页社区活动提案，使用已附图片，注明有 28 人，活动持续 90 分钟。");
+  const slides = cards.filter({ hasText: "社区共创活动" }).getByRole("link", { name: /预览/ });
+  await expect(slides).toBeVisible({ timeout: 45_000 });
+  await page.reload();
+  await expect(cards).toHaveCount(3);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await slides.scrollIntoViewIfNeeded();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await capture("chat.png");
+  await slides.click();
+  const canvas = page.getByRole("region", { name: "幻灯片画布" });
+  await expect(canvas.getByRole("img", { name: "活动素材" })).toBeVisible();
+  await canvas.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(canvas).toContainText("28");
+  await expect(canvas).toContainText("90");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+  await page.evaluate(() => document.exitFullscreen());
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await capture("slides.png");
+  const pptx = info.outputPath("activity.pptx");
+  const powerPoint = await download(page, /下载 PowerPoint/, pptx);
+  expect(powerPoint.name).toMatch(/\.pptx$/);
+  expect(execFileSync("unzip", ["-Z1", pptx], { encoding: "utf8" }).split("\n").filter(path => /^ppt\/slides\/slide\d+\.xml$/.test(path))).toHaveLength(3);
+  expect(execFileSync("unzip", ["-Z1", pptx], { encoding: "utf8" })).toContain("ppt/media/");
+  expect(execFileSync("unzip", ["-p", pptx, "ppt/slides/slide3.xml"], { encoding: "utf8" })).toMatch(/28.*90/s);
+
+  await page.goto(thread);
+  await doc.getByRole("button", { name: "引用此版本：活动通知" }).click();
+  await expect(page.getByText("引用 活动通知 · 第 1 版")).toBeVisible();
+  await send(page, "在原通知补上：请携带笔记本。");
+  const revised = doc.getByRole("link", { name: /第 2 版/ });
+  await expect(revised).toBeVisible({ timeout: 30_000 });
+  expect(new URL((await revised.getAttribute("href"))!, thread).pathname).toBe(new URL(oldUrl, thread).pathname);
+  await revised.click();
+  await expect(page.getByRole("article", { name: "文档预览" })).toContainText("请携带笔记本");
+  const current = await download(page, /下载 Markdown/, info.outputPath("notification-v2.md"));
+  expect(current.bytes.toString()).toContain("请携带笔记本");
+  await page.getByRole("combobox", { name: "版本" }).selectOption(new URL(oldUrl, thread).searchParams.get("version")!);
+  await expect(page.getByRole("article", { name: "文档预览" })).not.toContainText("请携带笔记本");
+  const selectedOld = await download(page, /下载 Markdown/, info.outputPath("notification-selected-old.md"));
+  expect(selectedOld.bytes).toEqual(oldDoc.bytes);
+
+  await page.goto(thread);
+  await doc.filter({ hasText: "第 1 版" }).getByRole("button", { name: "引用此版本：活动通知" }).click();
+  await send(page, "从引用的旧通知补上：到场请签到。");
+  await doc.getByRole("link", { name: /第 3 版/ }).click({ timeout: 30_000 });
+  const third = page.getByRole("article", { name: "文档预览" });
+  await expect(third).toContainText("到场请签到");
+  await expect(third).not.toContainText("请携带笔记本");
+
+  const stranger = await browser.newContext({ baseURL: process.env.BOTBOT_TEST_URL ?? "http://localhost:5300" });
+  try {
+    await register(stranger.request, "外部验收");
+    const old = new URL(oldUrl, thread);
+    const endpoint = "/api" + old.pathname + "/download" + old.search;
+    expect((await stranger.request.get(endpoint)).status()).toBe(404);
+    const denied = await stranger.newPage();
+    await denied.goto(old.href);
+    await expect(denied.getByRole("alert")).toBeVisible();
+    await expect(denied.getByRole("link", { name: /^下载/ })).toHaveCount(0);
+  } finally { await stranger.close(); }
 });
