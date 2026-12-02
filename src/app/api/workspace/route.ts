@@ -3,6 +3,7 @@ import { db } from "@/server/db";
 import { threads, user } from "@/server/db/schema";
 import { actor } from "@/server/dal";
 import { handle, json } from "@/server/web";
+import { botSettings, systemBots } from "@/server/services/bots";
 
 export function GET(request: Request) {
   return handle(async () => {
@@ -13,6 +14,7 @@ export function GET(request: Request) {
       return existing.length || process.env.BOTBOT_DEMO !== "true" ? existing
         : tx.insert(threads).values({ ownerId: who.id, name: "演示会话" }).returning();
     });
-    return json({ actor: who, threads: own, demo: process.env.BOTBOT_DEMO === "true" });
+    const [settings, system] = await Promise.all([botSettings(who), systemBots()]);
+    return json({ actor: who, threads: own, ...settings, system });
   });
 }

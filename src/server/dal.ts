@@ -15,7 +15,7 @@ export async function actor(headers: Headers) {
 export type Actor = Awaited<ReturnType<typeof actor>>;
 
 export async function requireThread(actorId: string, threadId: string, database: typeof db | Transaction = db) {
-  const [thread] = await database.select({ id: threads.id, name: threads.name, ownerId: threads.ownerId })
+  const [thread] = await database.select({ id: threads.id, name: threads.name, ownerId: threads.ownerId, botId: threads.botId })
     .from(threads).innerJoin(user, and(eq(user.id, actorId), eq(user.enabled, true)))
     .where(and(eq(threads.id, threadId), eq(threads.ownerId, actorId)));
   if (!thread) throw new HttpError(404, "找不到这个会话。");

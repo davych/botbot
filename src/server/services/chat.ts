@@ -4,13 +4,15 @@ import { db } from "../db";
 import { messages, taskEvents, tasks, threads } from "../db/schema";
 import { type Actor, requireThread } from "../dal";
 import { enqueue, webQueue } from "../queue";
+import { privateBot } from "./bots";
+import { resolveModel } from "../providers/config";
 import type { SendMessage } from "@/shared/contracts/chat";
 
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
   const boss = await webQueue();
   return db.transaction(async tx => {
     await tx.select({ id: threads.id }).from(threads).where(eq(threads.id, input.threadId)).for("update");
-    await requireThread(who.id, input.threadId, tx);
+    const thread = await requireThread(who.id, input.threadId, tx);
     const [previous] = await tx.select().from(messages).where(and(
       eq(messages.authorId, who.id), eq(messages.threadId, input.threadId), eq(messages.clientId, input.clientId),
     ));
@@ -21,7 +23,13 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     const [message] = await tx.insert(messages).values({
       threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
     }).returning();
-    const [task] = await tx.insert(tasks).values({ threadId: input.threadId, messageId: message.id, actorId: who.id }).returning();
+    const selected = thread.botId ? await privateBot(tx, who.id, thread.botId) : null;
+    const model = selected?.version.modelId ? await resolveModel(selected.version.modelId, tx) : null;
+    const [task] = await tx.insert(tasks).values({
+      threadId: input.threadId, messageId: message.id, actorId: who.id,
+      botId: selected?.bot.id, botVersionId: selected?.version.id, modelVersionId: model?.modelVersion.id,
+      providerVersionId: model?.providerVersion.id,
+    }).returning();
     const active = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.threadId, input.threadId), inArray(tasks.state, ["queued", "running", "waiting_approval", "cancel_requested"])));
     if (active.length === 1) await enqueue(boss, tx, task.id);

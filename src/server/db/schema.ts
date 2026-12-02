@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { BaseEvent } from "@ag-ui/core";
 
 const created = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -38,6 +38,7 @@ export const verification = pgTable("verification", {
 
 export const threads = pgTable("threads", {
   id: id(), name: text("name").notNull(), ownerId: text("owner_id").notNull().references(() => user.id),
+  botId: uuid("bot_id").references((): AnyPgColumn => bots.id),
   createdAt: created(),
 }, t => [index("thread_owner").on(t.ownerId)]);
 
@@ -57,6 +58,10 @@ export const tasks = pgTable("agent_tasks", {
   id: id(), threadId: uuid("thread_id").notNull().references(() => threads.id),
   messageId: uuid("message_id").notNull().unique(),
   actorId: text("actor_id").notNull().references(() => user.id),
+  botId: uuid("bot_id").references((): AnyPgColumn => bots.id),
+  botVersionId: uuid("bot_version_id").references((): AnyPgColumn => botVersions.id),
+  modelVersionId: uuid("model_version_id").references((): AnyPgColumn => modelVersions.id),
+  providerVersionId: uuid("provider_version_id").references((): AnyPgColumn => providerVersions.id),
   state: text("state", { enum: ["queued", "running", "waiting_approval", "succeeded", "failed", "cancel_requested", "cancelled", "needs_attention"] }).notNull().default("queued"),
   createdAt: created(), updatedAt: updated(),
 }, t => [
@@ -127,3 +132,81 @@ export const pendingObjects = pgTable("pending_objects", {
   holdUntil: timestamp("hold_until", { withTimezone: true }).notNull(),
   cleaning: boolean("cleaning").notNull().default(false),
 }, t => [unique("pending_object_key").on(t.storageId, t.objectKey), index("pending_expiry").on(t.holdUntil)]);
+
+export const providerConnections = pgTable("provider_connections", {
+  id: id(), name: text("name").notNull(),
+  kind: text("kind", { enum: ["openai", "deepseek"] }).notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  currentId: uuid("current_id"), createdAt: created(),
+});
+
+export const providerVersions = pgTable("provider_connection_versions", {
+  id: id(), providerId: uuid("provider_id").notNull().references(() => providerConnections.id),
+  version: integer("version").notNull(), endpoint: text("endpoint").notNull(),
+  secretId: uuid("secret_id").notNull().references(() => secretRefs.id),
+  timeoutMs: integer("timeout_ms").notNull(), concurrency: integer("concurrency").notNull(),
+  createdAt: created(),
+}, t => [unique("provider_version_number").on(t.providerId, t.version), unique("provider_version_scope").on(t.providerId, t.id)]);
+
+export type ModelCapabilities = { text: boolean; stream: boolean; tools: boolean; image: boolean; structured: boolean; contextWindow: number; outputTokens: number };
+
+export const modelProfiles = pgTable("model_profiles", {
+  id: id(), name: text("name").notNull(), enabled: boolean("enabled").notNull().default(true),
+  providerId: uuid("provider_id").notNull().references(() => providerConnections.id), currentId: uuid("current_id"),
+  createdAt: created(),
+});
+
+export const modelVersions = pgTable("model_profile_versions", {
+  id: id(), profileId: uuid("profile_id").notNull().references(() => modelProfiles.id),
+  version: integer("version").notNull(), modelId: text("model_id").notNull(), capabilities: jsonb("capabilities").$type<ModelCapabilities>().notNull(),
+  createdAt: created(),
+}, t => [unique("model_version_number").on(t.profileId, t.version), unique("model_version_scope").on(t.profileId, t.id)]);
+
+export const bots = pgTable("bots", {
+  id: id(), ownerId: text("owner_id").notNull().references(() => user.id), name: text("name").notNull(),
+  kind: text("kind", { enum: ["private", "system"] }).notNull().default("private"),
+  published: boolean("published").notNull().default(false), enabled: boolean("enabled").notNull().default(true),
+  currentId: uuid("current_id"), createdAt: created(),
+}, t => [index("bot_owner").on(t.ownerId)]);
+
+export const botVersions = pgTable("bot_versions", {
+  id: id(), botId: uuid("bot_id").notNull().references(() => bots.id),
+  version: integer("version").notNull(), description: text("description").notNull(),
+  soul: text("soul").notNull(), modelId: uuid("model_id").references(() => modelProfiles.id),
+  createdAt: created(),
+}, t => [unique("bot_version_number").on(t.botId, t.version), unique("bot_version_scope").on(t.botId, t.id)]);
+
+export const skillVersions = pgTable("skill_versions", {
+  id: id(), name: text("name").notNull(), version: integer("version").notNull(),
+  description: text("description").notNull(), instructions: text("instructions").notNull(),
+  createdAt: created(),
+}, t => [unique("skill_version_number").on(t.name, t.version)]);
+
+export const toolDefinitions = pgTable("tool_definitions", {
+  id: text("id").primaryKey(), name: text("name").notNull(), description: text("description").notNull(),
+  createdAt: created(),
+});
+
+export const botSkills = pgTable("bot_skill_bindings", {
+  botVersionId: uuid("bot_version_id").notNull().references(() => botVersions.id),
+  skillId: uuid("skill_id").notNull().references(() => skillVersions.id),
+}, t => [unique("bot_skill_binding").on(t.botVersionId, t.skillId)]);
+
+export const botTools = pgTable("bot_tool_bindings", {
+  botVersionId: uuid("bot_version_id").notNull().references(() => botVersions.id),
+  toolId: text("tool_id").notNull().references(() => toolDefinitions.id),
+}, t => [unique("bot_tool_binding").on(t.botVersionId, t.toolId)]);
+
+export const usageRecords = pgTable("usage_records", {
+  id: id(), taskId: uuid("task_id").notNull().references(() => tasks.id),
+  modelVersionId: uuid("model_version_id").references(() => modelVersions.id),
+  providerVersionId: uuid("provider_version_id").references(() => providerVersions.id),
+  step: integer("step").notNull(), inputTokens: integer("input_tokens").notNull(), outputTokens: integer("output_tokens").notNull(),
+  createdAt: created(),
+}, t => [unique("usage_by_step").on(t.taskId, t.step)]);
+
+export const auditEvents = pgTable("audit_events", {
+  id: id(), actorId: text("actor_id").references(() => user.id),
+  action: text("action").notNull(), subjectId: text("subject_id").notNull(),
+  createdAt: created(),
+}, t => [index("audit_created").on(t.createdAt)]);
