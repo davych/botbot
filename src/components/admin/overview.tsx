@@ -1,5 +1,9 @@
 "use client";
 
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { message, post, request } from "../api";
@@ -18,7 +22,7 @@ export function Overview() {
   const load = useCallback(async () => { setData(await request<Data>("/api/admin/overview")); }, []);
   useEffect(() => { void Promise.resolve().then(load).catch(error => setError(message(error))); }, [load]);
 
-  return <section className="settings-section">
+  return <section id="accounts" className="settings-section">
     <div className="settings-heading">
       <h2>账号与运行状态</h2>
       <Link href="/?view=bots">管理系统 Bot</Link>
@@ -31,11 +35,11 @@ export function Overview() {
       <p className="muted">模型用量 · 输入 {data.usage.in ?? "0"} Token · 输出 {data.usage.out ?? "0"} Token</p>
       <details className="disclosure"><summary>账号状态</summary><ul className="settings-list">{data.accounts.map(account => <li key={account.id}>
         <div><strong>{account.name}</strong><p className="muted">{account.email} · {account.role === "admin" ? "管理员" : account.enabled ? "启用" : "停用"}</p></div>
-        {account.role !== "admin" && <button type="button" className="quiet" onClick={async () => {
+        {account.role !== "admin" && <Button type="button" variant="outline" onClick={async () => {
           setError("");
           try { await post("/api/admin/overview", { id: account.id, enabled: !account.enabled }); await load(); }
           catch (error) { setError(message(error)); }
-        }}>{account.enabled ? "停用" : "启用"}</button>}
+        }}>{account.enabled ? "停用" : "启用"}</Button>}
       </li>)}</ul></details>
       <details className="disclosure"><summary>近期平台操作</summary><ul className="settings-list">{data.audit.map((item, index) =>
         <li key={index}><span>{item.action}</span><time className="muted" dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString("zh-CN")}</time></li>)}</ul></details>
@@ -52,10 +56,10 @@ export function Overview() {
           form.reset();
         } catch (error) { setError(message(error)); }
       }}>
-        <label>Skill 名称<input name="name" required /></label>
-        <label>描述<input name="description" /></label>
-        <label>指令<textarea name="instructions" required rows={3} /></label>
-        <div className="row-actions"><button className="primary">发布 Skill</button></div>
+        <Label className="field">Skill 名称<Input name="name" required /></Label>
+        <Label className="field">描述<Input name="description" /></Label>
+        <Label className="field">指令<Textarea name="instructions" required rows={3} /></Label>
+        <div className="row-actions"><Button variant="default">发布 Skill</Button></div>
       </form>
     </details>
   </section>;

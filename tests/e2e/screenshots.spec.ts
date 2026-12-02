@@ -42,7 +42,7 @@ test("capture the running workspace, two-member channel, preview and administrat
     await register(context.request, "林晨");
     const guest = await register(second.request, "余笙");
     await page.goto("/");
-    await page.getByRole("button", { name: "我的 Bot", exact: true }).click();
+    await page.getByRole("link", { name: "我的 Bot", exact: true }).click();
     await page.getByLabel("Bot 名称").fill("项目助手");
     await page.getByLabel("说明", { exact: true }).fill("整理社区工作坊的目标、分工和后续行动。");
     await page.getByLabel("Soul").fill("用简洁的中文，优先说清谁做什么和什么时候做。");
@@ -58,7 +58,7 @@ test("capture the running workspace, two-member channel, preview and administrat
     expect(sendButton?.width).toBeGreaterThanOrEqual(60);
     await page.screenshot({ path: join(directory!, "chat.png"), animations: "disabled" });
 
-    await page.getByRole("button", { name: "频道", exact: true }).click();
+    await page.getByRole("link", { name: "频道", exact: true }).click();
     await page.getByLabel("频道名称").fill("社区工作坊筹备");
     await page.getByLabel("频道说明").fill("协调周六活动的议程、人员和场地。");
     await page.getByRole("button", { name: "创建频道", exact: true }).click();
@@ -70,11 +70,11 @@ test("capture the running workspace, two-member channel, preview and administrat
     await page.getByLabel("成员邮箱").fill(guest.email);
     await page.getByRole("button", { name: "发送邀请" }).click();
     await expect(page.getByText("邀请已发送。")).toBeVisible();
-    await page.getByRole("button", { name: "频道设置", exact: true }).click();
+    await page.getByRole("dialog", { name: "频道设置" }).getByRole("button", { name: "关闭", exact: true }).click();
 
     const teammate = await second.newPage();
     await teammate.goto("/");
-    await teammate.getByRole("button", { name: /^频道/ }).click();
+    await teammate.getByRole("link", { name: /^频道(?:\s|$)/ }).click();
     await teammate.getByRole("button", { name: "加入频道" }).click();
     await expect(teammate.getByRole("heading", { name: "社区工作坊筹备" })).toBeVisible();
     await send(page, "周六下午讨论场地、议题和分组。我们准备邀请 30 位居民。");

@@ -1,0 +1,33 @@
+import { expect, test } from "@playwright/test";
+import { register } from "./fixtures";
+
+test("mobile sidebar restores focus and keeps conversation URLs in browser history", async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await register(context.request, "窄屏验收");
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "演示会话" })).toBeVisible();
+  const first = page.url();
+  const trigger = page.getByRole("button", { name: "切换会话侧栏" });
+  await trigger.press("Enter");
+  const sidebar = page.getByRole("dialog", { name: "会话侧栏" });
+  await expect(sidebar).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await trigger.press("Enter");
+  await sidebar.getByRole("link", { name: "新建频道", exact: true }).press("Enter");
+  await expect(sidebar).toHaveCount(0);
+  const name = page.getByLabel("频道名称");
+  await expect(name).toBeFocused();
+  await name.fill("手机端讨论");
+  await page.getByRole("button", { name: "创建频道", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "手机端讨论" })).toBeVisible();
+  expect(page.url()).not.toBe(first);
+  await trigger.click();
+  await expect(sidebar.getByRole("link", { name: "手机端讨论" })).toHaveAttribute("aria-current", "page");
+  await sidebar.getByRole("link", { name: "演示会话", exact: true }).click();
+  await expect(page).toHaveURL(first);
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "手机端讨论" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "消息" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

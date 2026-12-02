@@ -1,5 +1,10 @@
 "use client";
 
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useCallback, useEffect, useState } from "react";
 import { message, post, request } from "./api";
 
@@ -35,7 +40,7 @@ export function ConnectionsPanel({ scope, channelId, onSaved }: {
       <div><strong>{row.name}</strong><p className="muted">v{row.version} · {row.enabled ? "启用" : "停用"} · {row.tools.length} 个工具</p>
         {row.tools.length > 0 && <ul>{row.tools.map(tool => <li key={tool.name}>{tool.name} · {tool.readOnly ? "只读" : "需审批"}</li>)}</ul>}
       </div>
-      <button className="quiet" onClick={() => { setEdit(row); setKind(row.kind); }}>编辑连接</button>
+      <Button variant="outline" onClick={() => { setEdit(row); setKind(row.kind); }}>编辑连接</Button>
     </li>)}</ul>
     <form className="settings-form" key={edit?.id ?? "new"} onSubmit={event => {
       event.preventDefault();
@@ -57,20 +62,20 @@ export function ConnectionsPanel({ scope, channelId, onSaved }: {
       });
     }}>
       <div className="settings-grid">
-        <label>连接名称<input name="name" defaultValue={edit?.name} required /></label>
-        <label>MCP API 地址<input type="url" name="url" defaultValue={edit?.url} required /></label>
-        <label>认证<select value={kind} onChange={event => setKind(event.target.value as Connection["kind"])}>
+        <Label className="field">连接名称<Input name="name" defaultValue={edit?.name} required /></Label>
+        <Label className="field">MCP API 地址<Input type="url" name="url" defaultValue={edit?.url} required /></Label>
+        <Label className="field">认证<NativeSelect value={kind} onChange={event => setKind(event.target.value as Connection["kind"])}>
           <option value="none">无</option><option value="bearer">Bearer</option><option value="api-key">API Key</option>
-        </select></label>
-        {kind === "api-key" && <label>请求头名称<input name="headerName" placeholder="X-Api-Key" required /></label>}
-        {kind !== "none" && <label>凭据<input name="token" type="password" autoComplete="new-password" required={!edit} /></label>}
+        </NativeSelect></Label>
+        {kind === "api-key" && <Label className="field">请求头名称<Input name="headerName" placeholder="X-Api-Key" required /></Label>}
+        {kind !== "none" && <Label className="field">凭据<Input name="token" type="password" autoComplete="new-password" required={!edit} /></Label>}
       </div>
       <div className="row-actions">
-        <label className="check"><input type="checkbox" name="enabled" defaultChecked={edit?.enabled ?? true} />启用</label>
-        <label className="check"><input type="checkbox" name="allowRead" defaultChecked={edit?.tools.some(tool => tool.readOnly)} />信任远程只读声明</label>
+        <Label className="check"><Checkbox name="enabled" defaultChecked={edit?.enabled ?? true} />启用</Label>
+        <Label className="check"><Checkbox name="allowRead" defaultChecked={edit?.tools.some(tool => tool.readOnly)} />信任远程只读声明</Label>
       </div>
-      <div className="row-actions"><button className="primary" disabled={busy || !rows}>保存并发现</button>
-        {edit && <button type="button" className="quiet" onClick={() => { setEdit(undefined); setKind("none"); }}>取消编辑</button>}</div>
+      <div className="row-actions"><Button variant="default" disabled={busy || !rows}>保存并发现</Button>
+        {edit && <Button type="button" variant="outline" onClick={() => { setEdit(undefined); setKind("none"); }}>取消编辑</Button>}</div>
     </form>
     {rows?.some(row => row.enabled && row.tools.some(tool => tool.readOnly)) && <form className="inline-form" onSubmit={event => {
       event.preventDefault();
@@ -81,9 +86,9 @@ export function ConnectionsPanel({ scope, channelId, onSaved }: {
         setFeedback({ value: reply.preview || "只读工具已调用。" });
       });
     }}>
-      <label>只读工具<select name="tool">{rows.flatMap(row => row.enabled ? row.tools.filter(tool => tool.readOnly).map(tool =>
-        <option key={row.id + tool.name} value={row.id + "/" + tool.name}>{row.name} · {tool.name}</option>) : [])}</select></label>
-      <label>JSON 参数<input name="input" defaultValue="{}" required /></label><button disabled={busy} className="quiet">测试只读调用</button>
+      <Label className="field">只读工具<NativeSelect name="tool">{rows.flatMap(row => row.enabled ? row.tools.filter(tool => tool.readOnly).map(tool =>
+        <option key={row.id + tool.name} value={row.id + "/" + tool.name}>{row.name} · {tool.name}</option>) : [])}</NativeSelect></Label>
+      <Label className="field">JSON 参数<Input name="input" defaultValue="{}" required /></Label><Button disabled={busy} variant="outline">测试只读调用</Button>
     </form>}
   </details>;
 }

@@ -1,6 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, MaximizeIcon } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { SlideRenderer } from "./slide-renderer";
 import type { SlideSpec } from "@/shared/contracts/slides";
 
@@ -32,31 +39,38 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
     return () => controller.abort();
   }, [id, version]);
 
-  return <main className="preview">
-    <header className="preview-header">
-      <a href={data ? "/?thread=" + data.threadId : "/"}>返回工作区</a>
-      <h1>{data?.title ?? "幻灯片预览"}</h1>
-      {data && <label className="version-label">版本<select value={data.versionId} onChange={event => {
+  return <main className="flex min-h-dvh min-w-0 flex-col">
+    <header className="flex min-h-16 flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2 sm:px-5">
+      <Button asChild size="sm" variant="ghost" className="max-sm:min-h-11">
+        <Link href={data ? "/?thread=" + data.threadId : "/"}><ArrowLeftIcon />返回会话</Link>
+      </Button>
+      <h1 className="min-w-0 flex-1 text-base font-semibold wrap-anywhere sm:text-lg">{data?.title ?? "幻灯片预览"}</h1>
+      {data && <Label className="shrink-0">版本<NativeSelect value={data.versionId} onChange={event => {
         setVersion(event.target.value);
         window.history.replaceState(null, "", "?version=" + event.target.value);
       }}>
         {data.versions.map(item => <option value={item.id} key={item.id}>第 {item.version} 版{item.id === data.currentId ? "（当前）" : ""}</option>)}
-      </select></label>}
+      </NativeSelect></Label>}
     </header>
-    {error && <p className="preview-status error" role="alert">{error}</p>}
-    {!data && !error && <p className="preview-status" role="status">正在读取预览…</p>}
-    {data && selected && <div className="preview-layout">
-      <nav className="preview-pages" aria-label="幻灯片目录">
-        {data.spec.slides.map((slide, index) => <div className="preview-page-item" key={index}>
-          <div className="slide-thumbnail" aria-hidden="true"><SlideRenderer slide={{ ...slide, image: undefined }}
-            theme={data.spec.theme} page={index + 1} total={data.spec.slides.length} assetUrl={() => ""} /></div>
-          <button type="button" aria-current={page === index ? "page" : undefined} onClick={() => setPage(index)}>
-            <span className="page-label"><small>{index + 1}</small>{slide.title}</span>
-          </button>
-        </div>)}
+    {error && <div className="p-4"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>}
+    {!data && !error && <div className="mx-auto w-full max-w-3xl p-5" role="status" aria-label="正在读取预览">
+      <Skeleton className="aspect-video w-full" />
+    </div>}
+    {data && selected && <div className="flex min-w-0 flex-1 flex-col md:grid md:grid-cols-[15rem_minmax(0,1fr)]">
+      <nav className="flex min-w-0 gap-1 overflow-x-auto border-b bg-sidebar p-2 md:flex-col md:overflow-visible md:border-r md:border-b-0 md:p-3" aria-label="幻灯片目录">
+        {data.spec.slides.map((slide, index) => <Button key={index} type="button" variant={page === index ? "secondary" : "ghost"}
+          className="h-auto min-h-11 shrink-0 justify-start whitespace-normal md:w-full" aria-current={page === index ? "page" : undefined}
+          onClick={() => setPage(index)}>
+          <div className="hidden w-[4.5rem] shrink-0 overflow-hidden rounded-sm border md:block" aria-hidden="true">
+            <SlideRenderer slide={{ ...slide, image: undefined }}
+              theme={data.spec.theme} page={index + 1} total={data.spec.slides.length} assetUrl={() => ""} />
+          </div>
+          <span className="min-w-0 text-left wrap-anywhere"><small className="mr-1 text-muted-foreground tabular-nums md:block">{index + 1}</small>{slide.title}</span>
+        </Button>)}
       </nav>
-      <section className="preview-work">
-        <div className="preview-stage" ref={stage} tabIndex={0} aria-label="幻灯片画布"
+      <section className="min-w-0 self-center p-3 sm:p-5 lg:p-8">
+        <div className="preview-stage mx-auto max-w-5xl overflow-hidden rounded-sm border focus-visible:outline-2 focus-visible:outline-offset-2"
+          ref={stage} tabIndex={0} role="region" aria-label="幻灯片画布"
           onKeyDown={event => {
             if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
               event.preventDefault();
@@ -66,14 +80,14 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
           <SlideRenderer slide={selected} theme={data.spec.theme} page={page + 1} total={data.spec.slides.length}
             assetUrl={id => "/api/assets/" + id + "/content"} />
         </div>
-        <footer className="preview-controls">
-          <button className="quiet" disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
-          <span aria-live="polite">{page + 1} / {data.spec.slides.length}</span>
-          <button className="quiet" disabled={page === data.spec.slides.length - 1} onClick={() => setPage(page + 1)}>下一页</button>
-          <button className="quiet" onClick={() => {
+        <footer className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+          <Button variant="ghost" className="max-md:min-h-11" disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeftIcon />上一页</Button>
+          <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums" aria-live="polite">{page + 1} / {data.spec.slides.length}</span>
+          <Button variant="ghost" className="max-md:min-h-11" disabled={page === data.spec.slides.length - 1} onClick={() => setPage(page + 1)}>下一页<ChevronRightIcon /></Button>
+          <Button variant="outline" className="max-md:min-h-11" onClick={() => {
             const action = document.fullscreenElement ? document.exitFullscreen() : stage.current?.requestFullscreen();
             void action?.catch(() => setError("当前浏览器无法启动全屏。"));
-          }}>全屏</button>
+          }}><MaximizeIcon />全屏</Button>
         </footer>
       </section>
     </div>}

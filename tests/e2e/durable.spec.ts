@@ -20,13 +20,14 @@ test("idempotent send, reload resumes with GET, cancellation reaches a running j
   await expect(page.getByText("我们可以先整理目标与约束", { exact: false })).toHaveCount(1);
   expect(sends.filter(url => url.endsWith("/api/ag-ui"))).toHaveLength(0);
 
-  const ongoing = await context.request.post(url, { data: { text: "这个任务允许停止", clientId: randomUUID() } });
-  const cancelId = (await ongoing.json()).tasks[0].id;
-  await expect.poll(async () => {
-    const snapshot = await (await context.request.get("/api/threads/" + id)).json();
-    return snapshot.recent.find((row: { id: string }) => row.id === cancelId)?.state;
-  }).toBe("running");
-  const cancelled = await context.request.post("/api/tasks/" + cancelId + "/cancel");
+  await page.getByRole("textbox", { name: "消息" }).fill("这个任务允许停止");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByText("Bot 正在运行", { exact: true })).toBeVisible();
+  const [cancelled] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/cancel") && response.request().method() === "POST"),
+    page.getByRole("button", { name: "停止任务" }).click(),
+  ]);
+  const cancelId = new URL(cancelled.url()).pathname.split("/")[3];
   expect(cancelled.ok()).toBe(true);
   await expect.poll(async () => {
     const snapshot = await (await context.request.get("/api/threads/" + id)).json();

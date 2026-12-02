@@ -1,5 +1,6 @@
-import { Workspace } from "@/components/workspace";
+import { Suspense } from "react";
+import { Workspace, WorkspaceLoading } from "@/components/workspace";
 
 export default function Page() {
-  return <Workspace />;
+  return <Suspense fallback={<WorkspaceLoading />}><Workspace /></Suspense>;
 }

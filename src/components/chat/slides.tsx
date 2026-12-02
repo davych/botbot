@@ -1,5 +1,10 @@
 "use client";
 
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useEffect, useState } from "react";
 import { message, request } from "../api";
 import { taskOptions, type TaskOptions } from "@/shared/contracts/chat";
@@ -18,8 +23,6 @@ export function SlideOptions({ id, versions, options, update }: {
   const lines = (value: FormDataEntryValue | null) => typeof value === "string" ? value.split(/[\n,，、]+/).map(text => text.trim()).filter(Boolean) : [];
 
   return <div className="channel-settings" aria-label="幻灯片设置">
-    <h3>生成或修订幻灯片</h3>
-    <p className="muted">应用设置后，在消息框写下主题或修改要求并发送。</p>
     {error && <p className="error" role="alert">{error}</p>}
     <form className="inline-form" onSubmit={async event => {
       event.preventDefault();
@@ -33,8 +36,8 @@ export function SlideOptions({ id, versions, options, update }: {
       } catch (error) { setError(message(error)); }
       finally { setBusy(false); }
     }}>
-      <label>上传会话图片<input type="file" name="file" accept="image/png,image/jpeg,image/webp" required /></label>
-      <button className="quiet" disabled={busy}>上传素材</button>
+      <Label className="field">上传会话图片<Input type="file" name="file" accept="image/png,image/jpeg,image/webp" required /></Label>
+      <Button variant="outline" disabled={busy}>上传素材</Button>
     </form>
     <form className="settings-form" onSubmit={event => {
       event.preventDefault();
@@ -53,22 +56,22 @@ export function SlideOptions({ id, versions, options, update }: {
       update(parsed.data);
     }}>
       <div className="settings-grid">
-        <label>基准版本<select name="base" defaultValue={options?.baseVersionId ?? ""}>
+        <Label className="field">基准版本<NativeSelect name="base" defaultValue={options?.baseVersionId ?? ""}>
           <option value="">生成新演示文稿</option>
           {versions.map(item => <option key={item.versionId} value={item.versionId}>{item.title} · 第 {item.version} 版</option>)}
-        </select></label>
-        <label>指定页数<input name="pages" type="number" min={1} max={12} defaultValue={options?.requirements?.pageCount} /></label>
-        <label>语言<select name="language" defaultValue={options?.requirements?.language ?? "zh"}>
+        </NativeSelect></Label>
+        <Label className="field">指定页数<Input name="pages" type="number" min={1} max={12} defaultValue={options?.requirements?.pageCount} /></Label>
+        <Label className="field">语言<NativeSelect name="language" defaultValue={options?.requirements?.language ?? "zh"}>
           <option value="">由请求决定</option><option value="zh">中文</option><option value="en">English</option>
-        </select></label>
-        <label>校对数字<input name="numbers" placeholder="30，120" defaultValue={options?.requirements?.numbers?.join("，")} /></label>
-        <label>校对章节<input name="sections" placeholder="活动目标，后续计划" defaultValue={options?.requirements?.sections?.join("，")} /></label>
-        <label>校对来源<input name="sources" defaultValue={options?.requirements?.sources?.join("，")} /></label>
+        </NativeSelect></Label>
+        <Label className="field">校对数字<Input name="numbers" placeholder="30，120" defaultValue={options?.requirements?.numbers?.join("，")} /></Label>
+        <Label className="field">校对章节<Input name="sections" placeholder="活动目标，后续计划" defaultValue={options?.requirements?.sections?.join("，")} /></Label>
+        <Label className="field">校对来源<Input name="sources" defaultValue={options?.requirements?.sources?.join("，")} /></Label>
       </div>
-      {assets.length > 0 && <fieldset><legend>可引用素材</legend>{assets.map(asset =>
-        <label className="check" key={asset.id}><input type="checkbox" name="asset" value={asset.id}
-          defaultChecked={options?.assetIds?.includes(asset.id)} />{asset.name} · {asset.width}×{asset.height}</label>)}</fieldset>}
-      <div className="row-actions"><button className="primary" disabled={busy}>应用到下一条消息</button></div>
+      {assets.length > 0 && <fieldset className="check-group"><legend>可引用素材</legend>{assets.map(asset =>
+        <Label className="check" key={asset.id}><Checkbox name="asset" value={asset.id}
+          defaultChecked={options?.assetIds?.includes(asset.id)} />{asset.name} · {asset.width}×{asset.height}</Label>)}</fieldset>}
+      <div className="row-actions"><Button variant="default" disabled={busy}>应用到下一条消息</Button></div>
     </form>
   </div>;
 }

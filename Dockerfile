@@ -8,7 +8,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
 FROM packages AS web-build
 RUN pnpm install --frozen-lockfile
-COPY next.config.ts tsconfig.json ./
+COPY next.config.ts postcss.config.mjs tsconfig.json ./
 COPY src ./src
 RUN pnpm build && node -e 'require("node:fs").rmSync(".next/cache", { recursive: true, force: true })'
 

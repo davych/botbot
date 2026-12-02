@@ -1,50 +1,63 @@
 "use client";
 
-import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createAuthClient } from "better-auth/react";
-import { Thread, type Active, type History } from "./chat/thread";
+import { BotIcon, HashIcon, ListTodoIcon, PresentationIcon, Settings2Icon, UserRoundIcon } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import type { TaskOptions } from "@/shared/contracts/chat";
 import { ApiError, message, post, request } from "./api";
 import { BotPanel, type BotSettings } from "./bots";
 import { ChannelsPanel, ChannelSettings, type Channel, type ChannelBot, type Invite } from "./channels";
-import { Approvals } from "./chat/approvals";
+import { PreviewLink, TaskBadge, ThreadDetails, type Publication } from "./chat/details";
 import { Memories } from "./chat/memories";
-import { DraftChecks, SlideOptions } from "./chat/slides";
-import type { TaskOptions } from "@/shared/contracts/chat";
+import { SlideOptions } from "./chat/slides";
+import { Thread, type Active, type History } from "./chat/thread";
+import { authClient, WorkspaceLogin } from "./workspace-login";
+import { threadHref, WorkspaceSidebar } from "./workspace-sidebar";
 
-const auth = createAuthClient();
 type Space = BotSettings & {
   actor: { id: string; name: string; role: "admin" | "user" };
   threads: { id: string; name: string }[]; channels: Channel[]; invites: Invite[];
 };
-type View = "chat" | "bots" | "channels";
-type Publication = { id: string; title: string; versionId: string; version: number };
 type Snapshot = {
   thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string };
   history: History[]; active: Active[]; recent: Active[]; artifacts: Publication[];
   channelCursor: number; bots: ChannelBot[];
 };
 
-export const taskNames: Record<string, string> = {
-  queued: "排队中", running: "进行中", succeeded: "已完成", failed: "未完成", cancel_requested: "正在停止",
-  cancelled: "已停止", needs_attention: "需调整", waiting_approval: "待审批",
-  waiting_tool: "正在安排预览检查",
-};
+export function WorkspaceLoading() {
+  return <main className="grid min-h-dvh place-items-center px-4" role="status" aria-label="正在加载工作区">
+    <div className="grid w-full max-w-sm gap-3">
+      <Skeleton className="h-7 w-36" /><Skeleton className="h-10 w-full" /><Skeleton className="h-10 w-full" />
+    </div>
+  </main>;
+}
 
 export function Workspace() {
+  const router = useRouter();
+  const search = useSearchParams();
+  const route = search.get("view");
+  const view = route === "bots" || route === "channels" ? route : "chat";
+  const requested = view === "chat" ? search.get("thread") : null;
+  const newItem = search.get("new") === "1";
   const [space, setSpace] = useState<Space>();
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [ready, setReady] = useState(false);
-  const [register, setRegister] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [view, setView] = useState<View>("chat");
-  const [settings, setSettings] = useState(false);
   const [generation, setGeneration] = useState(0);
-  const [slideForm, setSlideForm] = useState(false);
-  const [slideOptions, setSlideOptions] = useState<TaskOptions>();
-  const selected = useRef<string | undefined>(undefined);
+  const [slidePanel, setSlidePanel] = useState<string>();
+  const [slides, setSlides] = useState<{ threadId: string; options: TaskOptions }>();
+  const selected = useRef<string | null>(null);
   const cursor = useRef(0);
+  const shouldFocus = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  const authenticated = Boolean(space);
 
   const refreshSpace = useCallback(async () => {
     const data = await request<Space>("/api/workspace");
@@ -52,67 +65,86 @@ export function Workspace() {
     return data;
   }, []);
 
-  const refreshThread = useCallback(async (id: string) => {
-    const current = await request<Snapshot>("/api/threads/" + id);
-    if (selected.current === id) {
+  const initialize = useCallback(async () => {
+    try { await refreshSpace(); }
+    catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 401) setError(message(error));
+    } finally { setReady(true); }
+  }, [refreshSpace]);
+
+  useEffect(() => { void Promise.resolve().then(initialize); }, [initialize]);
+
+  const refreshThread = useCallback(async (id: string, signal?: AbortSignal) => {
+    const current = await request<Snapshot>("/api/threads/" + id, { signal });
+    if (!signal?.aborted && selected.current === id) {
       cursor.current = Math.max(cursor.current, current.channelCursor);
       setSnapshot(current);
     }
   }, []);
 
-  const openThread = useCallback(async (id: string) => {
-    selected.current = id;
-    cursor.current = 0;
-    const next = await request<Snapshot>("/api/threads/" + id);
-    if (selected.current !== id) return;
-    cursor.current = next.channelCursor;
-    setSettings(false);
-    setSlideOptions(undefined);
-    setSlideForm(false);
-    setSnapshot(next);
-    setView("chat");
-    window.history.replaceState(null, "", "/?thread=" + id);
-  }, []);
+  function navigate() {
+    shouldFocus.current = true;
+    setError("");
+  }
+
+  async function openThread(id: string) {
+    navigate();
+    router.push(threadHref(id), { scroll: false });
+  }
 
   const leave = useCallback(() => {
-    selected.current = undefined;
-    setView("channels");
-    setSnapshot(undefined);
-    setSettings(false);
-    window.history.replaceState(null, "", "/");
-    void refreshSpace().catch(error => setError(message(error)));
-  }, [refreshSpace]);
+    selected.current = null;
+    router.replace("/?view=channels", { scroll: false });
+    void Promise.resolve().then(refreshSpace).catch(error => setError(message(error)));
+  }, [refreshSpace, router]);
 
-  const initialize = useCallback(async () => {
-    try {
-      const data = await refreshSpace();
-      const available = [...data.threads.map(thread => thread.id), ...data.channels.map(channel => channel.threadId)];
-      const query = new URL(location.href).searchParams;
-      if (query.get("view") === "bots") { setView("bots"); return; }
-      const requested = query.get("thread");
-      const id = requested && available.includes(requested) ? requested : available[0];
-      if (id) await openThread(id);
-      else setView("bots");
-    } catch (error) {
-      if (!(error instanceof ApiError) || error.status !== 401) setError(message(error));
-    } finally { setReady(true); }
-  }, [openThread, refreshSpace]);
-
-  useEffect(() => { void Promise.resolve().then(initialize); }, [initialize]);
-
-  const channelId = snapshot?.thread.channelId;
-  const threadId = snapshot?.thread.id;
+  const fallback = space?.threads[0]?.id ?? space?.channels[0]?.threadId;
   useEffect(() => {
-    if (!channelId || !threadId || view !== "chat") return;
+    if (!authenticated || view !== "chat" || requested) return;
+    router.replace(fallback ? threadHref(fallback) : "/?view=bots", { scroll: false });
+  }, [authenticated, fallback, requested, router, view]);
+
+  useEffect(() => {
+    if (!authenticated || view !== "channels") return;
+    void Promise.resolve().then(refreshSpace).catch(error => setError(message(error)));
+  }, [authenticated, refreshSpace, view]);
+
+  useEffect(() => {
+    selected.current = requested;
+    cursor.current = 0;
+    if (!authenticated || !requested) return;
+    const controller = new AbortController();
+    void refreshThread(requested, controller.signal).catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 404) {
+        leave();
+        setError("你已失去这个会话的访问权限。");
+      } else setError(message(error));
+    });
+    return () => controller.abort();
+  }, [authenticated, requested, refreshThread, leave]);
+
+  const thread = requested && snapshot?.thread.id === requested ? snapshot : undefined;
+  const channelId = thread?.thread.channelId;
+  const threadId = thread?.thread.id;
+  const options = slides?.threadId === threadId ? slides?.options : undefined;
+
+  useEffect(() => {
+    if (!shouldFocus.current || newItem || (view === "chat" && !threadId)) return;
+    shouldFocus.current = false;
+    heading.current?.focus();
+  }, [threadId, view, newItem]);
+
+  useEffect(() => {
+    if (!channelId || !threadId) return;
     const source = new EventSource("/api/channels/" + channelId + "/events?afterSeq=" + cursor.current);
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let stale = false;
     const sync = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        void refreshThread(threadId).catch(error => {
-          if (stale) return;
-          if (error instanceof ApiError && [401, 404].includes(error.status)) {
+        void refreshThread(threadId, controller.signal).catch(error => {
+          if (!controller.signal.aborted && error instanceof ApiError && [401, 404].includes(error.status)) {
             source.close();
             leave();
             setError("你已失去这个频道的访问权限。");
@@ -123,132 +155,121 @@ export function Workspace() {
     source.onmessage = sync;
     source.onerror = sync;
     source.addEventListener("closed", sync);
-    return () => { stale = true; clearTimeout(timer); source.close(); };
-  }, [channelId, threadId, view, refreshThread, leave]);
+    return () => { controller.abort(); clearTimeout(timer); source.close(); };
+  }, [channelId, threadId, refreshThread, leave]);
 
-  if (!ready) return <main className="entry"><p role="status">正在加载工作区…</p></main>;
-  if (!space) return (
-    <main className="entry">
-      <form className="entry-form" onSubmit={async event => {
-        event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        const email = String(form.get("email"));
-        const password = String(form.get("password"));
-        setBusy(true);
-        setError("");
-        try {
-          const result = register ? await auth.signUp.email({ email, password, name: String(form.get("name")) })
-            : await auth.signIn.email({ email, password });
-          if (result.error) setError(register ? "注册失败。请检查邮箱及密码。" : "登录失败。请检查邮箱及密码。");
-          else await initialize();
-        } catch { setError("连接失败，请重试。"); }
-        finally { setBusy(false); }
-      }}>
-        <h1>botbot</h1>
-        <p>{register ? "创建工作区账号" : "登录工作区"}</p>
-        {register && <label>姓名<input name="name" autoComplete="name" maxLength={80} required /></label>}
-        <label>邮箱<input name="email" type="email" autoComplete="email" required /></label>
-        <label>密码<input name="password" type="password" autoComplete={register ? "new-password" : "current-password"} minLength={12} required /></label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? "提交中…" : register ? "注册" : "登录"}</button>
-        <button className="quiet" type="button" onClick={() => { setRegister(!register); setError(""); }}>{register ? "已有账号？登录" : "创建账号"}</button>
-      </form>
-    </main>
-  );
+  if (!ready) return <WorkspaceLoading />;
+  if (!space) return <WorkspaceLogin onLogin={initialize} initialError={error} />;
 
-  const choose = (id: string) => {
-    setError("");
-    void openThread(id).catch(error => setError(message(error)));
-  };
-  const show = (view: View) => { setError(""); setView(view); };
   const refresh = () => refreshSpace().then(() => {});
-  return (
-    <div className="workspace">
-      <aside className="sidebar">
-        <h1>botbot</h1>
-        <nav className="workspace-nav" aria-label="工作区">
-          <button type="button" className="nav-item" aria-current={view === "bots" ? "page" : undefined} onClick={() => show("bots")}>我的 Bot</button>
-          <button type="button" className="nav-item" aria-current={view === "channels" ? "page" : undefined} onClick={() => {
-            show("channels");
-            void refreshSpace().catch(error => setError(message(error)));
-          }}>频道{space.invites.length ? " · " + space.invites.length + " 个邀请" : ""}</button>
-          {space.actor.role === "admin" && <Link className="nav-item" href="/admin">平台管理</Link>}
-        </nav>
-        <nav className="workspace-nav sessions" aria-label="会话">
-          {space.threads.length > 0 && <p className="muted nav-caption">私聊</p>}
-          {space.threads.map(thread => <button type="button" className="nav-item" aria-current={view === "chat" && thread.id === threadId ? "page" : undefined}
-            key={thread.id} onClick={() => choose(thread.id)}>{thread.name}</button>)}
-          {space.channels.length > 0 && <p className="muted nav-caption">协作频道</p>}
-          {space.channels.map(channel => <button type="button" className="nav-item" aria-current={view === "chat" && channel.threadId === threadId ? "page" : undefined}
-            key={channel.id} onClick={() => choose(channel.threadId)}><span aria-hidden="true"># </span>{channel.name}</button>)}
-        </nav>
-        <footer><span>{space.actor.name}</span><button className="quiet" onClick={async () => {
-          await auth.signOut();
-          window.history.replaceState(null, "", "/");
-          location.reload();
-        }}>退出</button></footer>
-      </aside>
-      <main className="conversation">
-        {error && <p role="alert" className="workspace-error error">{error}</p>}
-        {view === "bots" && <BotPanel settings={space} admin={space.actor.role === "admin"} reload={refresh} open={async botId => {
-          const thread = await post<{ id: string }>("/api/threads", { botId });
-          await refresh();
-          await openThread(thread.id);
-        }} />}
-        {view === "channels" && <ChannelsPanel channels={space.channels} invites={space.invites} open={openThread} refresh={refresh} />}
-        {view === "chat" && snapshot && <>
-          <header className="conversation-title">
-            <div><h2>{snapshot.thread.name}</h2><p className="muted">{channelId ? "频道主讨论" : "私人会话"}</p></div>
-            <div className="row-actions">
-              <button type="button" className="quiet" aria-expanded={slideForm} onClick={() => { setSlideForm(!slideForm); setSettings(false); }}>生成幻灯片</button>
-              {channelId && <button type="button" className="quiet" aria-expanded={settings} onClick={() => { setSettings(!settings); setSlideForm(false); }}>频道设置</button>}
-              {!channelId && snapshot.thread.botId && <button type="button" className="quiet" aria-expanded={settings}
-                onClick={() => { setSettings(!settings); setSlideForm(false); }}>个人记忆</button>}
-            </div>
-          </header>
-          {settings && channelId && <ChannelSettings key={channelId} channelId={channelId}
-            bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]}
-            onChanged={() => refreshThread(snapshot.thread.id)} onLeave={leave} />}
-          {settings && !channelId && snapshot.thread.botId && <Memories key={threadId} threadId={snapshot.thread.id} />}
-          {slideForm && <SlideOptions key={threadId} id={snapshot.thread.id} versions={snapshot.artifacts} options={slideOptions}
-            update={options => { setSlideOptions(options); setSlideForm(false); }} />}
-          {slideOptions && <div className="slide-mode" role="status">下一条消息将{slideOptions.baseVersionId ? "修订当前版本" : "生成幻灯片"}
-            <button type="button" className="quiet" onClick={() => setSlideOptions(undefined)}>清除设置</button></div>}
-          <div className="conversation-body">
-            <Thread key={snapshot.thread.id + ":" + generation} id={snapshot.thread.id} history={snapshot.history} active={snapshot.active}
-              actorId={space.actor.id} bots={snapshot.bots} channel={Boolean(channelId)} options={slideOptions}
-              onSubmitted={() => setSlideOptions(undefined)}
-              reload={() => void refreshThread(snapshot.thread.id).catch(error => setError(message(error)))} />
-            <aside className="thread-meta" aria-label="会话产物和任务">
-              <section>
-                <h3>网页预览</h3>
-                {snapshot.artifacts.length ? <ul className="meta-list" aria-label="会话产物">{snapshot.artifacts.map(item =>
-                  <li key={item.id}><Link href={"/artifacts/" + item.id + "?version=" + item.versionId}><strong>{item.title}</strong><span>第 {item.version} 版</span></Link></li>)}</ul>
-                  : <p className="muted">生成的幻灯片会显示在这里。</p>}
-                {space.demo && <button type="button" className="quiet demo-preview" disabled={busy} onClick={async () => {
+  const task = thread?.active[0] ?? thread?.recent[0];
+  const Icon = channelId ? HashIcon : BotIcon;
+
+  return <SidebarProvider className="h-dvh min-h-0 overflow-hidden">
+    <WorkspaceSidebar actor={space.actor} threads={space.threads} channels={space.channels} invites={space.invites.length}
+      active={view === "chat" ? requested ?? undefined : view} onNavigate={navigate} onMobileClose={navigated => {
+        if (!navigated) { sidebarTrigger.current?.focus(); return; }
+        const field = newItem ? document.querySelector<HTMLInputElement>("[data-creation-input]") : undefined;
+        (field ?? heading.current)?.focus();
+      }} onSignOut={async () => {
+        try {
+          await authClient.signOut({ fetchOptions: { throw: true } });
+          setSpace(undefined);
+          setSnapshot(undefined);
+          router.replace("/", { scroll: false });
+        } catch { setError("无法退出，请重试。"); }
+      }} />
+    <SidebarInset className="min-w-0 min-h-0">
+      <header className="flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-3 py-2 md:px-5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <SidebarTrigger ref={sidebarTrigger} className="size-11 md:size-9" aria-label="切换会话侧栏" />
+          <div className="min-w-0">
+            <h1 ref={heading} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 text-base font-semibold outline-none">
+              {thread && <Icon className="hidden size-4 shrink-0 text-muted-foreground sm:block" />}
+              <span className="truncate" title={thread?.thread.name}>{thread?.thread.name ?? (view === "bots" ? "我的 Bot" : view === "channels" ? "频道" : "会话")}</span>
+            </h1>
+            {thread && <p className="text-xs text-muted-foreground">{channelId ? "协作频道" : "私人会话"}</p>}
+          </div>
+        </div>
+        {thread && <div key={thread.thread.id} className="flex flex-wrap items-center gap-1.5 max-sm:w-full max-sm:pl-1 sm:justify-end">
+          {task && <span role="status" className="hidden md:block"><TaskBadge state={task.state} /></span>}
+          <Sheet open={slidePanel === thread.thread.id} onOpenChange={open => setSlidePanel(open ? thread.thread.id : undefined)}>
+            <SheetTrigger asChild><Button variant="outline" size="sm" className="max-sm:min-h-11">
+              <PresentationIcon />生成幻灯片
+            </Button></SheetTrigger>
+            <SheetContent className="w-full gap-0 sm:max-w-lg">
+              <SheetHeader><SheetTitle>生成幻灯片</SheetTitle>
+                <SheetDescription>设置素材、页数或修订版本，应用后在消息框发送需求。</SheetDescription></SheetHeader>
+              <div className="min-h-0 overflow-y-auto px-4 pb-5">
+                <SlideOptions id={thread.thread.id} versions={thread.artifacts} options={options}
+                  update={options => {
+                    setSlides(options ? { threadId: thread.thread.id, options } : undefined);
+                    setSlidePanel(undefined);
+                  }} />
+              </div>
+            </SheetContent>
+          </Sheet>
+          {(channelId || thread.thread.botId) && <Sheet>
+            <SheetTrigger asChild><Button variant="ghost" size="sm" className="max-sm:min-h-11">
+              {channelId ? <Settings2Icon /> : <UserRoundIcon />}{channelId ? "频道设置" : "个人记忆"}
+            </Button></SheetTrigger>
+            <SheetContent className="w-full gap-0 sm:max-w-md">
+              <SheetHeader><SheetTitle>{channelId ? "频道设置" : "个人记忆"}</SheetTitle>
+                <SheetDescription>{channelId ? "查看成员与 Bot，管理本频道的访问和连接。" : "管理这个 Bot 在你的私聊中可用的偏好。"}</SheetDescription></SheetHeader>
+              <div className="min-h-0 overflow-y-auto px-4 pb-5">
+                {channelId ? <ChannelSettings channelId={channelId}
+                  bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]}
+                  onChanged={() => refreshThread(thread.thread.id)} onLeave={leave} /> : <Memories threadId={thread.thread.id} />}
+              </div>
+            </SheetContent>
+          </Sheet>}
+          <Sheet>
+            <SheetTrigger asChild><Button variant="ghost" size="sm" className="max-sm:min-h-11">
+              <ListTodoIcon />{thread.active.some(task => task.state === "waiting_approval" && task.actorId === space.actor.id) ? "待审批" : "会话详情"}
+            </Button></SheetTrigger>
+            <SheetContent className="w-full gap-0 sm:max-w-md">
+              <SheetHeader><SheetTitle>会话详情</SheetTitle>
+                <SheetDescription>查看网页预览、近期任务与工具审批。</SheetDescription></SheetHeader>
+              <div className="min-h-0 overflow-y-auto px-4 pb-5">
+                <ThreadDetails {...thread} actorId={space.actor.id} demo={space.demo} busy={busy} onDemo={async () => {
                   setBusy(true);
                   setError("");
-                  try { await post("/api/demo/preview", { threadId: snapshot.thread.id }); await refreshThread(snapshot.thread.id); }
+                  try { await post("/api/demo/preview", { threadId: thread.thread.id }); await refreshThread(thread.thread.id); }
                   catch (error) { setError(message(error)); }
                   finally { setBusy(false); }
-                }}>生成示例预览</button>}
-              </section>
-              {snapshot.recent.length > 0 && <section>
-                <h3>近期任务</h3>
-                <ul className="meta-tasks">{snapshot.recent.slice(0, 5).map(task => <li key={task.id}>
-                  <span data-state={task.state}>{taskNames[task.state] ?? task.state}</span>{task.detail && <p className="muted">{task.detail}</p>}
-                  {task.state === "needs_attention" && task.actorId === space.actor.id && <DraftChecks taskId={task.id} />}
-                </li>)}</ul>
-              </section>}
-              {snapshot.active.filter(task => task.state === "waiting_approval" && task.actorId === space.actor.id).map(task =>
-                <Approvals key={task.id} taskId={task.id} onResolved={async () => {
-                  await refreshThread(snapshot.thread.id);
+                }} onResolved={async () => {
+                  await refreshThread(thread.thread.id);
                   setGeneration(value => value + 1);
-                }} />)}
-            </aside>
-          </div>
-        </>}
-      </main>
-    </div>
-  );
+                }} />
+              </div>
+            </SheetContent>
+          </Sheet>
+        </div>}
+      </header>
+      {error && <div className="mx-auto w-full max-w-3xl px-3 pt-3"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>}
+      {view === "bots" && <div className="min-h-0 flex-1 overflow-y-auto">
+        <BotPanel settings={space} admin={space.actor.role === "admin"} reload={refresh} focusForm={newItem} open={async botId => {
+          const created = await post<{ id: string }>("/api/threads", { botId });
+          await refresh();
+          await openThread(created.id);
+        }} />
+      </div>}
+      {view === "channels" && <div className="min-h-0 flex-1 overflow-y-auto">
+        <ChannelsPanel channels={space.channels} invites={space.invites} open={openThread} refresh={refresh} focusForm={newItem} />
+      </div>}
+      {view === "chat" && !thread && !error && <div className="mx-auto grid w-full max-w-3xl gap-4 p-6" role="status" aria-label="正在读取会话">
+        <Skeleton className="h-14 w-2/3" /><Skeleton className="h-20 w-3/4" />
+      </div>}
+      {thread && <Thread key={thread.thread.id + ":" + generation} id={thread.thread.id} history={thread.history} active={thread.active}
+        actorId={space.actor.id} actorName={space.actor.name} botName={thread.thread.name} bots={thread.bots} channel={Boolean(channelId)} options={options}
+        onSubmitted={() => setSlides(undefined)} reload={() => void refreshThread(thread.thread.id).catch(error => setError(message(error)))}
+        extras={<>
+          {thread.artifacts[0] && <ul aria-label="会话产物"><li><PreviewLink item={thread.artifacts[0]} /></li></ul>}
+          {options && <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
+            <span>下一条消息将{options.baseVersionId ? "修订当前版本" : "生成幻灯片"}</span>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setSlides(undefined)}>清除设置</Button>
+          </div>}
+        </>} />}
+    </SidebarInset>
+  </SidebarProvider>;
 }

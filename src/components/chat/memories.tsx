@@ -1,5 +1,8 @@
 "use client";
 
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useEffect, useState } from "react";
 import { message, post, request } from "../api";
 
@@ -21,19 +24,17 @@ export function Memories({ threadId }: { threadId: string }) {
   }
 
   return <section className="channel-settings" aria-label="个人记忆">
-    <h3>个人记忆</h3>
-    <p className="muted">手动保存你希望这个 Bot 在私聊中记住的偏好。</p>
     {error && <p role="alert" className="error">{error}</p>}
     <ul className="settings-list">{rows.map(row => <li key={row.id}><span>{row.text}</span><div className="row-actions">
-      <button className="quiet" type="button" disabled={busy} onClick={() => setEditing(row)}>编辑</button>
-      <button className="quiet" type="button" disabled={busy} onClick={() => void change({ action: "delete", id: row.id })}>忘记</button>
+      <Button variant="outline" type="button" disabled={busy} onClick={() => setEditing(row)}>编辑</Button>
+      <Button variant="outline" type="button" disabled={busy} onClick={() => void change({ action: "delete", id: row.id })}>忘记</Button>
     </div></li>)}</ul>
     <form className="inline-form" key={editing?.id ?? rows.length} onSubmit={event => {
       event.preventDefault();
       void change({ action: "save", id: editing?.id, text: new FormData(event.currentTarget).get("text") });
     }}>
-      <label>稳定偏好<input name="text" defaultValue={editing?.text} maxLength={500} required /></label>
-      <button className="primary" disabled={busy}>保存偏好</button>
+      <Label className="field">稳定偏好<Input name="text" defaultValue={editing?.text} maxLength={500} required /></Label>
+      <Button variant="default" disabled={busy}>保存偏好</Button>
     </form>
   </section>;
 }

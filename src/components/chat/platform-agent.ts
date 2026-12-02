@@ -38,6 +38,7 @@ export class PlatformAgUiAgent extends AbstractAgent {
   resumeAfter = 0;
   submission: ((text: string) => { options?: TaskOptions; botIds?: string[]; mentions?: string[] }) | undefined;
   onActivity: ((activity: Activity | undefined) => void) | undefined;
+  onConnection: ((reconnecting: boolean) => void) | undefined;
   onSettled: (() => void) | undefined;
   onSubmitted: (() => void) | undefined;
 
@@ -110,6 +111,7 @@ export class PlatformAgUiAgent extends AbstractAgent {
               if (frame.seq <= after) continue;
               if (frame.version !== 1 || !Number.isSafeInteger(frame.seq)) throw new ClientError("事件版本不受支持。");
               after = frame.seq;
+              if (attempts) this.onConnection?.(false);
               attempts = 0;
               const event = EventSchema.parse(frame.event);
               if (event.type === EventType.RUN_STARTED) {
@@ -145,12 +147,14 @@ export class PlatformAgUiAgent extends AbstractAgent {
           }
           if (terminal || controller.signal.aborted) break;
           if (++attempts > 6) throw new ClientError("连接中断，重新打开会话可继续查看。");
+          this.onConnection?.(true);
           await retryDelay(attempts);
         }
         subscriber.complete();
         if (terminal) this.onSettled?.();
       })().catch((error: unknown) => {
         if (!controller.signal.aborted) {
+          this.onConnection?.(false);
           this.onActivity?.(undefined);
           subscriber.next({ type: EventType.RUN_ERROR, message: error instanceof ClientError ? error.message : "任务订阅失败。" });
           subscriber.complete();

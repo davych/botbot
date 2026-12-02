@@ -30,10 +30,10 @@ test("two members share authors, messages and preview versions until removal", a
     await page.getByLabel("成员邮箱").fill(bob.email);
     await page.getByRole("button", { name: "发送邀请" }).click();
     await expect(page.getByText("邀请已发送。")).toBeVisible();
-    await page.getByRole("button", { name: "频道设置", exact: true }).click();
+    await page.getByRole("dialog", { name: "频道设置" }).getByRole("button", { name: "关闭", exact: true }).click();
     const guestPage = await guest.newPage();
     await guestPage.goto("/");
-    await guestPage.getByRole("button", { name: /^频道/ }).click();
+    await guestPage.getByRole("link", { name: /^频道(?:\s|$)/ }).click();
     await guestPage.getByRole("button", { name: "加入频道" }).click();
     await expect(guestPage.getByRole("heading", { name: "社区共创" })).toBeVisible();
     expect((await guest.request.get("/api/bots?id=" + privateBot.id)).status()).toBe(404);
@@ -41,7 +41,15 @@ test("two members share authors, messages and preview versions until removal", a
     const guestOwn = await (await guest.request.post("/api/channels", { data: { name: "其他频道" } })).json();
     expect((await guest.request.post("/api/channels/" + guestOwn.id, { data: { action: "bind", botId: privateBot.id } })).status()).toBe(404);
 
-    await guestPage.getByRole("button", { name: "@协作助手", exact: true }).click();
+    const mention = guestPage.getByRole("button", { name: "@协作助手", exact: true });
+    await mention.focus();
+    await mention.press("Space");
+    await expect(mention).toHaveAttribute("aria-pressed", "true");
+    const secondMention = guestPage.getByRole("button", { name: "@公共资料助手", exact: true });
+    await secondMention.press("Space");
+    await expect(secondMention).toHaveAttribute("aria-pressed", "true");
+    await expect(mention).toHaveAttribute("aria-pressed", "true");
+    await secondMention.press("Space");
     await guestPage.getByRole("textbox", { name: "消息" }).fill("请把周六讨论整理成三项行动。");
     await guestPage.getByRole("button", { name: "发送", exact: true }).click();
     const snapshotUrl = "/api/threads/" + channel.threadId;
