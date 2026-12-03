@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ActionBarPrimitive, AssistantRuntimeProvider, AuiIf, BranchPickerPrimitive, ComposerPrimitive, groupPartByType, MessagePrimitive,
   SelectionToolbarPrimitive, SuggestionPrimitive, ThreadPrimitive, WebSpeechDictationAdapter, WebSpeechSynthesisAdapter,
   useAui, useAuiState, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
@@ -34,6 +34,7 @@ import { editDraftText, submissionId, useModelPreference, type useConversationDr
 import { mentionedBots, messageModels } from "./message-models";
 import { chatPrompts, ComposerInput } from "./composer-input";
 import { DeliveryReceipt, OutboxMessage, useOutbox, type PendingMessage } from "./delivery";
+import { readingPositionKey, useThreadReading } from "./reading-position";
 export type { History } from "./assistant-messages";
 export type Active = { id: string; state: string; actorId: string; detail?: string };
 
@@ -44,6 +45,7 @@ const activityLabels: Record<string, string> = {
 const ReviewActionContext = createContext<ReviewAction | undefined>(undefined);
 const EditActionContext = createContext<((id: string, body: string) => Promise<string | undefined>) | undefined>(undefined);
 const groupBy = groupPartByType({ reasoning: ["group-reasoning"] });
+const scrollingKeys = new Set([" ", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 
 function ComposerStatus({ id, label, hint, ready, action }: { id?: string; label?: string; hint?: string; ready?: boolean; action?: ReactNode }) {
   return <div className={label ? "flex min-w-0 items-start justify-between gap-2" : "sr-only"}>
@@ -92,18 +94,9 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const [uploading, setUploading] = useState(false);
   const [failedUploads, setFailedUploads] = useState<{ file: File; id: string; error: string; retry: boolean }[]>([]);
   const uploadInFlight = useRef(false);
-  const viewport = useRef<HTMLDivElement>(null);
-  const restoreAnchor = useRef<{ id: string; offset: number } | null>(null);
-  const returnToLatest = useRef(false);
-  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
-  const [isReadingHistory, setIsReadingHistory] = useState(false);
-  const [lastSeen, setLastSeen] = useState(() => history.at(-1)?.seq ?? 0);
-  const firstMessage = history[0]?.id;
-  const newestMessage = history.at(-1)?.seq ?? 0;
-  const positionKey = `botbot.reading.${actorId}.${id}`;
-  const [restoredPosition] = useState(() => {
-    try { return Number(sessionStorage.getItem(positionKey)) || undefined; } catch { return undefined; }
-  });
+  const { viewport, reading, loadingEarlier, loadEarlier, noteScroll, handleScroll, latest, newMessages } =
+    useThreadReading(readingPositionKey(actorId, id), history, focusMessage, hasEarlier, onLoadEarlier);
+  const followLatest = !focusMessage && !reading;
   const reviewInFlight = useRef(false);
   const { value, sent } = draft;
   const { assetIds, botIds, mentions, quote, reference, text } = value;
@@ -138,41 +131,6 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       queueMicrotask(() => sent(value.id));
     }
   }, [actorId, history, sent, value.id]);
-  useEffect(() => {
-    if (!restoredPosition || focusMessage) return;
-    const frame = requestAnimationFrame(() => { if (viewport.current) viewport.current.scrollTop = restoredPosition; });
-    return () => cancelAnimationFrame(frame);
-  }, [focusMessage, restoredPosition]);
-  useLayoutEffect(() => {
-    const view = viewport.current;
-    const anchor = restoreAnchor.current;
-    if (!view || !anchor) return;
-    restoreAnchor.current = null;
-    const node = view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.id)}"]`);
-    if (node) view.scrollTop += node.getBoundingClientRect().top - view.getBoundingClientRect().top - anchor.offset;
-  }, [firstMessage]);
-  useEffect(() => {
-    const view = viewport.current;
-    if (!view) return;
-    if (!focusMessage) {
-      if (returnToLatest.current) {
-        returnToLatest.current = false;
-        const frame = requestAnimationFrame(() => { view.scrollTop = view.scrollHeight; });
-        return () => cancelAnimationFrame(frame);
-      }
-      return;
-    }
-    const node = view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(focusMessage)}"]`);
-    if (!node) return;
-    const frame = requestAnimationFrame(() => {
-      node.scrollIntoView({ block: "center" });
-      node.focus({ preventScroll: true });
-      node.dataset.searchHit = "true";
-    });
-    const timer = setTimeout(() => { delete node.dataset.searchHit; }, 2500);
-    return () => { cancelAnimationFrame(frame); clearTimeout(timer); delete node.dataset.searchHit; };
-  }, [focusMessage]);
-  const newMessages = isReadingHistory ? history.filter(row => (row.seq ?? 0) > lastSeen).length : 0;
   const refreshed = useCallback(() => details.current.reload(), []);
   const changed = useCallback(() => { void refreshed().catch(() => {}); }, [refreshed]);
   const runningExecution = executions?.find(execution => execution.id === activeTask?.id);
@@ -380,19 +338,6 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       runConfig: { custom: { review: true, submission: { clientId, options: { reviewVersionId: item.versionId }, botIds: [bot.id] } } },
     });
   }
-  async function loadEarlier() {
-    const view = viewport.current;
-    if (!view || !hasEarlier || !onLoadEarlier || isLoadingHistory || restoreAnchor.current) return;
-    const top = view.getBoundingClientRect().top;
-    const anchor = [...view.querySelectorAll<HTMLElement>("[data-message-id]")].find(node => node.getBoundingClientRect().bottom > top);
-    if (anchor?.dataset.messageId) restoreAnchor.current = { id: anchor.dataset.messageId, offset: anchor.getBoundingClientRect().top - top };
-    setIsLoadingHistory(true);
-    try { await onLoadEarlier(); }
-    finally {
-      setIsLoadingHistory(false);
-      requestAnimationFrame(() => { restoreAnchor.current = null; });
-    }
-  }
   const uploadErrors = failedUploads.length > 0 && <ul className="space-y-1 text-xs text-destructive" aria-label="未上传的素材">
     {failedUploads.map(item => <li key={item.id} className="flex flex-wrap items-center gap-x-1">
       <span role="alert" className="min-w-0 wrap-anywhere">{item.file.name} · {item.error}</span>
@@ -406,25 +351,20 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.Root data-slot="botbot-thread" className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ThreadPrimitive.Viewport ref={viewport} role="region" aria-label={messageLabel} tabIndex={0}
-          autoScroll={!focusMessage} scrollToBottomOnInitialize={!focusMessage && !restoredPosition}
-          scrollToBottomOnThreadSwitch={!focusMessage && !restoredPosition}
-          onScroll={event => {
-            const view = event.currentTarget;
-            if (!view.clientHeight) return;
-            const reading = view.scrollHeight - view.scrollTop - view.clientHeight >= 40;
-            setIsReadingHistory(reading);
-            if (!reading) setLastSeen(newestMessage);
-            if (!focusMessage && reading && view.scrollTop < 20) void loadEarlier();
-            if (focusMessage) return;
-            try {
-              if (!reading) sessionStorage.removeItem(positionKey);
-              else if (view.scrollTop > 0) sessionStorage.setItem(positionKey, String(view.scrollTop));
-            } catch { /* Private windows can restrict storage. */ }
+          autoScroll={followLatest} scrollToBottomOnInitialize={followLatest}
+          scrollToBottomOnThreadSwitch={followLatest} scrollToBottomOnRunStart={followLatest}
+          onScroll={event => handleScroll(event.currentTarget)}
+          onWheelCapture={event => { if (event.deltaY && !event.ctrlKey) noteScroll(); }}
+          onTouchMoveCapture={() => noteScroll(1600)}
+          onPointerDownCapture={event => { if (event.target === event.currentTarget) noteScroll(1600); }}
+          onPointerMoveCapture={event => { if (event.buttons === 1 && event.target === event.currentTarget) noteScroll(); }}
+          onKeyDownCapture={event => {
+            if (scrollingKeys.has(event.key) && !(event.target as Element).closest("input, textarea, select, [contenteditable]")) noteScroll();
           }}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2">
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7">
-            {hasEarlier && <Button type="button" className="self-center" variant="outline" size="sm" disabled={isLoadingHistory}
-              onClick={() => void loadEarlier()}>{isLoadingHistory ? "正在加载…" : "加载更早的消息"}</Button>}
+            {hasEarlier && <Button type="button" className="self-center" variant="outline" size="sm" disabled={loadingEarlier}
+              onClick={() => void loadEarlier()}>{loadingEarlier ? "正在加载…" : "加载更早的消息"}</Button>}
             {!pendingMessages.length && <ThreadPrimitive.Empty><div className="my-auto grid gap-2 py-8 text-center">
               <h2 className="text-xl font-semibold tracking-tight">{channel ? "开始频道讨论" : "开始对话"}</h2>
               {!channel && !archived && !unavailableBot && <div className="flex flex-wrap justify-center gap-2"><ThreadPrimitive.Suggestions>{() =>
@@ -444,12 +384,8 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
           <SelectionToolbarPrimitive.Quote asChild><Button type="button" size="sm" variant="ghost"><QuoteIcon />引用选中内容</Button></SelectionToolbarPrimitive.Quote>
         </SelectionToolbarPrimitive.Root>}
         <footer className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 pt-2 pb-4 sm:px-6 sm:pb-5">
-          {(focusMessage || isReadingHistory) && <Button type="button" variant="outline" size="sm" className="justify-self-end max-md:min-h-11" onClick={() => {
-            if (focusMessage) {
-              returnToLatest.current = true;
-              onViewLatest?.();
-            } else if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
-          }}><ArrowDownIcon />回到最新{newMessages > 0 && <span> · {newMessages} 条新消息</span>}</Button>}
+          {(focusMessage || reading) && <Button type="button" variant="outline" size="sm" className="justify-self-end max-md:min-h-11"
+            onClick={() => latest(onViewLatest)}><ArrowDownIcon />回到最新{newMessages > 0 && <span> · {newMessages} 条新消息</span>}</Button>}
           {composerActions}
           {live.reconnecting && <p className="text-xs text-muted-foreground" role="status">正在重新连接…</p>}
           {error && <Alert variant="destructive"><AlertDescription>{chatErrorText(error)}</AlertDescription></Alert>}

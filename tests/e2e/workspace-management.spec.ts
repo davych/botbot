@@ -71,7 +71,7 @@ test("Bot card binding and Skill visibility stay scoped to the owning accounts",
     await platformEditor.getByRole("checkbox", { name: "公开给所有用户" }).uncheck();
     await platformEditor.getByRole("button", { name: "保存 Skill" }).click();
     await expect.poll(visible).toBe(false);
-    await row.getByRole("button", { name: "开始私聊" }).click();
+    await row.getByRole("button", { name: "打开 Chat" }).click();
     const composer = page.getByRole("textbox", { name: "消息", exact: true });
     await composer.fill("请确认这次加载的 Skill。");
     await composer.press("Enter");

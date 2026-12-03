@@ -1,8 +1,10 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
@@ -14,6 +16,7 @@ import { BotPanel, type BotSettings } from "./bots";
 import { ChannelsPanel, type Channel, type Invite } from "./channels";
 import { Conversation, type ConversationSnapshot } from "./chat/conversation";
 import { chatDraftId } from "./chat/conversation-inputs";
+import { readingPositionKey, readPosition } from "./chat/reading-position";
 import type { ThreadChange } from "./chat/thread-list";
 import { useChannelRtc } from "./chat/channel-rtc";
 import { authClient, WorkspaceLogin } from "./workspace-login";
@@ -24,6 +27,12 @@ type Space = BotSettings & {
   threads: ThreadListRow[]; channels: Channel[]; invites: Invite[];
   models: ChatModel[]; unavailableModels: UnavailableModel[];
 };
+const threadIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function cannotOpenThread(error: unknown) {
+  return error instanceof ApiError && [401, 403, 404].includes(error.status);
+}
+
 export function WorkspaceLoading() {
   return <main className="grid min-h-dvh place-items-center px-4" role="status" aria-label="正在加载工作区">
     <div className="grid w-full max-w-sm gap-3">
@@ -38,16 +47,18 @@ export function Workspace() {
   const route = search.get("view");
   const view = route === "bots" || route === "channels" ? route : "chat";
   const requested = view === "chat" ? search.get("thread") : null;
-  const requestedBot = view === "chat" && !requested ? search.get("bot") : null;
+  const malformedThread = requested !== null && !threadIdPattern.test(requested);
+  const requestedBot = view === "chat" && requested === null ? search.get("bot") : null;
   const draftKey = requestedBot ? search.get("draft") : null;
-  const draftId = draftKey && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(draftKey) ? draftKey : null;
-  const requestedId = requested ?? draftId;
+  const draftId = draftKey && threadIdPattern.test(draftKey) ? draftKey : null;
+  const requestedId = malformedThread ? null : requested ?? draftId;
   const requestedReply = requested ? search.get("reply") : null;
   const requestedMessage = requested ? search.get("message") : null;
   const focusedMessage = requestedReply ? null : requestedMessage;
   const newItem = search.get("new") === "1";
   const [space, setSpace] = useState<Space>();
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
+  const [unavailableId, setUnavailableId] = useState<string>();
   const [received, setReceived] = useState<ChannelMessage[]>([]);
   const [workState, setWorkState] = useState<{ actorId: string; items: WorkItem[]; error: string }>();
   const [sync, setSync] = useState<{ id: string; label: string }>();
@@ -55,6 +66,7 @@ export function Workspace() {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const selected = useRef<string | null>(null);
+  const readingReturns = useRef(new Map<string, string>());
   const cursor = useRef(0);
   const requestedRead = useRef(0);
   const appliedRead = useRef(0);
@@ -129,6 +141,7 @@ export function Workspace() {
     if (!signal?.aborted && selected.current === id && read > appliedRead.current) {
       appliedRead.current = read;
       cursor.current = Math.max(cursor.current, current.channelCursor);
+      setUnavailableId(previous => previous === id ? undefined : previous);
       setSnapshot(current);
     }
     return current;
@@ -140,7 +153,14 @@ export function Workspace() {
     return rows;
   }, []);
 
-  function navigate() {
+  function navigate(destination?: "channel" | "bot") {
+    if (destination) {
+      const row = thread?.thread;
+      if (actorId && row?.kind === "private" && row.botId && !row.archivedAt) {
+        if (readPosition(readingPositionKey(actorId, row.id))) readingReturns.current.set(row.botId, row.id);
+        else readingReturns.current.delete(row.botId);
+      }
+    } else readingReturns.current.clear();
     shouldFocus.current = true;
     setError("");
   }
@@ -164,22 +184,19 @@ export function Workspace() {
     void Promise.resolve().then(refreshSpace).catch(error => setError(message(error)));
   }, [refreshSpace, router]);
 
-  const unavailableThread = useCallback((threadId: string, channelId?: string) => {
+  const unavailableThread = useCallback((threadId: string) => {
     if (selected.current !== threadId) return;
     selected.current = null;
     shouldFocus.current = true;
-    void refreshSpace().then(data => {
-      const next = data.channels.find(row => row.id === channelId)?.threadId
-        ?? data.threads.find(row => row.id !== threadId && !row.archived)?.id ?? data.channels[0]?.threadId;
-      router.replace(next && next !== threadId ? threadHref(next) : "/?view=channels", { scroll: false });
-      setError("你已失去这个会话的访问权限。");
-    }).catch(() => leave());
-  }, [leave, refreshSpace, router]);
+    setUnavailableId(threadId);
+    setSnapshot(previous => previous?.thread.id === threadId ? undefined : previous);
+  }, []);
 
   const fallback = space?.threads.find(row => !row.archived)?.id ?? space?.channels[0]?.threadId;
   const recentBotThread = space?.threads.find(row => row.botId === requestedBot && !row.archived)?.id;
+  const threadRows = space?.threads;
   useEffect(() => {
-    if (!authenticated || view !== "chat" || requestedId) return;
+    if (!authenticated || view !== "chat" || requested !== null || requestedId) return;
     if (!requestedBot) {
       router.replace(fallback ? threadHref(fallback) : "/?view=bots", { scroll: false });
       return;
@@ -188,21 +205,28 @@ export function Workspace() {
       void Promise.resolve().then(() => setError("这个 Bot 已不可用。可以从侧栏选择其他 Bot 或打开管理页。"));
       return;
     }
-    if (recentBotThread) router.replace(threadHref(recentBotThread), { scroll: false });
+    const previous = readingReturns.current.get(requestedBot);
+    readingReturns.current.delete(requestedBot);
+    const resumed = previous && threadRows?.some(row => row.id === previous && row.botId === requestedBot && !row.archived) ? previous : undefined;
+    const next = resumed ?? recentBotThread;
+    if (next) router.replace(threadHref(next), { scroll: false });
     else {
       const id = chatDraftId();
       router.replace(botHref(draftBotId) + "&draft=" + id, { scroll: false });
     }
-  }, [authenticated, draftBotId, fallback, recentBotThread, requestedBot, requestedId, router, view]);
+  }, [authenticated, draftBotId, fallback, recentBotThread, requested, requestedBot, requestedId, router, threadRows, view]);
 
   useEffect(() => {
     if (!authenticated || view !== "channels") return;
     void Promise.resolve().then(refreshSpace).catch(error => setError(message(error)));
   }, [authenticated, refreshSpace, view]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     selected.current = requestedId;
     cursor.current = 0;
+  }, [actorId, requestedId]);
+
+  useEffect(() => {
     if (!authenticated || !requestedId) return;
     const controller = new AbortController();
     void refreshThread(requestedId, controller.signal).then(current => {
@@ -211,18 +235,19 @@ export function Workspace() {
         else router.replace(threadHref(requestedId), { scroll: false });
       }
     }).catch(error => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || selected.current !== requestedId) return;
       if (error instanceof ApiError && error.status === 404 && draftId) {
         if (draftBotId) setBlankId(requestedId);
         else setError("这个 Bot 已不可用。");
-      } else if (error instanceof ApiError && error.status === 404) unavailableThread(requestedId);
+      } else if (cannotOpenThread(error)) unavailableThread(requestedId);
       else setError(message(error));
     });
     return () => controller.abort();
   }, [actorId, authenticated, draftBotId, draftId, requestedBot, requestedId, refreshThread, router, unavailableThread]);
 
   const fresh = Boolean(draftId && blankId === draftId && draftBot && snapshot?.thread.id !== draftId);
-  const thread: ConversationSnapshot | undefined = requestedId && snapshot?.thread.id === requestedId
+  const unavailable = malformedThread || (requested !== null && requested === unavailableId);
+  const thread: ConversationSnapshot | undefined = !unavailable && requestedId && snapshot?.thread.id === requestedId
     && (!draftId || snapshot.thread.botId === requestedBot) ? snapshot : undefined;
   const blank: ConversationSnapshot | undefined = fresh && draftId && draftBot ? {
     thread: { id: draftId, kind: "private", name: draftBot.name, botId: draftBot.id },
@@ -263,18 +288,18 @@ export function Workspace() {
         if (selected.current === threadId) setSync({ id: threadId, label: "服务器历史已同步" });
       }).catch(error => {
         if (selected.current === threadId) setSync({ id: threadId, label: "暂无法同步服务器历史" });
-        if (error instanceof ApiError && [401, 404].includes(error.status)) unavailableThread(threadId, channelId);
+        if (cannotOpenThread(error)) unavailableThread(threadId);
       });
     },
-    onLostAccess() { if (threadId) unavailableThread(threadId, channelId); },
+    onLostAccess() { if (threadId) unavailableThread(threadId); },
   });
   useEffect(() => { peerDelivery.current.open = realtime.state.open; }, [realtime.state.open]);
 
   useEffect(() => {
-    if (!shouldFocus.current || newItem || (view === "chat" && !displayedId)) return;
+    if (!shouldFocus.current || newItem || (view === "chat" && !displayedId && !unavailable)) return;
     shouldFocus.current = false;
-    if (!fresh) heading.current?.focus();
-  }, [displayedId, fresh, view, newItem]);
+    if (!fresh) heading.current?.focus({ preventScroll: true });
+  }, [displayedId, fresh, view, newItem, unavailable]);
 
   useEffect(() => {
     if (!channelId || !threadId) return;
@@ -286,9 +311,9 @@ export function Workspace() {
       clearTimeout(timer);
       timer = setTimeout(() => {
         void refreshThread(threadId, controller.signal).catch(error => {
-          if (!controller.signal.aborted && error instanceof ApiError && [401, 404].includes(error.status)) {
+          if (!controller.signal.aborted && cannotOpenThread(error)) {
             source.close();
-            unavailableThread(threadId, channelId);
+            unavailableThread(threadId);
           }
         });
       }, 65);
@@ -324,8 +349,10 @@ export function Workspace() {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change),
     });
     const rows = await refreshThreadRows();
-    if (id !== requested) return;
-    if (change.action === "archive" || change.action === "delete") {
+    if (id !== requested || selected.current !== id) return;
+    if (change.action === "delete") {
+      unavailableThread(id);
+    } else if (change.action === "archive") {
       const bot = thread?.thread.botId;
       const next = result.fallback ?? rows.find(row => !row.archived && row.botId === bot)?.id;
       if (next) await openThread(next);
@@ -365,6 +392,7 @@ export function Workspace() {
           setSpace(undefined);
           setSnapshot(undefined);
           setReceived([]);
+          readingReturns.current.clear();
           router.replace("/", { scroll: false });
         } catch { setError("无法退出，请重试。"); }
       }} />
@@ -373,10 +401,10 @@ export function Workspace() {
         <header className="flex min-h-16 shrink-0 items-center gap-2 border-b px-2 py-2 sm:px-4">
           <SidebarTrigger ref={sidebarTrigger} className="size-11 md:size-9" aria-label="切换会话侧栏" />
           <h1 ref={heading} tabIndex={-1} className="rounded-sm text-base font-semibold focus-visible:outline-2 sm:text-lg">
-            {view === "bots" ? "我的 Bot" : view === "channels" ? "频道" : "会话"}
+            {view === "bots" ? "我的 Bot" : view === "channels" ? "频道" : unavailable ? "无法打开此 Chat" : "会话"}
           </h1>
         </header>
-        {notice}
+        {!unavailable && notice}
       </>}
       {view === "bots" && <div className="min-h-0 flex-1 overflow-y-auto">
         <BotPanel key={newItem ? "new-bot" : "bots"} settings={space} admin={space.actor.role === "admin"} reload={async () => {
@@ -390,7 +418,13 @@ export function Workspace() {
       {view === "channels" && <div className="min-h-0 flex-1 overflow-y-auto">
         <ChannelsPanel channels={space.channels} invites={space.invites} open={openThread} refresh={refresh} focusForm={newItem} />
       </div>}
-      {view === "chat" && !displayed && !error && <div className="mx-auto grid w-full max-w-3xl gap-4 p-6" role="status" aria-label="正在读取会话">
+      {unavailable && <div className="mx-auto w-full max-w-3xl space-y-4 px-4 py-8 sm:px-6">
+        <p role="status" className="text-sm text-muted-foreground">此会话当前不可用。可从 Bots 选择其他 Chat。</p>
+        <Button asChild variant="outline" className="min-h-11">
+          <Link href="/?view=bots" onNavigate={() => navigate()}>返回 Bots</Link>
+        </Button>
+      </div>}
+      {view === "chat" && !unavailable && !displayed && !error && <div className="mx-auto grid w-full max-w-3xl gap-4 p-6" role="status" aria-label="正在读取会话">
         <Skeleton className="h-14 w-2/3" /><Skeleton className="h-20 w-3/4" />
       </div>}
       {displayed && current && !parentMessageId && <Conversation key={`${space.actor.id}:${displayed.thread.id}`} snapshot={current} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
@@ -413,7 +447,14 @@ export function Workspace() {
           await refreshThread(id);
           if (selected.current === id) router.replace(threadHref(id), { scroll: false });
         }}
-        onRefresh={async () => { if (!fresh) await Promise.all([refreshThread(displayed.thread.id), ...(channelId ? [] : [refreshThreadRows()])]); }}
+        onRefresh={async () => {
+          if (fresh) return;
+          try { await Promise.all([refreshThread(displayed.thread.id), ...(channelId ? [] : [refreshThreadRows()])]); }
+          catch (error) {
+            if (!cannotOpenThread(error)) throw error;
+            unavailableThread(displayed.thread.id);
+          }
+        }}
         onRefreshBindable={refresh} onReloadError={error => setError(message(error))} onLeave={leave} />}
     </SidebarInset>
   </SidebarProvider>;

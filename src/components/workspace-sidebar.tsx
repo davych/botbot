@@ -27,18 +27,18 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
   activeChannel?: string;
   activeBot?: string;
   work: WorkItem[]; workError: string; onWorkReload: () => void; onWorkOpen: (item: WorkItem) => void;
-  onNavigate: () => void;
+  onNavigate: (destination?: "channel" | "bot") => void;
   onSignOut: () => void;
   onMobileClose: (navigated: boolean) => void;
 }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const mobileNavigation = useRef(false);
-  function navigate() {
+  function navigate(destination?: "channel" | "bot") {
     if (isMobile) {
       mobileNavigation.current = true;
       setOpenMobile(false);
     }
-    onNavigate();
+    onNavigate(destination);
   }
   return <Sidebar onMobileCloseAutoFocus={event => {
     event.preventDefault();
@@ -46,7 +46,7 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
     mobileNavigation.current = false;
   }}>
     <SidebarHeader className="h-16 flex-row items-center justify-between border-b px-4">
-      <Link className="flex items-center gap-2 rounded-sm font-semibold focus-visible:outline-2" href="/" onNavigate={navigate}>
+      <Link className="flex items-center gap-2 rounded-sm font-semibold focus-visible:outline-2" href="/" onNavigate={() => navigate()}>
         <BotMessageSquareIcon className="size-5" /> botbot
       </Link>
       <Button type="button" className="size-10 md:hidden" variant="ghost" size="icon"
@@ -59,12 +59,13 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
       <SidebarGroup>
         <SidebarGroupLabel>协作频道</SidebarGroupLabel>
         <SidebarGroupAction asChild>
-          <Link href="/?view=channels&new=1" aria-label="新建频道" title="新建频道" onNavigate={navigate}><PlusIcon /></Link>
+          <Link href="/?view=channels&new=1" aria-label="新建频道" title="新建频道" onNavigate={() => navigate()}><PlusIcon /></Link>
         </SidebarGroupAction>
         <SidebarMenu aria-label="协作频道">
           {channels.map(channel => <SidebarMenuItem key={channel.id}>
             <SidebarMenuButton asChild isActive={activeChannel === channel.id || active === channel.threadId} className={threadRow}>
-              <Link href={threadHref(channel.threadId)} aria-current={activeChannel === channel.id || active === channel.threadId ? "page" : undefined} onNavigate={navigate}>
+              <Link href={threadHref(channel.threadId)} aria-current={activeChannel === channel.id || active === channel.threadId ? "page" : undefined}
+                onNavigate={() => navigate("channel")}>
                 <HashIcon /><span className="min-w-0 flex-1 truncate">{channel.name}</span>
                 {work.some(item => item.channelId === channel.id && item.attention) && <Badge variant="secondary" className="ml-auto">待处理</Badge>}
               </Link>
@@ -78,16 +79,16 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
         <SidebarMenu aria-label="Bots">
           {bots.map(bot => {
             const namesakes = bots.filter(item => item.name === bot.name);
-            const context = namesakes.length > 1
-              ? bot.description || ("同名 Bot " + (namesakes.indexOf(bot) + 1)) : undefined;
+            const uniqueDescription = bot.description && namesakes.filter(item => item.description === bot.description).length === 1;
+            const context = namesakes.length > 1 ? (uniqueDescription ? bot.description : "同名 Bot " + (namesakes.indexOf(bot) + 1)) : undefined;
             return <SidebarMenuItem key={bot.id}>
               <SidebarMenuButton asChild isActive={activeBot === bot.id} className={threadRow + " h-auto min-h-11 py-1.5"}>
                 <Link href={botHref(bot.id)} title={context ? bot.name + " · " + context : bot.name}
-                  aria-current={activeBot === bot.id ? "page" : undefined} onNavigate={navigate}>
+                  aria-current={activeBot === bot.id ? "page" : undefined} onNavigate={() => navigate("bot")}>
                   <BotAvatar compact name={bot.name} url={bot.avatarUrl} />
                   <span className="min-w-0 !overflow-visible !whitespace-normal">
-                    <span className="line-clamp-2 wrap-anywhere">{bot.name}</span>
-                    {context && <span className="block truncate text-xs text-muted-foreground">{context}</span>}
+                    <span className="block wrap-anywhere">{bot.name}</span>
+                    {context && <span className="block wrap-anywhere text-xs text-muted-foreground">{context}</span>}
                   </span>
                   {work.some(item => item.botId === bot.id && !item.channelId && item.attention) && <Badge variant="secondary" className="ml-auto">待处理</Badge>}
                 </Link>
@@ -102,26 +103,26 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton asChild isActive={active === "bots"} className="max-md:h-11">
-              <Link href="/?view=bots" aria-current={active === "bots" ? "page" : undefined} onNavigate={navigate}>
+              <Link href="/?view=bots" aria-current={active === "bots" ? "page" : undefined} onNavigate={() => navigate()}>
                 <BotIcon /><span>我的 Bot</span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton asChild className="max-md:h-11">
-              <Link href="/?view=bots&new=1" onNavigate={navigate}><PlusIcon /><span>新建 Bot</span></Link>
+              <Link href="/?view=bots&new=1" onNavigate={() => navigate()}><PlusIcon /><span>新建 Bot</span></Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton asChild isActive={active === "channels"} className="max-md:h-11">
-              <Link href="/?view=channels" aria-current={active === "channels" ? "page" : undefined} onNavigate={navigate}>
+              <Link href="/?view=channels" aria-current={active === "channels" ? "page" : undefined} onNavigate={() => navigate("channel")}>
                 <UsersIcon /><span>频道</span>{invites > 0 && <Badge variant="secondary" className="ml-auto">{invites} 个邀请</Badge>}
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
           {actor.role === "admin" && <SidebarMenuItem>
             <SidebarMenuButton asChild className="max-md:h-11">
-              <Link href="/admin" onNavigate={navigate}><Settings2Icon /><span>平台管理</span></Link>
+              <Link href="/admin" onNavigate={() => navigate()}><Settings2Icon /><span>平台管理</span></Link>
             </SidebarMenuButton>
           </SidebarMenuItem>}
         </SidebarMenu>

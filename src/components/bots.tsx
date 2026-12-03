@@ -113,7 +113,7 @@ export function BotPanel({ settings, admin, reload, open, focusForm }: {
       try { await open(bot.id); }
       catch (error) { setError(message(error)); }
       finally { setOpening(undefined); }
-    }}><MessageSquareIcon />{opening === bot.id ? "正在打开…" : "开始私聊"}</Button>;
+    }}><MessageSquareIcon />{opening === bot.id ? "正在打开…" : "打开 Chat"}</Button>;
   const catalog = settings.system.filter(bot => !settings.bots.some(own => own.id === bot.id));
   return <div className="settings">
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -139,7 +139,7 @@ export function BotPanel({ settings, admin, reload, open, focusForm }: {
             setEditor(bot);
           }}><PencilIcon />编辑 Bot</DropdownMenuItem></DropdownMenuContent>
         </DropdownMenu>} /> : <div className="rounded-xl border border-dashed px-5 py-7">
-        <h2>还没有 Bot</h2><p className="mt-1 text-sm text-muted-foreground">创建自己的 Bot，或从系统 Bot 目录开始私聊。</p>
+        <h2>还没有 Bot</h2><p className="mt-1 text-sm text-muted-foreground">创建自己的 Bot，或从系统 Bot 目录打开 Chat。</p>
       </div>}
     </section>
     <section id="system-bots" className="settings-section">
