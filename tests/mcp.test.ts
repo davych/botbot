@@ -82,8 +82,10 @@ test("channel writes require approval and use only channel credentials and conte
       threadId: room.threadId, role: "user" as const, authorId: guest.id, authorName: guest.name,
       body: (index === 0 ? "必须保留 35%。待办：确认日期。" : "") + "\n" + "协作记录。".repeat(1200),
     }))).returning({ id: messages.id, seq: messages.seq });
-    const submitted = await submit(guest, { clientId: randomUUID(), threadId: room.threadId, text: "/fixture-mcp record", botIds: [bot.id] });
+    const submitted = await submit(guest, { clientId: randomUUID(), threadId: room.threadId, text: "@Fixture Bot /fixture-mcp record", botIds: [bot.id] });
     const taskId = submitted.tasks[0].id;
+    const child = submitted.replyThreadId!;
+    expect(child).toBeTruthy();
     const job = async () => {
       const row = await db.query.tasks.findFirst({ where: eq(tasks.id, taskId) });
       expect((await remoteTools(row!)).map(tool => tool.connection)).toEqual(["Channel"]);
@@ -93,7 +95,7 @@ test("channel writes require approval and use only channel credentials and conte
     await job();
     expect(executed).toHaveLength(0);
     expect((await db.query.tasks.findFirst({ where: eq(tasks.id, taskId) }))?.state).toBe("waiting_approval");
-    const summary = await db.query.threadContexts.findFirst({ where: eq(threadContexts.threadId, room.threadId) });
+    const summary = await db.query.threadContexts.findFirst({ where: eq(threadContexts.threadId, child) });
     expect(summary?.summary.constraints).toContain("必须保留 35%");
     expect(summary?.summary.pending).toContain("待办：确认日期");
     expect(summary?.sourceIds).toEqual(prior.filter(row => row.seq <= summary!.throughSeq).map(row => row.id));
@@ -109,7 +111,7 @@ test("channel writes require approval and use only channel credentials and conte
     expect(JSON.stringify(tool?.output)).not.toContain("channel-fixture-secret");
     expect(executed).toEqual([{ path: "/channel", auth: "Bearer channel-fixture-secret" }]);
     expect(reads).not.toHaveBeenCalled();
-    const second = await submit(guest, { clientId: randomUUID(), threadId: room.threadId, text: "/fixture-mcp record", botIds: [bot.id] });
+    const second = await submit(guest, { clientId: randomUUID(), threadId: room.threadId, text: "@Fixture Bot /fixture-mcp record", botIds: [bot.id] });
     const after = await db.query.tasks.findFirst({ where: eq(tasks.id, second.tasks[0].id) });
     await boss.cancel(queueName, after!.jobId!);
     await runJob(boss, { id: after!.jobId!, name: queueName, data: { taskId: after!.id }, expireInSeconds: 600,

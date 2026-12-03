@@ -14,6 +14,10 @@ export async function buildContext(task: RunningTask, contextWindow: number, out
   const thread = await requireTaskAccess(task);
   const source = await db.query.messages.findFirst({ where: eq(messages.id, task.messageId) });
   if (!source) throw new Error("Missing trigger");
+  const parent = thread.parentMessageId && thread.mainThreadId ? await db.query.messages.findFirst({
+    columns: { threadId: true, seq: true },
+    where: and(eq(messages.id, thread.parentMessageId), eq(messages.threadId, thread.mainThreadId)),
+  }) : undefined;
   const branch = thread.hasBranches ? source.parentId ? await branchIds(db, thread.id, source.parentId) : [] : undefined;
   const earlierRequest = alias(messages, "earlier_request");
   const [version, skills, history, memories, review] = await Promise.all([
@@ -21,8 +25,9 @@ export async function buildContext(task: RunningTask, contextWindow: number, out
     task.botVersionId && task.botId ? runtimeSkills(task.botVersionId, task.botId) : [],
     db.select({ id: messages.id, seq: messages.seq, role: messages.role, body: messages.body }).from(messages)
       .leftJoin(tasks, eq(tasks.id, messages.replyTaskId)).leftJoin(earlierRequest, eq(earlierRequest.id, tasks.messageId))
-      .where(and(eq(messages.threadId, task.threadId), branch ? inArray(messages.id, branch) :
-        or(lt(messages.seq, source.seq), and(eq(messages.role, "assistant"), task.retryOf ? lt(earlierRequest.seq, source.seq) : undefined))))
+      .where(or(parent ? and(eq(messages.threadId, parent.threadId), lt(messages.seq, parent.seq)) : undefined,
+        and(eq(messages.threadId, task.threadId), branch ? inArray(messages.id, branch) :
+          or(lt(messages.seq, source.seq), and(eq(messages.role, "assistant"), task.retryOf ? lt(earlierRequest.seq, source.seq) : undefined)))))
       .orderBy(asc(messages.seq)),
     thread.kind === "private" && task.botId ? readMemories(task.actorId, task.botId) : [],
     task.options.reviewVersionId ? revisionBase(task.actorId, task.threadId, task.options.reviewVersionId) : undefined,

@@ -246,8 +246,8 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   for (let step = 0; step < maxSteps; step++) {
     signal.throwIfAborted();
     await requireTaskAccess(task);
-    const fixtureTool = demo && !review && step === 0 && source.body.startsWith("/fixture-mcp ")
-      ? remote.find(item => source.body.slice(13).trim() === item.name) : undefined;
+    const fixtureName = demo && !review && step === 0 ? /(?:^|\s)\/fixture-mcp\s+([\w.-]+)(?=\s|$)/.exec(source.body)?.[1] : undefined;
+    const fixtureTool = fixtureName ? remote.find(item => fixtureName === item.name) : undefined;
     const fixtureCall = fixtureTool ? { name: fixtureTool.alias, input: {} }
       : demo && !review && step === 0 && !source.body.startsWith("/fixture-interrupt")
         ? demoArtifact(source.body, materials.map(item => item.id), base)
