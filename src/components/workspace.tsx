@@ -195,6 +195,7 @@ export function Workspace() {
         <Skeleton className="h-14 w-2/3" /><Skeleton className="h-20 w-3/4" />
       </div>}
       {thread && <Conversation key={thread.thread.id} snapshot={thread} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
+        canManageChannel={space.channels.some(channel => channel.id === thread.thread.channelId && channel.ownerId === space.actor.id)}
         bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]} models={space.models} demo={space.demo} options={options}
         onSubmitted={() => setDraft(undefined)} onRefresh={() => refreshThread(thread.thread.id)} onReloadError={error => setError(message(error))}
         onLeave={leave} onReference={reference}
