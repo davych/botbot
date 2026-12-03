@@ -142,8 +142,8 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const visibleExecutions = useMemo(() => (executions ?? []).map(execution => execution === runningExecution && live.progress
     ? { ...execution, progress: live.progress } : execution), [executions, runningExecution, live.progress]);
   const messages = useMemo(() => assistantMessages(history, visibleExecutions), [history, visibleExecutions]);
-  const repository = useMemo(() => makeRepository(messages, variants ?? [], visibleExecutions),
-    [messages, variants, visibleExecutions]);
+  const repository = useMemo(() => makeRepository(messages, history, variants ?? [], visibleExecutions),
+    [messages, history, variants, visibleExecutions]);
   const current = activeTask ?? (submittedTask && !executions?.some(task => task.id === submittedTask.id)
     && !recent.some(task => task.id === submittedTask.id) ? submittedTask : undefined);
   const activity = current && (activityLabels[current.state] ?? "当前任务尚未结束");
@@ -408,7 +408,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   );
 }
 
-function makeRepository(active: ThreadMessage[], variants: History[], executions: Execution[]) {
+function makeRepository(active: ThreadMessage[], history: History[], variants: History[], executions: Execution[]) {
   const listed = new Set(active.map(row => row.id));
   const alternatives = variants.filter(row => !listed.has(row.id)).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
   const rendered = new Map(assistantMessages(alternatives, executions.filter(row => row.replyId)).map(row => [row.id, row]));
@@ -422,7 +422,30 @@ function makeRepository(active: ThreadMessage[], variants: History[], executions
       listed.add(row.id);
     }
   }
-  return { headId: active.at(-1)?.id ?? null, messages };
+  const headId = active.at(-1)?.id ?? null;
+  if (!alternatives.length) return { headId, messages };
+
+  // Assistant UI numbers siblings in insertion order. Seed every branch with
+  // the same order even when the selected branch supplied the active messages.
+  const positions = new Map([...history, ...variants].map(row => [row.id, row.seq]));
+  const siblingsByParent = new Map<string | null, typeof messages>();
+  for (const entry of messages) {
+    const siblings = siblingsByParent.get(entry.parentId);
+    if (siblings) siblings.push(entry);
+    else siblingsByParent.set(entry.parentId, [entry]);
+  }
+  const ordered: typeof messages = [];
+  const position = (entry: (typeof messages)[number]) => positions.get(entry.message.id) ?? Number.MAX_SAFE_INTEGER;
+  function append(parentId: string | null) {
+    const siblings = siblingsByParent.get(parentId);
+    if (!siblings) return;
+    for (const entry of siblings.sort((a, b) => position(a) - position(b))) {
+      ordered.push(entry);
+      append(entry.message.id);
+    }
+  }
+  append(null);
+  return { headId, messages: ordered };
 }
 
 function WelcomePrompt({ onChoose }: { onChoose: (prompt: string) => void }) {
