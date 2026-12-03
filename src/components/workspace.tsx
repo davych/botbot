@@ -182,13 +182,6 @@ export function Workspace() {
     router.push(botHref(botId) + "&draft=" + id, { scroll: false });
   }
 
-  const leave = useCallback(() => {
-    selected.current = null;
-    shouldFocus.current = true;
-    router.replace("/?view=channels", { scroll: false });
-    void Promise.resolve().then(refreshSpace).catch(error => setError(message(error)));
-  }, [refreshSpace, router]);
-
   const unavailableThread = useCallback((threadId: string) => {
     if (selected.current !== threadId) return;
     selected.current = null;
@@ -196,6 +189,13 @@ export function Workspace() {
     setUnavailableId(threadId);
     setSnapshot(previous => previous?.thread.id === threadId ? undefined : previous);
   }, []);
+
+  const leaveChannel = useCallback((threadId: string) => {
+    if (selected.current !== threadId) return;
+    unavailableThread(threadId);
+    router.replace("/?view=channels", { scroll: false });
+    void refreshSpace().catch(error => setError(message(error)));
+  }, [refreshSpace, router, unavailableThread]);
 
   const fallback = space?.threads.find(row => !row.archived)?.id ?? space?.channels[0]?.threadId;
   const recentBotThread = space?.threads.find(row => row.botId === requestedBot && !row.archived)?.id;
@@ -297,10 +297,10 @@ export function Workspace() {
         if (selected.current === threadId) setSync({ id: threadId, label: "服务器历史已同步" });
       }).catch(error => {
         if (selected.current === threadId) setSync({ id: threadId, label: "暂无法同步服务器历史" });
-        if (cannotOpenThread(error)) unavailableThread(threadId);
+        if (cannotOpenThread(error)) leaveChannel(threadId);
       });
     },
-    onLostAccess() { if (threadId) unavailableThread(threadId); },
+    onLostAccess() { if (threadId) leaveChannel(threadId); },
   });
   useEffect(() => { peerDelivery.current.open = realtime.state.open; }, [realtime.state.open]);
 
@@ -322,7 +322,7 @@ export function Workspace() {
         void refreshThread(threadId, controller.signal).catch(error => {
           if (!controller.signal.aborted && cannotOpenThread(error)) {
             source.close();
-            unavailableThread(threadId);
+            leaveChannel(threadId);
           }
         });
       }, 65);
@@ -347,7 +347,7 @@ export function Workspace() {
       controller.abort(); clearTimeout(timer); source.close();
       for (const pending of fallbackTimers.values()) clearTimeout(pending);
     };
-  }, [channelId, threadId, refreshSpace, refreshThread, unavailableThread]);
+  }, [channelId, threadId, refreshSpace, refreshThread, leaveChannel]);
 
   if (!ready) return <WorkspaceLoading />;
   if (!space) return <WorkspaceLogin onLogin={initialize} initialError={error} />;
@@ -465,10 +465,12 @@ export function Workspace() {
           try { await Promise.all([refreshThread(displayed.thread.id), ...(channelId ? [] : [refreshThreadRows()])]); }
           catch (error) {
             if (!cannotOpenThread(error)) throw error;
-            unavailableThread(displayed.thread.id);
+            if (channelId) leaveChannel(displayed.thread.id);
+            else unavailableThread(displayed.thread.id);
           }
         }}
-        onRefreshBindable={refresh} onReloadError={error => setError(message(error))} onLeave={leave} />}
+        onRefreshBindable={refresh} onReloadError={error => setError(message(error))}
+        onLeave={() => leaveChannel(displayed.thread.id)} />}
     </SidebarInset>
   </SidebarProvider>;
 }

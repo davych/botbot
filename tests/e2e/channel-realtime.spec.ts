@@ -83,7 +83,13 @@ test("authorized channel members exchange DataChannel messages, deduplicate pres
     await settings.getByRole("button", { name: "删除频道", exact: true }).click();
     await a.getByRole("button", { name: "确认删除频道", exact: true }).click();
     await expect(a).toHaveURL(/view=channels/);
-    await expect(rejoined).not.toHaveURL(new RegExp(channel.threadId));
+    await expect(rejoined).toHaveURL(/view=channels$/);
+    await expect(rejoined.getByRole("textbox", { name: "消息", exact: true })).toHaveCount(0);
+    await expect(rejoined.getByRole("link", { name: "已更新的双会话频道", exact: true })).toHaveCount(0);
     expect((await guest.request.get("/api/threads/" + channel.threadId)).status()).toBe(404);
+    await rejoined.goto(url);
+    await expect(rejoined.getByText("此会话当前不可用。", { exact: false })).toBeVisible();
+    await expect(rejoined).toHaveURL(new RegExp(channel.threadId));
+    await expect(rejoined.getByRole("textbox", { name: "消息", exact: true })).toHaveCount(0);
   } finally { await Promise.all([owner.close(), guest.close(), outsider.close()]); }
 });
