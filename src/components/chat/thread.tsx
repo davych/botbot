@@ -142,7 +142,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const visibleExecutions = useMemo(() => (executions ?? []).map(execution => execution === runningExecution && live.progress
     ? { ...execution, progress: live.progress } : execution), [executions, runningExecution, live.progress]);
   const messages = useMemo(() => assistantMessages(history, visibleExecutions), [history, visibleExecutions]);
-  const repository = useMemo(() => variants?.length ? makeRepository(messages, variants, visibleExecutions) : undefined,
+  const repository = useMemo(() => makeRepository(messages, variants ?? [], visibleExecutions),
     [messages, variants, visibleExecutions]);
   const current = activeTask ?? (submittedTask && !executions?.some(task => task.id === submittedTask.id)
     && !recent.some(task => task.id === submittedTask.id) ? submittedTask : undefined);

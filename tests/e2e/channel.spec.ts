@@ -77,6 +77,7 @@ test("two members share authors, messages and preview versions until removal", a
     await linkToReply.click();
     const panel = page.getByRole("region", { name: "回复线程", exact: true });
     await expect(panel.locator("[data-message-id='" + a.history[1].id + "']")).toBeVisible();
+    await expect(panel.getByRole("button", { name: "上一分支", exact: true })).toHaveCount(0);
     await page.reload();
     await expect(panel.locator("[data-message-id='" + a.history[1].id + "']")).toBeVisible();
     await expect(page).toHaveURL(new RegExp("reply=" + firstChild));
@@ -100,6 +101,16 @@ test("two members share authors, messages and preview versions until removal", a
     await expect(guestPage.locator("a[href='" + link + "']")).toBeVisible();
     expect((await guest.request.get("/api/artifacts/" + item.id)).status()).toBe(200);
     const download = "/api/artifacts/" + item.id + "/download?version=" + item.versionId;
+    expect((await guest.request.get(download)).status()).toBe(200);
+    const revised = await (await guest.request.post(mainUrl + "/messages", { data: {
+      clientId: randomUUID(), text: "@协作助手 修订活动通知，集合时间改为 15:00。",
+      options: { baseVersionId: item.versionId },
+    } })).json();
+    expect(revised.replyThreadId).toBeTruthy();
+    await expect.poll(async () => {
+      const state = await (await guest.request.get(mainUrl)).json();
+      return state.artifacts.find((artifact: { id: string }) => artifact.id === item.id)?.version;
+    }, { timeout: 25_000 }).toBe(2);
     expect((await guest.request.get(download)).status()).toBe(200);
 
     const duplicateTargets = { clientId: randomUUID(), text: "@公共资料助手 @协作助手 核对目标去重。",
