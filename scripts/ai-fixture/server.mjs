@@ -86,7 +86,7 @@ function runPlan(body) {
   const inputs = Array.isArray(body.input) ? body.input : [];
   const request = inputs.findLast(item => item.role === "user")?.content;
   const text = typeof request === "string" ? request : request?.find(part => part.type === "input_text")?.text ?? "";
-  const [, command, id = "record"] = /^\/ai-fixture\s+([a-z-]+)(?:\s+([a-z0-9-]+))?/.exec(text) ?? [];
+  const [, command, id = "record"] = /(?:^|\s)\/ai-fixture\s+([a-z-]+)(?:\s+([a-z0-9-]+))?/.exec(text) ?? [];
   const mode = modes.has(command) ? command : "probe";
   const output = inputs.findLast(item => item.type === "function_call_output")?.output;
   const declared = (body.tools ?? []).filter(tool => tool.type === "function").map(tool => tool.name);

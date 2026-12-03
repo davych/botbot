@@ -61,3 +61,11 @@ compose_ai logs --no-color ai-fixture
 ```
 
 手动复跑 Skill 时，在管理页发布同名的两个版本，指令分别包含 `BOTBOT_AI_SKILL_V1` 和 `BOTBOT_AI_SKILL_V2`，然后给专用私有 Bot 依次绑定 v1、v2 和清空绑定。每次发送 `/ai-fixture skill`。前两次回复带各自的标记，展开「运行过程」能看到实际版本。第三次返回 `BOTBOT_AI_SKILL_UNBOUND`。刷新后前两条回复保留各自版本。
+
+## LAN 实测截图
+
+构建 `rnmbYMEmLALW1D-gcafVQ` 使用隔离测试账号和合成数据。390 px 视口中，公开摘要与首段正文在任务完成前可见。桌面视口中，HTTPS MCP 写操作停在发起人审批阶段。
+
+![390 px 的受控摘要和实时首段正文](screenshots/ai-summary-390.png)
+
+![桌面聊天中 HTTPS MCP 的审批状态](screenshots/ai-mcp-approval.png)

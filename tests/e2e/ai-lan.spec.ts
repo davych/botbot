@@ -125,6 +125,17 @@ test("ISSUE-012/013/006 public summary, real deltas, replay, model keyboard and 
   await expect(trigger).toHaveAttribute("title", modelName);
   await expect(trigger).toBeFocused();
   expect((await trigger.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await trigger.press("Enter");
+  await expect(page.getByRole("menuitemradio", { name: modelName })).toHaveAttribute("aria-checked", "true");
+  const focusedRadio = page.getByRole("menuitemradio").and(page.locator(":focus"));
+  await expect(focusedRadio).toHaveCount(1);
+  const focusedName = (await focusedRadio.textContent())!.trim();
+  await page.keyboard.press("ArrowDown");
+  await expect(focusedRadio).toHaveCount(1);
+  await expect(focusedRadio).not.toHaveText(focusedName);
+  await picture(page, "model-menu-390");
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
 
   const live = await send(page, "/ai-fixture summary");
   expect(live.providerVersionId).toBeTruthy();
@@ -272,9 +283,18 @@ test("ISSUE-014 real HTTPS MCP discovery, approval gate, denial, cancellation an
     await page.getByRole("button", { name: "停止任务" }).click();
     await settled(page, thread.id, interrupted.id, "cancelled");
     await expect(card(page, interrupted).getByText(/lookup_round1_record.*已停止/)).toBeVisible();
-    for (const task of [write, denied, stopped, failure, retry, interrupted]) await events(page, task);
+    const dispatchedId = prefix + "-abort-write";
+    const dispatched = await send(page, "/ai-fixture mcp-slow-write " + dispatchedId);
+    await waiting(dispatched);
+    await resolve(true);
+    await expect(card(page, dispatched).getByText(/mark_round1_checked.*调用中/)).toBeVisible();
+    await page.getByRole("button", { name: "停止任务" }).click();
+    await settled(page, thread.id, dispatched.id, "cancelled");
+    expect((await remoteRecord(dispatchedId)).marked).toBe(false);
+    expect((await page.request.post(`/api/tasks/${dispatched.id}/retry`, { data: {} })).status()).toBe(409);
+    for (const task of [write, denied, stopped, failure, retry, interrupted, dispatched]) await events(page, task);
     console.info("ISSUE-014 MCP", { threadId: thread.id, version: mcp.version, recordPrefix: prefix, read: read.id, write: write.id,
-      denied: denied.id, stopped: stopped.id, failure: failure.id, retry: retry.id, interrupted: interrupted.id });
+      denied: denied.id, stopped: stopped.id, failure: failure.id, retry: retry.id, interrupted: interrupted.id, dispatched: dispatched.id });
   } finally {
     await api(page.request, "/api/bots", { id: bot.id, modelId: fixture.id, name, description: "仅用于 BotBot 合成数据验收。",
       kind: "system", published: false, mcpIds: [mcp.id] });
