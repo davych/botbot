@@ -4,7 +4,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { and, asc, eq } from "drizzle-orm";
 import type { PgBoss } from "pg-boss";
 import { db } from "../db";
-import { agentRuns, artifactVersions, slideDrafts, tasks, toolCalls } from "../db/schema";
+import { agentRuns, artifactVersions, slideDrafts, tasks, toolCalls, usageRecords } from "../db/schema";
 import { HttpError } from "../dal";
 import { enqueue } from "../queue";
 import { pinnedModel } from "../providers/model";
@@ -16,11 +16,15 @@ import { NeedsAttention, checkRun, emit, finish, saveEvents, type RunningTask } 
 import { demoSpec, slideSpec, type Expectations, type SlideCheck, type SlideSpec } from "@/shared/contracts/slides";
 import { verifySlides } from "./validation";
 import { artifactTools } from "@/shared/contracts/artifacts";
-import { finishDelivery } from "./ready";
+import { finishDelivery, markArtifactUpload } from "./ready";
 import { activityEvent } from "@/shared/contracts/activity";
+import { tokenReading } from "../agent/usage";
 
 export async function scheduleSlides(boss: PgBoss, task: RunningTask, options = task.options) {
-  const storageId = task.storageVersionId ?? await defaultStorage();
+  const storageId = task.storageVersionId ?? await defaultStorage().catch(error => {
+    if (error instanceof HttpError && error.status === 409) return null;
+    throw error;
+  });
   await db.transaction(async tx => {
     await checkRun(tx, task);
     const jobId = await enqueue(boss, tx, task.id, "slides");
@@ -83,12 +87,13 @@ async function priorSpec(task: RunningTask) {
   return view.spec;
 }
 
-async function record(task: RunningTask, attempt: number, spec: SlideSpec | null, checks: SlideCheck[]) {
+async function record(task: RunningTask, attempt: number, spec: SlideSpec | null, checks: SlideCheck[], usage?: typeof usageRecords.$inferInsert) {
   return db.transaction(async tx => {
     await checkRun(tx, task);
     const [draft] = await tx.insert(slideDrafts).values({
       taskId: task.id, attempt, spec, checks, status: spec ? "candidate" : "invalid",
     }).returning();
+    if (usage) await tx.insert(usageRecords).values(usage);
     return draft;
   });
 }
@@ -127,6 +132,7 @@ export async function generateSlides(boss: PgBoss, task: RunningTask, signal: Ab
     if (draft?.status === "invalid") continue;
     if (!draft) {
       await emit(task, { type: EventType.CUSTOM, name: "botbot.slide.validation.v1", value: { attempt: attempt + 1, state: "generating" } });
+      let usage: typeof usageRecords.$inferInsert | undefined;
       try {
         const model = configured?.model ?? fixtureModel(fixtureSpec(expected, base, allowed, context.source.body.startsWith("/fixture-overflow") ||
           (context.source.body.startsWith("/fixture-repair") && attempt === 0)));
@@ -144,16 +150,22 @@ export async function generateSlides(boss: PgBoss, task: RunningTask, signal: Ab
             tools: { create_presentation: tool(artifactTools.create_presentation) },
             toolChoice: { type: "tool", toolName: "create_presentation" },
           });
+          usage = tokenReading(task, 20 + attempt, generated.totalUsage, [options.system, options.messages],
+            generated.toolCalls[0]?.input ?? generated.text);
           candidate = artifactTools.create_presentation.inputSchema.parse(generated.toolCalls[0]?.input).spec;
         }
-        candidate ??= slideSpec.parse((await generateText({ ...options, output: Output.object({ schema: slideSpec }) })).output);
+        if (!candidate) {
+          const generated = await generateText({ ...options, output: Output.object({ schema: slideSpec }) });
+          usage = tokenReading(task, 20 + attempt, generated.totalUsage, [options.system, options.messages], generated.text);
+          candidate = slideSpec.parse(generated.output);
+        }
         if (configured?.apiKey && JSON.stringify(candidate).includes(configured.apiKey)) throw new Error("Invalid candidate content");
-        draft = await record(task, attempt, candidate, []);
+        draft = await record(task, attempt, candidate, [], usage);
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof HttpError) throw error;
         feedback = [{ code: "structure", detail: "候选内容没有完整满足 SlideSpec。" }];
-        await record(task, attempt, null, feedback);
+        await record(task, attempt, null, feedback, usage);
         continue;
       }
     }
@@ -172,6 +184,9 @@ export async function generateSlides(boss: PgBoss, task: RunningTask, signal: Ab
       continue;
     }
     const draftId = draft.id;
+    const { screenshotHash } = report;
+    if (!screenshotHash) throw new NeedsAttention("未生成可核验的幻灯片截图。");
+    await markArtifactUpload(task, { id: draftId, screenshotHash });
     await publishSpec({
       actorId: task.actorId, threadId: task.threadId, spec: draft.spec, intentId: draftId, taskId: task.id,
       baseId: task.options.baseVersionId, expectedCurrentId: task.options.baseCurrentId, storageId: task.storageVersionId ?? undefined, signal,
@@ -180,7 +195,7 @@ export async function generateSlides(boss: PgBoss, task: RunningTask, signal: Ab
         await checkRun(tx, task);
       },
       committed: async (tx, output) => {
-        await tx.update(slideDrafts).set({ status: "ready", screenshotHash: report.screenshotHash, checks: [], spec: null }).where(eq(slideDrafts.id, draftId));
+        await tx.update(slideDrafts).set({ status: "ready", screenshotHash, checks: [], spec: null }).where(eq(slideDrafts.id, draftId));
         await finishDelivery(tx, boss, task, output, call?.id);
       },
     });

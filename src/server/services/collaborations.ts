@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
-import { roleLabels, roles, type CollaborationInput, type CollaborationSnapshot, type collaborationAction } from "@/shared/contracts/collaboration";
+import { collaborationReceipt, receiptTool, roleLabels, roles, type CollaborationInput, type CollaborationSnapshot, type collaborationAction } from "@/shared/contracts/collaboration";
 import { terminalTask } from "@/shared/contracts/activity";
 import { HttpError, requireThread, type Actor } from "../dal";
 import { db, type Transaction } from "../db";
@@ -11,6 +11,12 @@ import { resolveModel } from "../providers/config";
 import { webQueue } from "../queue";
 import { channelBot } from "./channels";
 import { channelEvent } from "./channel-events";
+
+const receiptData = sql<z.infer<typeof collaborationReceipt> | null>`(
+  select ${toolCalls.output}->'receipt' from ${toolCalls}
+  where ${toolCalls.taskId} = ${tasks.id} and ${toolCalls.name} = ${receiptTool} and ${toolCalls.state} = 'succeeded'
+  order by ${toolCalls.step} desc limit 1
+)`;
 
 export async function startCollaboration(tx: Transaction, input: CollaborationInput, sourceId: string,
   reply: { id: string; rootId: string }, actorId: string) {
@@ -126,7 +132,7 @@ export async function collaborationState(actorId: string, threadId: string): Pro
   const steps = await db.select({
     id: tasks.id, revision: tasks.collaborationRevisionId, botId: tasks.botId, botName: bots.name, role: tasks.collaborationRole,
     state: tasks.state, detail: tasks.detail, replacementOf: tasks.retryOf, messageId: messages.id, result: sql<string | null>`left(${messages.body}, 800)`,
-    updatedAt: tasks.updatedAt, model: tasks.modelName,
+    updatedAt: tasks.updatedAt, model: tasks.modelName, receipt: receiptData,
   }).from(tasks).innerJoin(bots, eq(tasks.botId, bots.id)).leftJoin(messages, eq(messages.replyTaskId, tasks.id))
     .where(inArray(tasks.collaborationRevisionId, versions.map(row => row.id))).orderBy(asc(tasks.collaborationOrder), asc(tasks.createdAt));
   await requireThread(actorId, threadId);
@@ -134,8 +140,8 @@ export async function collaborationState(actorId: string, threadId: string): Pro
     id: plan.id, threadId, sourceId: plan.sourceId, version: plan.version, canManage: actorId === plan.actorId,
     revisions: versions.map(row => ({
       version: row.version, brief: row.brief, requestMessageId: row.requestMessageId, decision: row.decision, createdAt: row.createdAt.toISOString(),
-      steps: steps.flatMap(({ revision, role, botId, updatedAt, ...step }) => revision === row.id && role && botId
-        ? [{ ...step, role, botId, updatedAt: updatedAt.toISOString() }] : []),
+      steps: steps.flatMap(({ revision, role, botId, updatedAt, receipt, ...step }) => revision === row.id && role && botId
+        ? [{ ...step, role, botId, receiptSummary: receipt?.summary, updatedAt: updatedAt.toISOString() }] : []),
     })),
   };
 }
@@ -145,13 +151,14 @@ export async function collaborationContext(task: RunningTask) {
   const revision = await db.query.collaborationRevisions.findFirst({ where: eq(collaborationRevisions.id, task.collaborationRevisionId) });
   if (!revision) return undefined;
   const results = await db.select({ id: tasks.id, state: tasks.state, role: tasks.collaborationRole, name: bots.name,
-    replacementOf: tasks.retryOf, body: sql<string | null>`left(${messages.body}, 3600)`,
+    replacementOf: tasks.retryOf, body: sql<string | null>`left(${messages.body}, 3600)`, receipt: receiptData,
   }).from(tasks).innerJoin(bots, eq(tasks.botId, bots.id)).leftJoin(messages, eq(messages.replyTaskId, tasks.id))
     .where(eq(tasks.collaborationRevisionId, revision.id)).orderBy(asc(tasks.collaborationOrder), asc(tasks.createdAt));
   const replaced = new Set(results.map(row => row.replacementOf));
   const relevant = results.filter(row => row.id !== task.id && !replaced.has(row.id));
   const receipts = relevant.flatMap(row => row.role && terminalTask(row.state)
-    ? [{ id: row.id, role: roleLabels[row.role], bot: row.name, state: row.state, result: row.body }] : []);
+    ? [{ id: row.id, role: roleLabels[row.role], bot: row.name, state: row.state,
+      result: row.receipt ? { ...row.receipt, details: row.receipt.details.slice(0, 3600) } : row.body }] : []);
   const instructions = task.collaborationRole === "lead" ? "汇总该版本已完成的方案、预算和审阅。明确采用了哪些意见，交付当前版本。"
     : task.collaborationRole === "review" ? "独立检查可用方案和预算，列出问题与可执行的修正建议。"
       : task.collaborationRole === "budget" ? "列出数量、单价、计算和预算约束，给负责人可核对的结果。"

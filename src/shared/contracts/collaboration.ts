@@ -4,6 +4,12 @@ import type { TaskState } from "./activity";
 export const roles = ["proposal", "budget", "review", "lead"] as const;
 export type CollaborationRole = typeof roles[number];
 export const roleLabels: Record<CollaborationRole, string> = { proposal: "方案", budget: "预算", review: "审阅", lead: "交付负责人" };
+export const receiptTool = "record_collaboration_receipt";
+export const collaborationReceipt = z.object({
+  summary: z.string().trim().min(1).max(240),
+  findings: z.array(z.string().trim().min(1).max(500)).max(8),
+  details: z.string().trim().max(12_000),
+}).strict();
 export const assignment = z.object({ botId: z.uuid(), role: z.enum(roles) });
 export const collaborationInput = z.object({
   brief: z.string().trim().min(1).max(14_000), assignments: z.array(assignment).min(1).max(4),
@@ -26,6 +32,7 @@ export type CollaborationStep = {
   id: string; botId: string; botName: string; role: CollaborationRole; state: TaskState; replacementOf: string | null;
   detail: string | null; messageId: string | null; result: string | null; updatedAt: string;
   model: string | null;
+  receiptSummary?: string | null;
 };
 export type CollaborationSnapshot = {
   id: string; threadId: string; sourceId: string; canManage: boolean; version: number;

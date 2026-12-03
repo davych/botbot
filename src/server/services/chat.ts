@@ -255,8 +255,10 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
     const replies = available.flatMap(row => row.replyTaskId ? [row.replyTaskId] : []);
     const published = replies.length ? await tx.select({
       taskId: artifactVersions.taskId, id: artifacts.id, title: sql<string>`coalesce(${artifactVersions.title}, ${artifacts.title})`,
-      version: artifactVersions.version, versionId: artifactVersions.id,
+      version: artifactVersions.version, versionId: artifactVersions.id, kind: artifacts.kind, threadId: artifacts.threadId,
+      messageId: tasks.messageId,
     }).from(artifactVersions).innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
+      .leftJoin(tasks, eq(artifactVersions.taskId, tasks.id))
       .where(inArray(artifactVersions.taskId, replies)) : [];
     const executions = await conversationExecutions(tx, actorId, threadId, available);
     const items = await listArtifacts(actorId, threadId, tx);
@@ -288,8 +290,13 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
     const feedback = new Map(ratings.map(row => [row.id, row.rating]));
     const render = (row: typeof messages.$inferSelect) => {
       const origin = parent && row.clientId === "origin:" + parent.id;
+      const item = published.find(item => item.taskId === row.replyTaskId);
       return { ...row, body: origin ? parent.body : row.body, quote: origin ? parent.quote : row.quote, editable: origin ? false : undefined,
-        publication: published.find(item => item.taskId === row.replyTaskId), attachments: origin ? parentAssets : byMessage.get(row.id),
+        publication: item && {
+          id: item.id, title: item.title, version: item.version, versionId: item.versionId, kind: item.kind,
+          source: item.messageId ? { threadId: item.threadId, messageId: item.messageId, botId: row.authorBotId, botName: row.authorName } : undefined,
+        },
+        attachments: origin ? parentAssets : byMessage.get(row.id),
         feedback: feedback.get(row.id), reply: childByParent.get(row.id) };
     };
     return { thread, collaboration: plan, focus: target ? target.id : undefined, botName: chatBot?.name, chatBot: chatBot && { id: chatBot.id, name: chatBot.name, avatarUrl: chatBot.avatarUrl,

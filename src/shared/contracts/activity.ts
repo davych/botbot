@@ -19,6 +19,8 @@ const activity = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("model"), step: z.number().int().nonnegative().optional() }),
   z.object({ kind: z.literal("collaboration"), version: z.number().int().positive(), role: z.enum(roles),
     receipts: z.array(z.uuid()).max(4) }),
+  z.object({ kind: z.literal("collaboration_receipt"), summary: z.string().max(240) }),
+  z.object({ kind: z.literal("delivery"), state: z.enum(["uploading", "failed", "ready"]) }),
   z.object({ kind: z.literal("skills"), skills: z.array(skill).max(10) }),
   z.object({ kind: z.literal("summary"), id: z.string().max(200), delta: z.string().max(2000) }),
   z.object({ kind: z.literal("tool"), id: z.string(), state: toolStatus }),
@@ -33,6 +35,8 @@ export type TaskProgress = {
   state: TaskState;
   model: boolean;
   collaboration?: { version: number; role: CollaborationRole; receipts: string[] };
+  receiptSummary?: string;
+  delivery?: "uploading" | "failed" | "ready";
   skills?: z.infer<typeof skill>[];
   summaries: { id: string; text: string }[];
   tools: ProgressTool[];
@@ -42,9 +46,16 @@ export type Execution = {
   id: string; messageId: string; actorId: string; botId?: string | null; botName?: string | null;
   replyId?: string; retryOf?: string | null; canRetry: boolean; canRegenerate?: boolean; regenerated?: boolean; detail?: string | null;
   remoteOutcomeUnknown?: boolean;
+  collaborationRole?: CollaborationRole | null;
+  deliveryRetry?: boolean;
+  canRetryDelivery?: boolean;
+  usage?: TokenUsage;
   model?: { name: string; modelId: string; provider: string; modelVersion: number; providerVersion: number; used: boolean };
   progress: TaskProgress;
 };
+
+export type TokenAmount = { reported: number | null; estimated: number | null; missing: number };
+export type TokenUsage = { input: TokenAmount; output: TokenAmount };
 
 export function activityEvent(value: z.infer<typeof activity>): BaseEvent {
   return { type: EventType.CUSTOM, name: activityName, value: activity.parse(value) };
@@ -109,6 +120,10 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
         case "collaboration":
           next.collaboration = { version: item.version, role: item.role, receipts: item.receipts };
           break;
+        case "collaboration_receipt":
+          next.receiptSummary = item.summary;
+          break;
+        case "delivery": next.delivery = item.state; break;
         case "skills": next.skills = item.skills; break;
         case "tool": next.tools = next.tools.map(tool => tool.id === item.id ? {
           ...tool, state: item.state, approval: tool.approval || item.state === "waiting_approval",

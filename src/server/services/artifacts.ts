@@ -4,25 +4,31 @@ import { alias } from "drizzle-orm/pg-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import sharp from "sharp";
 import { db, type Transaction } from "../db";
-import { artifactAssets, artifacts, artifactVersions, assets, channels, messageAssets, storageVersions, threads } from "../db/schema";
+import { artifactAssets, artifacts, artifactVersions, assets, bots, channels, messageAssets, messages, storageVersions, tasks, threads } from "../db/schema";
 import { HttpError, requireThread } from "../dal";
 import { defaultStorage } from "../storage/config";
-import { commitObject, imageLimit, jsonLimit, readObject, stageObject } from "../storage/objects";
+import { ArtifactStorageError, commitObject, imageLimit, jsonLimit, readObject, stageObject } from "../storage/objects";
 import { slideSpec, type SlideSpec } from "@/shared/contracts/slides";
-import { artifactFormats, documentSpec, tableSpec, type ArtifactContent, type ArtifactKind, type Publication } from "@/shared/contracts/artifacts";
+import { artifactFormats, documentSpec, tableSpec, type ArtifactContent, type ArtifactKind, type ArtifactListing, type Publication } from "@/shared/contracts/artifacts";
 export type { Publication } from "@/shared/contracts/artifacts";
 import { lockThread } from "../agent/state";
 import { channelEvent } from "./channel-events";
 import { privateBot } from "./bots";
 import { lockChatDraft } from "./threads";
 
-export async function listArtifacts(actorId: string, threadId: string, database: typeof db | Transaction = db) {
+export async function listArtifacts(actorId: string, threadId: string, database: typeof db | Transaction = db): Promise<ArtifactListing[]> {
   const thread = await requireThread(actorId, threadId, database);
-  return database.select({
+  const rows = await database.select({
     id: artifacts.id, kind: artifacts.kind, title: sql<string>`coalesce(${artifactVersions.title}, ${artifacts.title})`, versionId: artifactVersions.id, version: artifactVersions.version,
-  }).from(artifacts).innerJoin(artifactVersions, eq(artifacts.currentId, artifactVersions.id))
+    updatedAt: artifactVersions.createdAt, threadId: artifacts.threadId, messageId: tasks.messageId, botId: tasks.botId,
+    botName: sql<string | null>`coalesce(${messages.authorName}, ${bots.name})`,
+  }).from(artifacts).innerJoin(artifactVersions, eq(artifacts.currentId, artifactVersions.id)).leftJoin(tasks, eq(artifactVersions.taskId, tasks.id))
+    .leftJoin(bots, eq(tasks.botId, bots.id)).leftJoin(messages, eq(messages.replyTaskId, tasks.id))
     .where(threadId === thread.mainThreadId ? artifactScope(database, threadId) : eq(artifacts.threadId, threadId))
-    .orderBy(desc(artifacts.createdAt));
+    .orderBy(desc(artifactVersions.createdAt));
+  return rows.map(({ threadId, messageId, botId, botName, updatedAt, ...item }) => ({
+    ...item, updatedAt: updatedAt.toISOString(), source: messageId ? { threadId, messageId, botId, botName } : undefined,
+  }));
 }
 
 export async function scopedAssets(actorId: string, threadId: string, ids: string[], database: typeof db | Transaction = db,
@@ -121,8 +127,15 @@ export async function publishArtifact(options: PublishOptions & { content: Artif
     if (target.kind !== kind) throw new HttpError(409, "修订版本需要沿用原产物类型。");
     if (target.currentId !== expectedCurrentId) throw new HttpError(409, "产物已更新，请重新确认修订版本。");
   }
-  const object = await stageObject(options.storageId ?? await defaultStorage(),
-    (kind === "slide_deck" ? "slides" : kind) + "/" + (options.intentId ?? taskId ?? randomUUID()), Buffer.from(JSON.stringify(spec)), "application/json", signal);
+  let object;
+  try {
+    object = await stageObject(options.storageId ?? await defaultStorage(),
+      (kind === "slide_deck" ? "slides" : kind) + "/" + (options.intentId ?? taskId ?? randomUUID()), Buffer.from(JSON.stringify(spec)), "application/json", signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (taskId) throw new ArtifactStorageError(error);
+    throw error;
+  }
   signal?.throwIfAborted();
   return db.transaction(async tx => {
     await lockThread(tx, threadId);
@@ -169,8 +182,13 @@ export async function preview(actorId: string, id: string, versionId?: string) {
   const ids = content.kind === "slide_deck" ? assetIds(content.spec) : [];
   if (ids.sort().join(",") !== refs.map(row => row.id).sort().join(",")) throw new Error("Asset manifest does not match spec");
   await requireThread(actorId, artifact.threadId);
+  const [origin] = current.taskId ? await db.select({
+    messageId: tasks.messageId, botId: tasks.botId, botName: sql<string | null>`coalesce(${messages.authorName}, ${bots.name})`,
+  }).from(tasks).leftJoin(bots, eq(tasks.botId, bots.id)).leftJoin(messages, eq(messages.replyTaskId, tasks.id))
+    .where(eq(tasks.id, current.taskId)).limit(1) : [];
   return { ...content, id, threadId: artifact.threadId, title: content.spec.title,
-    currentId: artifact.currentId, versionId: current.id, version: current.version, versions, download: artifactFormats[content.kind] };
+    currentId: artifact.currentId, versionId: current.id, version: current.version, versions, download: artifactFormats[content.kind],
+    source: origin && { ...origin, threadId: artifact.threadId } };
 }
 
 export async function revisionBase(actorId: string, threadId: string, versionId: string) {

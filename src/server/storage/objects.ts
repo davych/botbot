@@ -9,6 +9,12 @@ import { withStorageLock } from "./backup-lock";
 export const jsonLimit = 1024 * 1024;
 export const imageLimit = 5 * 1024 * 1024;
 
+export class ArtifactStorageError extends Error {
+  constructor(cause: unknown) {
+    super("文件已生成，保存到存储时失败。", { cause });
+  }
+}
+
 export async function stageObject(storageId: string, path: string, bytes: Uint8Array, type: string, signal?: AbortSignal) {
   const driver = await openStorage(storageId);
   const hash = sha256(bytes);

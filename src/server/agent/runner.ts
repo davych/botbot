@@ -14,15 +14,19 @@ import { callRemote, publicRemoteResult, remoteTools, type ScopedTool } from "..
 import { prepareRemote } from "./approvals";
 import { remoteToolInput } from "@/shared/contracts/mcp";
 import { generateSlides, scheduleSlides } from "../artifacts/generate";
-import { deliverArtifact } from "../artifacts/delivery";
+import { deliverArtifact, retryArtifactDelivery } from "../artifacts/delivery";
 import { artifactTools, isArtifactTool } from "@/shared/contracts/artifacts";
 import { activityEvent } from "@/shared/contracts/activity";
+import { receiptTool, roleLabels } from "@/shared/contracts/collaboration";
 import { assetContent, listArtifacts, revisionBase, scopedAssets } from "../services/artifacts";
 import { isImageAsset } from "@/shared/contracts/chat";
 import { demoArtifact, demoRevision } from "../providers/demo-artifacts";
 import type { JobData } from "../queue";
 import { Cancelled, NeedsAttention, StaleRun, checkRun, claim, emit, finish, requireTaskAccess, saveEvents, type RunningTask } from "./state";
+import { ArtifactStorageError } from "../storage/objects";
+import { tokenReading } from "./usage";
 import { builtInTools, executeLocalTool, readCalls, toolsFor } from "./tools";
+import { finishReceipt } from "./collaboration-receipt";
 
 const maxSteps = 20;
 const maxElapsed = 600_000;
@@ -66,8 +70,9 @@ function safePrefix(text: string, secret?: string, end = false) {
 }
 
 function modelReplyOptions(model: LanguageModel, tools: ToolSet, system: string, transcript: ModelMessage[], signal: AbortSignal,
-  maxOutputTokens: number, providerOptions?: Parameters<typeof streamText>[0]["providerOptions"]) {
-  return { model, tools, system, messages: transcript, abortSignal: signal, maxOutputTokens, providerOptions, maxRetries: 0, onError: () => {} };
+  maxOutputTokens: number, providerOptions?: Parameters<typeof streamText>[0]["providerOptions"], receiptOnly?: boolean) {
+  return { model, tools, system, messages: transcript, abortSignal: signal, maxOutputTokens, providerOptions, maxRetries: 0, onError: () => {},
+    toolChoice: receiptOnly ? { type: "tool" as const, toolName: receiptTool } : undefined };
 }
 
 async function runModelStep(task: RunningTask, step: number, options: ReturnType<typeof modelReplyOptions>, remote: ScopedTool[],
@@ -177,6 +182,7 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
         const saved = await tx.insert(toolCalls).values(calls.map((call, position) => ({ ...call, taskId: task.id, step, position }))).returning();
         for (const call of saved) {
           const display = isArtifactTool(call.name) ? artifactTools[call.name].label : call.name === "read_artifact" ? "读取产物"
+            : call.name === receiptTool ? "记录协作回执"
             : Object.hasOwn(builtInTools, call.name) ? builtInTools[call.name as keyof typeof builtInTools].label
             : remote.find(tool => tool.alias === call.name)?.name ?? call.name;
           events.push(
@@ -186,10 +192,7 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
           );
         }
       }
-      await tx.insert(usageRecords).values({
-        taskId: task.id, step, modelVersionId: task.modelVersionId, providerVersionId: task.providerVersionId,
-        inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0,
-      });
+      await tx.insert(usageRecords).values(tokenReading(task, step, usage, [options.system, options.messages], [body, calls]));
       await saveEvents(tx, task.id, events);
       return checkpoint;
     });
@@ -206,8 +209,11 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   if (!configured && !demo) throw new HttpError(409, "请在 Bot 中配置模型。");
   const remote = await remoteTools(task);
   const review = Boolean(task.options.reviewVersionId);
+  const participant = task.collaborationRole && task.collaborationRole !== "lead" ? task.collaborationRole : undefined;
   const canCreate = !review && (!task.collaborationRole || task.collaborationRole === "lead") && (demo || configured?.capabilities.tools === true);
-  const available = await toolsFor(task, demo, remote, canCreate);
+  const canRecordReceipt = Boolean(participant && (demo || configured?.capabilities.tools));
+  const available = await toolsFor(task, demo, remote, canCreate, canRecordReceipt);
+  const receiptOnly = canRecordReceipt && Object.keys(available).length === 1;
   const toolTokens = tokens(Object.keys(available)) + remote.reduce((sum, entry) => sum + tokens(entry.inputSchema), 0);
   const contextWindow = configured?.capabilities.contextWindow ?? 32_768;
   const outputTokens = configured?.capabilities.outputTokens ?? 4096;
@@ -236,11 +242,15 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   const sourceMessage = transcript[sourceIndex];
   const sourceText = sourceMessage.role === "user" && typeof sourceMessage.content === "string" ? sourceMessage.content : undefined;
   const base = demo && selected ? await revisionBase(task.actorId, task.threadId, selected) : undefined;
-  const system = canCreate ? context + "\n\n判断用户想交付什么。普通问答直接回答；用户需要成品时，使用 create_document、create_table 或 create_presentation 中最合适的一个工具。同一次回复发布一件产物。先用 read_artifact 读取修订基准，再提交同一类型与 baseVersionId。只有实际发布后才会显示预览。" +
+  const deliveryInstructions = canCreate ? context + "\n\n判断用户想交付什么。普通问答直接回答；用户需要成品时，使用 create_document、create_table 或 create_presentation 中最合适的一个工具。同一次回复发布一件产物。先用 read_artifact 读取修订基准，再提交同一类型与 baseVersionId。只有实际发布后才会显示预览。" +
     "用户明确要求在聊天中交代预算、审阅或其他交接信息时，在文档或表格工具的 handoff 字段按要求回答。交接中的事实、数字及审阅对象要与即将交付的 spec 一致。" +
     "\n用户引用版本：" + (task.options.baseVersionId ?? "无") +
     "\n可引用素材：" + JSON.stringify(materials.map(({ id, name, width, height }) => ({ id, name, width, height }))) +
     "\n当前会话最近产物：" + JSON.stringify(items) : context;
+  const system = participant ? deliveryInstructions + "\n\n你负责本版本的" + roleLabels[participant]
+    + "，把结论和依据交给交付负责人。成品及其交付状态由负责人处理。"
+    + (canRecordReceipt ? "完成时调用 record_collaboration_receipt 一次。summary 写关键结论，findings 写数字、事实或具体调整，details 留下完整依据供展开。"
+      : "直接给负责人简洁的结论、可核对的要点和依据。") : deliveryInstructions;
   if (configured && (!configured.capabilities.text || !configured.capabilities.stream ||
       (Object.keys(available).length > 0 && !configured.capabilities.tools))) {
     throw new HttpError(409, "模型欠缺此 Bot 需要的文本流或工具能力。");
@@ -250,11 +260,19 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
     await requireTaskAccess(task);
     const fixtureName = demo && !review && step === 0 ? /(?:^|\s)\/fixture-mcp\s+([\w.-]+)(?=\s|$)/.exec(source.body)?.[1] : undefined;
     const fixtureTool = fixtureName ? remote.find(item => fixtureName === item.name) : undefined;
-    const fixtureCall = fixtureTool ? { name: fixtureTool.alias, input: {} }
-      : demo && !review && step === 0 && !source.body.startsWith("/fixture-interrupt")
-        ? demoArtifact(source.body, materials.map(item => item.id), base)
-          ?? (Object.hasOwn(available, "record_task_note")
-            ? { name: "record_task_note", input: { note: source.body.slice(0, 1200) } } : undefined) : undefined;
+    let fixtureCall: { name: string; input: Record<string, unknown> } | undefined;
+    if (fixtureTool) fixtureCall = { name: fixtureTool.alias, input: {} };
+    else if (demo && !review && step === 0 && !source.body.startsWith("/fixture-interrupt")) {
+      if (participant && canRecordReceipt) {
+        fixtureCall = { name: receiptTool, input: {
+          summary: roleLabels[participant] + "已按当前任务完成核对。",
+          findings: ["使用本次要求提供的范围和约束。"], details: source.body.slice(0, 12_000),
+        } };
+      } else if (canCreate) fixtureCall = demoArtifact(source.body, materials.map(item => item.id), base);
+      if (!fixtureCall && Object.hasOwn(available, "record_task_note")) {
+        fixtureCall = { name: "record_task_note", input: { note: source.body.slice(0, 1200) } };
+      }
+    }
     const model = configured?.model ?? demoModel(fixtureCall ? [] : fixtureSections(source.body), {
       call: fixtureCall, delay: process.env.BOTBOT_TEST_MODEL_DELAY ? Number(process.env.BOTBOT_TEST_MODEL_DELAY) : undefined,
       interrupt: source.body.startsWith("/fixture-interrupt"),
@@ -268,7 +286,7 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
         ? { role: "user", content: [{ type: "text", text: sourceText }, ...parts] } : entry)
       : transcript;
     const checkpoint = await db.query.checkpoints.findFirst({ where: and(eq(checkpoints.taskId, task.id), eq(checkpoints.step, step)) })
-      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, modelMessages, modelSignal, outputTokens, configured?.providerOptions),
+      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, modelMessages, modelSignal, outputTokens, configured?.providerOptions, receiptOnly),
         remote, configured?.apiKey, configured?.publicSummary);
     const pending = await readCalls(task.id, step);
     if (!pending.length) {
@@ -277,10 +295,12 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
     }
     const deliveries = pending.filter(call => isArtifactTool(call.name));
     if (deliveries.length > 1) throw new NeedsAttention("一次回复可发布一件产物，请分别请求。");
+    const receipts = pending.filter(call => call.name === receiptTool);
+    if (receipts.length > 1) throw new NeedsAttention("每个角色只提交一份协作回执。");
     for (const call of pending) {
       signal.throwIfAborted();
       if (call.state === "succeeded" || call.state === "denied") continue;
-      if (isArtifactTool(call.name)) continue;
+      if (isArtifactTool(call.name) || call.name === receiptTool) continue;
       const external = remote.find(entry => entry.alias === call.name);
       if (external) {
         const action = await prepareRemote(task, call.id, external);
@@ -314,6 +334,10 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
       await deliverArtifact(boss, task, deliveries[0], signal);
       return;
     }
+    if (receipts[0]) {
+      await finishReceipt(boss, task, receipts[0], checkpoint.text);
+      return;
+    }
     const results = await readCalls(task.id, step);
     transcript.push({
       role: "assistant",
@@ -338,19 +362,21 @@ export async function runJob(boss: PgBoss, job: Job<JobData>) {
   const guard = guardTask(task, job.signal);
   try {
     if (task.state === "cancel_requested") throw new Cancelled();
-    if (job.data.stage === "slides") await generateSlides(boss, task, guard.signal);
+    if (task.options.deliverySourceId) await retryArtifactDelivery(boss, task, guard.signal);
+    else if (job.data.stage === "slides") await generateSlides(boss, task, guard.signal);
     else if (task.options.artifact === "slide_deck") await scheduleSlides(boss, task);
     else await execute(task, guard.signal, boss);
   } catch (error) {
     if (error instanceof StaleRun || job.signal.aborted) return;
     const cause = guard.signal.aborted ? guard.signal.reason : error;
     if (cause instanceof StaleRun) return;
+    const failedDelivery = cause instanceof ArtifactStorageError;
     const state = cause instanceof Cancelled || (cause instanceof HttpError && cause.status === 404) ? "cancelled"
-      : cause instanceof NeedsAttention || cause instanceof HttpError ? "needs_attention" : "failed";
-    const detail = cause instanceof HttpError || cause instanceof NeedsAttention || cause instanceof ProviderStreamError
+      : cause instanceof NeedsAttention || cause instanceof HttpError || failedDelivery ? "needs_attention" : "failed";
+    const detail = cause instanceof HttpError || cause instanceof NeedsAttention || cause instanceof ProviderStreamError || cause instanceof ArtifactStorageError
       ? cause.message : "流或工具未完成，请重新发送。";
     if (state === "failed") console.warn("Agent task incomplete", { taskId: task.id, runId: task.runId });
-    await finish(boss, task, state, detail).catch(failure => { if (!(failure instanceof StaleRun)) throw failure; });
+    await finish(boss, task, state, detail, undefined, failedDelivery).catch(failure => { if (!(failure instanceof StaleRun)) throw failure; });
   } finally {
     guard.close();
   }

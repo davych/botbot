@@ -107,6 +107,7 @@ test("collaboration assigns roles, forwards one receipt per step and keeps versi
   await expect.poll(async () => (await snapshot()).revisions[0].steps.map(row => row.state), { timeout: 55_000 })
     .toEqual(["succeeded", "succeeded", "succeeded", "succeeded"]);
   const completed = (await snapshot()).revisions[0];
+  expect(completed.steps.filter(row => row.role !== "lead").map(row => Boolean(row.receiptSummary))).toEqual([true, true, true]);
   const lead = completed.steps.find(row => row.role === "lead")!;
   const events = await context.request.post("/api/ag-ui", { headers: { Accept: "text/event-stream" }, data: {
     threadId: replyId, runId: lead.id, state: {}, tools: [], context: [], messages: [], forwardedProps: { operation: "events", taskId: lead.id },
@@ -122,6 +123,13 @@ test("collaboration assigns roles, forwards one receipt per step and keeps versi
   await expect(work).toHaveCount(0);
   await expect(page).toHaveURL(/message=/);
   const reply = page.getByRole("region", { name: "回复线程", exact: true });
+  await page.goto("/?thread=" + channel.threadId + "&reply=" + replyId);
+  const firstReceipt = reply.locator('[data-collaboration-receipt="proposal"]');
+  await expect(firstReceipt.locator("[data-receipt-summary]")).toBeVisible();
+  await expect(firstReceipt.locator("details")).toHaveJSProperty("open", false);
+  await firstReceipt.locator("summary").click();
+  await expect(firstReceipt.getByText(/总预算 1200 元/)).toBeVisible();
+  await firstReceipt.locator("summary").click();
   await reply.getByRole("button", { name: "协作任务", exact: true }).click();
   const plan = page.getByRole("dialog", { name: "协作任务" });
   await expect(plan.getByRole("list", { name: "任务分工" }).getByText("预算 · 预算专员")).toBeVisible();
@@ -137,6 +145,7 @@ test("collaboration assigns roles, forwards one receipt per step and keeps versi
   await expect(plan.getByText("第 2 版 · 当前", { exact: true })).toBeAttached();
   await expect.poll(async () => (await snapshot()).revisions[0].steps.map(row => row.state), { timeout: 55_000 })
     .toEqual(["succeeded", "succeeded", "succeeded", "succeeded"]);
+  expect((await snapshot()).revisions[0].steps.filter(row => row.role !== "lead" && row.receiptSummary)).toHaveLength(3);
   expect((await snapshot()).revisions.map(row => [row.version, row.decision])).toEqual([[2, null], [1, "accepted"]]);
   await plan.getByRole("combobox", { name: "执行版本" }).selectOption("1");
   await expect(plan.getByText("筹备 20 人活动，总预算 1200 元，核对方案和物料。", { exact: true })).toBeVisible();

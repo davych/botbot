@@ -16,7 +16,7 @@ export const taskOptions = z.object({
   quote: messageQuote.optional(),
   collaboration: collaborationInput.optional(),
 }).strict();
-export type TaskOptions = z.infer<typeof taskOptions> & { baseCurrentId?: string; regenerateParent?: string | null };
+export type TaskOptions = z.infer<typeof taskOptions> & { baseCurrentId?: string; regenerateParent?: string | null; deliverySourceId?: string };
 const providerSelection = z.object({ providerId: uuid, modelProfileId: uuid }).strict();
 export type ProviderSelection = z.infer<typeof providerSelection>;
 const modelRoute = z.object({ botId: uuid.nullable(), modelVersionId: uuid.nullable(), providerVersionId: uuid.nullable() }).strict();

@@ -111,6 +111,7 @@ export const tasks = pgTable("agent_tasks", {
   startedAt: timestamp("started_at", { withTimezone: true }), detail: text("detail"),
   options: jsonb("options").$type<import("@/shared/contracts/chat").TaskOptions>().notNull().default({}),
   storageVersionId: uuid("storage_version_id").references((): AnyPgColumn => storageVersions.id),
+  deliveryStatus: text("delivery_status", { enum: ["uploading", "failed", "ready"] }),
   state: text("state", { enum: taskStates }).notNull().default("queued"),
   createdAt: created(), updatedAt: updated(),
 }, t => [
@@ -286,6 +287,8 @@ export const usageRecords = pgTable("usage_records", {
   modelVersionId: uuid("model_version_id").references(() => modelVersions.id),
   providerVersionId: uuid("provider_version_id").references(() => providerVersions.id),
   step: integer("step").notNull(), inputTokens: integer("input_tokens").notNull(), outputTokens: integer("output_tokens").notNull(),
+  inputSource: text("input_source", { enum: ["reported", "estimated", "missing"] }),
+  outputSource: text("output_source", { enum: ["reported", "estimated", "missing"] }),
   createdAt: created(),
 }, t => [unique("usage_by_step").on(t.taskId, t.step)]);
 

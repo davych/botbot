@@ -1,10 +1,13 @@
+import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { EventType } from "@ag-ui/core";
 import type { PgBoss } from "pg-boss";
-import { toolCalls } from "../db/schema";
-import { checkRun, NeedsAttention, type RunningTask } from "../agent/state";
-import { publishArtifact, revisionBase } from "../services/artifacts";
+import { db } from "../db";
+import { slideDrafts, toolCalls } from "../db/schema";
+import { checkRun, emit, NeedsAttention, type RunningTask } from "../agent/state";
+import { publishArtifact, publishSpec, revisionBase } from "../services/artifacts";
 import { artifactTools, isArtifactTool } from "@/shared/contracts/artifacts";
 import { scheduleSlides } from "./generate";
-import { finishDelivery } from "./ready";
+import { finishDelivery, markArtifactUpload } from "./ready";
 
 export async function deliverArtifact(boss: PgBoss, task: RunningTask, call: typeof toolCalls.$inferSelect, signal: AbortSignal) {
   if (!isArtifactTool(call.name)) throw new Error("Unknown artifact tool");
@@ -20,10 +23,36 @@ export async function deliverArtifact(boss: PgBoss, task: RunningTask, call: typ
     await scheduleSlides(boss, task, { ...task.options, baseVersionId: baseId, requirements: input.requirements });
     return;
   }
+  await markArtifactUpload(task);
   await publishArtifact({
     actorId: task.actorId, threadId: task.threadId, taskId: task.id, baseId, expectedCurrentId: task.options.baseCurrentId,
     storageId: task.storageVersionId ?? undefined,
     content: input, signal, guard: async tx => { await checkRun(tx, task); },
     committed: (tx, publication) => finishDelivery(tx, boss, task, publication, call.id, input.handoff),
   });
+}
+
+export async function retryArtifactDelivery(boss: PgBoss, task: RunningTask, signal: AbortSignal) {
+  if (!task.options.deliverySourceId) throw new NeedsAttention("找不到已生成的文件。");
+  const [draft, call] = await Promise.all([
+    db.query.slideDrafts.findFirst({ where: and(eq(slideDrafts.taskId, task.options.deliverySourceId), isNotNull(slideDrafts.spec),
+      isNotNull(slideDrafts.screenshotHash)), orderBy: desc(slideDrafts.attempt) }),
+    db.query.toolCalls.findFirst({ where: eq(toolCalls.taskId, task.id) }),
+  ]);
+  if (call && isArtifactTool(call.name)) {
+    await emit(task, { type: EventType.TOOL_CALL_START, toolCallId: call.id, toolCallName: artifactTools[call.name].label },
+      { type: EventType.TOOL_CALL_END, toolCallId: call.id });
+  }
+  if (draft?.spec) {
+    await markArtifactUpload(task);
+    await publishSpec({
+      actorId: task.actorId, threadId: task.threadId, taskId: task.id, spec: draft.spec, signal,
+      baseId: task.options.baseVersionId, expectedCurrentId: task.options.baseCurrentId,
+      guard: async tx => { await checkRun(tx, task); },
+      committed: (tx, publication) => finishDelivery(tx, boss, task, publication, call?.id),
+    });
+    return;
+  }
+  if (!call || !isArtifactTool(call.name) || call.name === "create_presentation") throw new NeedsAttention("找不到可以保存的文件内容。");
+  await deliverArtifact(boss, task, call, signal);
 }

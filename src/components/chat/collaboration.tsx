@@ -173,7 +173,9 @@ export function CollaborationDetails({ threadId, mainId, version, bots, onNaviga
               </div>
               {blocked && <p className="text-xs text-muted-foreground">等待前置步骤交接。</p>}
               {item.detail && <p className="text-xs text-muted-foreground">{item.detail}</p>}
-              {item.result && <p className="line-clamp-3 text-xs whitespace-pre-wrap text-muted-foreground">{item.result}</p>}
+              {(item.receiptSummary || item.role === "lead" && item.result) && <p className="line-clamp-3 text-xs whitespace-pre-wrap text-muted-foreground">
+                {item.receiptSummary || item.result}
+              </p>}
               <div className="flex flex-wrap items-center gap-1">
                 {item.replacementOf && <span className="text-xs text-muted-foreground">重新指派后的执行</span>}
                 {item.messageId && <Button type="button" size="sm" variant="ghost" onClick={() => jump(threadId, item.messageId!)}>查看交接回复</Button>}

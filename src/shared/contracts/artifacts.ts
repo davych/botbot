@@ -46,7 +46,14 @@ export type ArtifactContent =
   | { kind: "table"; spec: z.infer<typeof tableSpec> }
   | { kind: "slide_deck"; spec: z.infer<typeof slideSpec> };
 
-export type Publication = { id: string; versionId: string; version: number; title: string };
+export type ArtifactSource = { threadId: string; messageId: string; botId?: string | null; botName?: string | null };
+export type Publication = { id: string; versionId: string; version: number; title: string; kind?: ArtifactKind; source?: ArtifactSource };
+export type ArtifactListing = Publication & { kind: ArtifactKind; updatedAt: string };
+export type ArtifactVersionView = ArtifactContent & {
+  id: string; threadId: string; title: string; versionId: string; version: number; currentId: string; source?: ArtifactSource;
+  versions: { id: string; version: number; createdAt?: string }[];
+  download: { extension: string; label: string };
+};
 export const artifactFormats: Record<ArtifactKind, { extension: string; label: string; mime: string }> = {
   document: { extension: "md", label: "Markdown", mime: "text/markdown; charset=utf-8" },
   table: { extension: "csv", label: "CSV", mime: "text/csv; charset=utf-8" },

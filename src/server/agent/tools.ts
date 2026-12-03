@@ -8,6 +8,7 @@ import { checkRun, emit, saveEvents, type RunningTask } from "./state";
 import { activityEvent } from "@/shared/contracts/activity";
 import type { ScopedTool } from "../mcp/config";
 import { artifactTools } from "@/shared/contracts/artifacts";
+import { collaborationReceipt, receiptTool } from "@/shared/contracts/collaboration";
 import { revisionBase } from "../services/artifacts";
 
 const noteInput = z.object({ note: z.string().trim().min(1).max(1500) }).strict();
@@ -17,7 +18,7 @@ export const builtInTools = {
 
 const readArtifactInput = z.object({ versionId: z.uuid() }).strict();
 
-export async function toolsFor(task: RunningTask, demo: boolean, remote: ScopedTool[], canCreate: boolean): Promise<ToolSet> {
+export async function toolsFor(task: RunningTask, demo: boolean, remote: ScopedTool[], canCreate: boolean, canRecordReceipt: boolean): Promise<ToolSet> {
   const ids = task.botVersionId ? await db.select({ id: botTools.toolId }).from(botTools).where(eq(botTools.botVersionId, task.botVersionId)) : [];
   const allow = new Set(ids.map(row => row.id));
   if (demo && !task.botId) allow.add("record_task_note");
@@ -28,6 +29,10 @@ export async function toolsFor(task: RunningTask, demo: boolean, remote: ScopedT
   for (const entry of remote) {
     declared[entry.alias] = tool({ description: entry.description, inputSchema: jsonSchema(entry.inputSchema) });
   }
+  if (canRecordReceipt) declared[receiptTool] = tool({
+    description: "把本角色的简短结论、可核对的要点和完整依据交给协作负责人。记录回执后结束本步骤。",
+    inputSchema: collaborationReceipt,
+  });
   if (canCreate) {
     for (const [name, definition] of Object.entries(artifactTools)) {
       declared[name] = tool({ description: definition.description, inputSchema: definition.inputSchema as z.ZodType<unknown> });

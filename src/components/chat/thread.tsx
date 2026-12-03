@@ -20,7 +20,7 @@ import type { ChannelPacket } from "@/shared/contracts/channel-rtc";
 import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { Execution, TaskState } from "@/shared/contracts/activity";
-import { roleLabels } from "@/shared/contracts/collaboration";
+import { roleLabels, type CollaborationRole } from "@/shared/contracts/collaboration";
 import { ApiError, message, post } from "../api";
 import { chatErrorText } from "./chat-error";
 import { ModelSwitcher } from "./model-switcher";
@@ -239,12 +239,12 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       catch (error) { setError(message(error)); }
     } : undefined,
     async onReload(_parentId, config) {
-      const execution = visibleExecutions.find(item => item.id === config.sourceId && item.canRetry
-        || item.replyId === config.sourceId && item.canRegenerate);
+      const execution = visibleExecutions.find(item => (item.id === config.sourceId && (item.canRetry || item.canRetryDelivery))
+        || (item.replyId === config.sourceId && item.canRegenerate));
       if (!execution) return;
       try {
-        const task = await post<{ id: string; state: TaskState }>(
-          `/api/tasks/${execution.id}/retry${execution.canRegenerate ? "?mode=regenerate" : ""}`, {});
+        const mode = execution.canRetryDelivery ? "?mode=delivery" : execution.canRegenerate ? "?mode=regenerate" : "";
+        const task = await post<{ id: string; state: TaskState }>(`/api/tasks/${execution.id}/retry${mode}`, {});
         setSubmittedTask(task);
         await refreshed();
       } catch (error) { setError(message(error)); }
@@ -628,6 +628,21 @@ function BotAvatar() {
   return <span className="grid size-7 place-items-center rounded-md bg-muted text-muted-foreground" aria-hidden="true"><BotIcon className="size-4" /></span>;
 }
 
+function CollaborationReceiptDetails({ role, summary, approvalPending, children }: {
+  role?: CollaborationRole | null; summary?: string; approvalPending?: boolean; children: ReactNode;
+}) {
+  if (!role || role === "lead") return children;
+  return <div className="grid w-full min-w-0 gap-1.5" data-collaboration-receipt={role}>
+    {summary && <p className="text-sm" data-receipt-summary>{summary}</p>}
+    <details className="rounded-md border px-3" open={approvalPending || undefined}>
+      <summary className="min-h-9 cursor-pointer content-center text-xs font-medium focus-visible:outline-2 max-md:min-h-11">
+        查看{roleLabels[role]}回执全文
+      </summary>
+      <div className="grid min-w-0 gap-1.5 pb-2">{children}</div>
+    </details>
+  </div>;
+}
+
 function AssistantMessage({ fallback, archived, speech, onPreview, onReference }: {
   fallback: string; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void; onReference: (item: Publication) => void;
   archived?: boolean; speech: boolean;
@@ -646,59 +661,70 @@ function AssistantMessage({ fallback, archived, speech, onPreview, onReference }
           {roleLabels[execution.progress.collaboration.role]} · 执行第 {execution.progress.collaboration.version} 版
         </span>}
       </div>
-      {execution?.retryOf && <p className="text-xs text-muted-foreground">{execution.regenerated ? "重新生成" : "重试同一请求"}</p>}
-      <MessagePrimitive.GroupedParts groupBy={groupBy}>
-        {({ part, children }) => {
-          switch (part.type) {
-            case "group-reasoning": {
-              const running = part.status.type === "running";
-              return <ReasoningRoot streaming={running} className="w-full min-w-0">
-                <ReasoningTrigger active={running} label="公开推理摘要" className="max-md:min-h-11" />
-                <ReasoningContent aria-busy={running}><ReasoningText>{children}</ReasoningText></ReasoningContent>
-              </ReasoningRoot>;
-            }
-            case "text": return <MessageMarkdown text={part.text} streaming={part.status.type === "running"
-              || Boolean(execution?.progress.text && execution.id === id)} />;
-            case "reasoning": return <Markdown text={part.text} />;
-            case "tool-call": {
-              const tool = execution?.progress.tools.find(tool => tool.id === part.toolCallId);
-              const status = tool && execution ? toolStatus(tool, execution.progress.state) : part.status;
-              const statusLabel = tool?.state === "denied" ? "已拒绝"
-                : status?.type === "running" && tool?.state === "approved" ? "已批准，等待执行"
-                : status?.type === "running" && tool?.state === "pending" ? "等待执行" : undefined;
-              return part.toolUI ?? <ToolFallback {...part} status={status} statusLabel={statusLabel} />;
-            }
-            case "data": {
-              if (part.name === "botbot-artifact") return <PreviewLink item={part.data as Publication}
-                onPreview={onPreview} onReference={onReference} review={review} />;
-              if (part.name === "botbot-skills") {
-                const skills = part.data as NonNullable<Execution["progress"]["skills"]>;
-                if (!skills.length) return <p className="text-xs text-muted-foreground">本次未加载 Skill</p>;
-                return <p className="text-xs text-muted-foreground">已加载 Skill{skills.map(skill =>
-                  <span key={skill.id} className="ml-2 inline-block">{skill.name}</span>)}</p>;
+      {execution?.retryOf && <p className="text-xs text-muted-foreground">
+        {execution.deliveryRetry ? "重新保存文件" : execution.regenerated ? "重新生成" : "重试同一请求"}
+      </p>}
+      <CollaborationReceiptDetails role={execution?.collaborationRole}
+        summary={execution?.progress.receiptSummary} approvalPending={execution?.progress.state === "waiting_approval"}>
+        <MessagePrimitive.GroupedParts groupBy={groupBy}>
+          {({ part, children }) => {
+            switch (part.type) {
+              case "group-reasoning": {
+                const running = part.status.type === "running";
+                return <ReasoningRoot streaming={running} className="w-full min-w-0">
+                  <ReasoningTrigger active={running} label="公开推理摘要" className="max-md:min-h-11" />
+                  <ReasoningContent aria-busy={running}><ReasoningText>{children}</ReasoningText></ReasoningContent>
+                </ReasoningRoot>;
               }
-              if (part.name === "botbot-model") {
-                const { model, entered } = part.data as { model?: Execution["model"]; entered: boolean };
-                const label = entered || model?.used ? "执行模型" : "任务模型";
-                if (model) return <p className="text-xs text-muted-foreground wrap-anywhere">
-                  {label} {model.name} · {model.provider}
-                </p>;
-                return entered ? <p className="text-xs text-muted-foreground">已进入模型生成阶段</p> : null;
+              case "text": return <MessageMarkdown text={part.text} streaming={part.status.type === "running"
+                || Boolean(execution?.progress.text && execution.id === id)} />;
+              case "reasoning": return <Markdown text={part.text} />;
+              case "tool-call": {
+                const tool = execution?.progress.tools.find(tool => tool.id === part.toolCallId);
+                const status = tool && execution ? toolStatus(tool, execution.progress.state) : part.status;
+                const statusLabel = tool?.state === "denied" ? "已拒绝"
+                  : status?.type === "running" && tool?.state === "approved" ? "已批准，等待执行"
+                  : status?.type === "running" && tool?.state === "pending" ? "等待执行" : undefined;
+                return part.toolUI ?? <ToolFallback {...part} status={status} statusLabel={statusLabel} />;
               }
-              return part.dataRendererUI;
+              case "data": {
+                if (part.name === "botbot-artifact") return <PreviewLink item={part.data as Publication}
+                  onPreview={onPreview} onReference={onReference} review={review} />;
+                if (part.name === "botbot-skills") {
+                  const skills = part.data as NonNullable<Execution["progress"]["skills"]>;
+                  if (!skills.length) return <p className="text-xs text-muted-foreground">本次未加载 Skill</p>;
+                  return <p className="text-xs text-muted-foreground">已加载 Skill{skills.map(skill =>
+                    <span key={skill.id} className="ml-2 inline-block">{skill.name}</span>)}</p>;
+                }
+                if (part.name === "botbot-model") {
+                  const { model, entered } = part.data as { model?: Execution["model"]; entered: boolean };
+                  const label = entered || model?.used ? "执行模型" : "任务模型";
+                  if (model) return <p className="text-xs text-muted-foreground wrap-anywhere">
+                    {label} {model.name} · {model.provider}
+                  </p>;
+                  return entered ? <p className="text-xs text-muted-foreground">已进入模型生成阶段</p> : null;
+                }
+                return part.dataRendererUI;
+              }
+              case "indicator": return <span role="status" aria-label="模型正在生成回复"
+                className="my-1.5 size-1.5 animate-pulse rounded-full bg-muted-foreground motion-reduce:animate-none" />;
+              default: return null;
             }
-            case "indicator": return <span role="status" aria-label="模型正在生成回复"
-              className="my-1.5 size-1.5 animate-pulse rounded-full bg-muted-foreground motion-reduce:animate-none" />;
-            default: return null;
-          }
-        }}
-      </MessagePrimitive.GroupedParts>
+          }}
+        </MessagePrimitive.GroupedParts>
+      </CollaborationReceiptDetails>
+      {execution?.progress.delivery === "uploading" && <p role="status" className="text-xs text-muted-foreground">正在保存文件…</p>}
       {execution?.detail && execution.progress.state !== "cancelled" && <p role="status" className="text-xs text-muted-foreground">
         {chatErrorText(execution.detail)}
       </p>}
       {execution?.remoteOutcomeUnknown && ["failed", "cancelled", "needs_attention"].includes(execution.progress.state)
         && <p role="status" className="text-xs text-muted-foreground">远程工具结果待确认。请在连接的系统查看执行回执。</p>}
       <ActionBarPrimitive.Root hideWhenRunning className="flex flex-wrap items-center gap-1">
+        {!archived && execution?.canRetryDelivery && <ActionBarPrimitive.Reload asChild>
+          <Button type="button" variant="outline" size="sm" className="max-md:min-h-11">
+            <RotateCcwIcon aria-hidden="true" />重试保存文件
+          </Button>
+        </ActionBarPrimitive.Reload>}
         {execution?.replyId && <><CopyMessage />
           {speech && <>
             <ActionBarPrimitive.Speak asChild><Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10" aria-label="朗读回复" title="朗读回复"><Volume2Icon /></Button></ActionBarPrimitive.Speak>

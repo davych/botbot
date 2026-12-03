@@ -9,6 +9,7 @@ import { enqueue, type JobData } from "../queue";
 import { privateBot } from "../services/bots";
 import { channelBot } from "../services/channels";
 import { channelEvent } from "../services/channel-events";
+import { activityEvent } from "@/shared/contracts/activity";
 
 export type Task = typeof tasks.$inferSelect;
 export type RunningTask = Task & { runId: string };
@@ -123,11 +124,13 @@ export async function emit(task: RunningTask, ...events: BaseEvent[]) {
   });
 }
 
-export async function finish(boss: PgBoss, task: RunningTask, requested: FinalState, detail?: string, message?: { id: string; text: string }) {
-  await db.transaction(tx => finishInTransaction(tx, boss, task, requested, detail, message));
+export async function finish(boss: PgBoss, task: RunningTask, requested: FinalState, detail?: string, message?: { id: string; text: string },
+  failedDelivery = false) {
+  await db.transaction(tx => finishInTransaction(tx, boss, task, requested, detail, message, failedDelivery));
 }
 
-export async function finishInTransaction(tx: Transaction, boss: PgBoss, task: RunningTask, requested: FinalState, detail?: string, message?: { id: string; text: string }) {
+export async function finishInTransaction(tx: Transaction, boss: PgBoss, task: RunningTask, requested: FinalState, detail?: string, message?: { id: string; text: string },
+  failedDelivery = false) {
   await lockThread(tx, task.threadId);
   const current = await checkRun(tx, task, false);
   if (!["running", "cancel_requested"].includes(current.state)) throw new StaleRun();
@@ -151,13 +154,16 @@ export async function finishInTransaction(tx: Transaction, boss: PgBoss, task: R
     await channelEvent(tx, task.threadId, { kind: "message", id: message.id, state: "assistant" });
   }
   const safeDetail = state === "cancelled" ? "任务已停止。" : detail;
+  const deliveryStatus = current.deliveryStatus === "uploading"
+    ? state === "succeeded" ? "ready" : state === "needs_attention" && failedDelivery ? "failed" : null : current.deliveryStatus;
   await saveEvents(tx, task.id, [
+    ...(deliveryStatus && deliveryStatus !== current.deliveryStatus ? [activityEvent({ kind: "delivery", state: deliveryStatus })] : []),
     { type: EventType.STATE_SNAPSHOT, snapshot: { taskId: task.id, state } },
     state === "succeeded"
       ? { type: EventType.RUN_FINISHED, threadId: task.threadId, runId: task.runId }
       : { type: EventType.RUN_ERROR, message: safeDetail ?? "任务未完成。", code: state },
   ]);
-  await tx.update(tasks).set({ state, detail: safeDetail, updatedAt: new Date() }).where(eq(tasks.id, task.id));
+  await tx.update(tasks).set({ state, detail: safeDetail, deliveryStatus, updatedAt: new Date() }).where(eq(tasks.id, task.id));
   await tx.update(agentRuns).set({ state, updatedAt: new Date() }).where(eq(agentRuns.id, task.runId));
   await channelEvent(tx, task.threadId, { kind: "task", id: task.id, state });
   await nextTask(boss, tx, task.threadId);
