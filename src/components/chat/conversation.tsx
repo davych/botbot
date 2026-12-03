@@ -24,12 +24,16 @@ import { submissionId, useConversationDraft } from "./conversation-inputs";
 import type { useChannelRtc } from "./channel-rtc";
 import { useConversationHistory } from "./conversation-history";
 import { ReplyThread } from "./reply-thread";
+import { MessageSearch } from "./message-search";
+import { CreateCollaboration } from "./collaboration";
 
 export type ConversationSnapshot = {
   thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string; archivedAt?: string | null;
     mainThreadId?: string | null; parentMessageId?: string | null };
   botName?: string;
   chatBot?: { id: string; name: string; avatarUrl?: string | null; available: boolean };
+  focus?: string;
+  collaboration?: { id: string; version: number };
   variants?: History[];
   hasEarlier?: boolean;
   defaultModelId?: string | null;
@@ -42,13 +46,15 @@ type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: n
   replyReference?: (item: Publication) => void; replyReview?: ReviewAction };
 
 export function Conversation({ snapshot, actor, canManageChannel, bindable, models, unavailableModels, demo, heading, sidebarTrigger, notice,
-  channelName, replyId, onOpenReply, onCloseReply, realtime, draftChat, focusComposer, botChats, onStarted,
+  channelName, replyId, replyFocus, onOpenReply, onCloseReply, onOpenMessage, onViewLatest, realtime, syncLabel, draftChat, focusComposer, botChats, onStarted,
   onRefresh, onRefreshBindable, onReloadError, onLeave }: {
   snapshot: ConversationSnapshot; actor: { id: string; name: string }; canManageChannel: boolean; bindable: BindableBot[];
   models: ChatModel[]; unavailableModels: UnavailableModel[]; demo: boolean;
   heading: Ref<HTMLHeadingElement>; sidebarTrigger: Ref<HTMLButtonElement>; notice?: ReactNode;
   channelName?: string; replyId?: string; onOpenReply: (id: string) => void; onCloseReply: () => void;
+  replyFocus?: string; onOpenMessage: (threadId: string, messageId: string) => void; onViewLatest: () => void;
   realtime?: ReturnType<typeof useChannelRtc>;
+  syncLabel?: string;
   draftChat?: boolean; focusComposer?: boolean; botChats?: BotChats; onStarted?: () => Promise<void>;
   onRefresh: () => Promise<void>; onRefreshBindable: () => Promise<void>; onReloadError: (error: unknown) => void; onLeave: () => void;
 }) {
@@ -167,6 +173,12 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
         </SheetContent>
       </Sheet>}
       {!draftChat && <div className="col-span-full flex shrink-0 flex-wrap items-center justify-end gap-1 px-1 sm:gap-2 md:flex-nowrap md:px-0">
+        <MessageSearch actorId={actor.id} threadId={thread.id} title={title} onOpen={hit => onOpenMessage(hit.threadId, hit.id)} />
+        {main && bots.length > 0 && <CreateCollaboration threadId={thread.id} bots={bots} onCreated={(id, packet) => {
+          if (packet) realtime?.send(packet);
+          onOpenReply(id);
+          void onRefresh().catch(onReloadError);
+        }} />}
         <Button ref={catalogButton} type="button" variant={panel?.kind === "list" ? "secondary" : "outline"} size="sm"
           className="max-md:min-h-11 max-sm:gap-1" aria-expanded={panel?.kind === "list"}
           aria-haspopup={docked && !replyId ? undefined : "dialog"} aria-controls={panel ? "thread-artifacts" : undefined}
@@ -220,13 +232,15 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
         </Sheet>
       </div>}
     </header>
-    {channel && realtime && <div className="flex shrink-0 items-center gap-1.5 border-b bg-muted/30 px-4 py-1 text-xs text-muted-foreground"
+    {channel && realtime && <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-muted/30 px-4 py-1 text-xs text-muted-foreground"
       data-rtc-open={realtime.state.open} data-rtc-sent={realtime.state.sent} data-rtc-received={realtime.state.received}>
       <span className={`size-1.5 rounded-full ${realtime.state.open ? "bg-emerald-600" : "bg-muted-foreground"}`} aria-hidden="true" />
       {realtime.state.open ? "WebRTC 已连接" : realtime.state.status === "joining" ? "正在加入频道" : "服务器同步"}
+      {syncLabel && <span role="status">· {syncLabel}</span>}
     </div>}
     {notice}
       <Thread id={thread.id} {...history} variants={snapshot.variants} archived={Boolean(thread.archivedAt)}
+        focusMessage={snapshot.focus} onViewLatest={onViewLatest}
         active={active} recent={recent} actorId={actor.id} actorName={actor.name}
         botName={snapshot.botName ?? (channel ? title : "演示 Bot")} botId={thread.botId} bots={bots} channel={channel} models={models} unavailableModels={unavailableModels}
         defaultModelId={snapshot.defaultModelId} demo={demo} draft={draft} onPacket={realtime?.send}
@@ -240,6 +254,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
         }} onPreview={openPreview} onReference={reference} />
     </div>
     {thread.channelId && replyId && <ReplyThread key={replyId} id={replyId} channelId={thread.channelId} mainId={thread.id}
+      focusMessage={replyFocus} onViewLatest={onViewLatest} onOpenMessage={onOpenMessage}
       channelName={title} actor={actor} models={models} unavailableModels={unavailableModels} demo={demo}
       onClose={() => {
         closingReply.current = replyId;

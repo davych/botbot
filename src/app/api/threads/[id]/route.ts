@@ -10,8 +10,10 @@ export function GET(request: Request, { params }: { params: Promise<{ id: string
   return handle(async () => {
     const who = await actor(request.headers);
     const id = uuid.parse((await params).id);
-    const before = new URL(request.url).searchParams.get("before");
-    return json(await snapshot(who.id, id, before ? z.coerce.number().int().positive().parse(before) : undefined));
+    const query = new URL(request.url).searchParams;
+    const before = query.get("before");
+    const focus = uuid.optional().parse(query.get("message") ?? undefined);
+    return json(await snapshot(who.id, id, before ? z.coerce.number().int().positive().parse(before) : undefined, focus));
   });
 }
 

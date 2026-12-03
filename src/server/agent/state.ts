@@ -1,5 +1,6 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { and, asc, count, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, ne, notExists, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { PgBoss } from "pg-boss";
 import { db, type Transaction } from "../db";
 import { agentRuns, bots, messages, providerConnections, providerVersions, taskEvents, tasks, threads } from "../db/schema";
@@ -25,10 +26,18 @@ export async function lockThread(tx: Transaction, id: string) {
 }
 
 export async function nextTask(boss: PgBoss, tx: Transaction, threadId: string) {
+  const prior = alias(tasks, "prior_collaboration_step");
+  const replacement = alias(tasks, "replacement_collaboration_step");
+  const blocked = tx.select({ id: prior.id }).from(prior).where(and(
+    eq(prior.collaborationRevisionId, tasks.collaborationRevisionId),
+    sql`${prior.collaborationOrder} < ${tasks.collaborationOrder}`, ne(prior.state, "succeeded"),
+    notExists(tx.select({ id: replacement.id }).from(replacement).where(eq(replacement.retryOf, prior.id))),
+  ));
   const [head] = await tx.select({ id: tasks.id, jobId: tasks.jobId, state: tasks.state }).from(tasks)
     .innerJoin(messages, eq(messages.id, tasks.messageId))
-    .where(and(eq(tasks.threadId, threadId), inArray(tasks.state, openStates)))
-    .orderBy(sql`${tasks.state} = 'queued'`, asc(messages.seq), asc(tasks.createdAt), asc(tasks.id)).limit(1);
+    .where(and(eq(tasks.threadId, threadId), inArray(tasks.state, openStates),
+      or(ne(tasks.state, "queued"), isNull(tasks.collaborationRevisionId), sql`${tasks.collaborationOrder} < 2`, notExists(blocked))))
+    .orderBy(sql`${tasks.state} = 'queued'`, asc(messages.seq), asc(tasks.collaborationOrder), asc(tasks.createdAt), asc(tasks.id)).limit(1);
   if (!head || head.state !== "queued" || head.jobId) return;
   const jobId = await enqueue(boss, tx, head.id);
   await tx.update(tasks).set({ jobId }).where(eq(tasks.id, head.id));

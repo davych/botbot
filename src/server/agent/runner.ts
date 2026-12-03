@@ -206,13 +206,15 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   if (!configured && !demo) throw new HttpError(409, "请在 Bot 中配置模型。");
   const remote = await remoteTools(task);
   const review = Boolean(task.options.reviewVersionId);
-  const canCreate = !review && (demo || configured?.capabilities.tools === true);
+  const canCreate = !review && (!task.collaborationRole || task.collaborationRole === "lead") && (demo || configured?.capabilities.tools === true);
   const available = await toolsFor(task, demo, remote, canCreate);
   const toolTokens = tokens(Object.keys(available)) + remote.reduce((sum, entry) => sum + tokens(entry.inputSchema), 0);
   const contextWindow = configured?.capabilities.contextWindow ?? 32_768;
   const outputTokens = configured?.capabilities.outputTokens ?? 4096;
-  const { source, system: context, transcript, skills } = await buildContext(task, contextWindow, outputTokens, toolTokens);
+  const { source, system: context, transcript, skills, collaboration } = await buildContext(task, contextWindow, outputTokens, toolTokens);
   await emit(task, activityEvent({ kind: "skills", skills }));
+  if (collaboration) await emit(task, activityEvent({ kind: "collaboration", version: collaboration.version,
+    role: collaboration.role, receipts: collaboration.receipts }));
   const items = canCreate ? (await listArtifacts(task.actorId, task.threadId)).slice(0, 12) : [];
   const selected = task.options.baseVersionId
     ?? (demo && demoRevision(source.body) ? items[0]?.versionId : undefined);

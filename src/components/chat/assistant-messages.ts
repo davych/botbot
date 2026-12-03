@@ -5,7 +5,7 @@ import type { Publication } from "@/shared/contracts/artifacts";
 import type { ReplyThread } from "@/shared/contracts/channels";
 
 export type History = {
-  id: string; role: "assistant" | "user"; body: string; authorName: string; authorId?: string | null; createdAt?: string;
+  id: string; role: "assistant" | "user"; body: string; authorName: string; authorId?: string | null; authorBotId?: string | null; createdAt?: string;
   publication?: Publication; clientId?: string | null; attachments?: ChatAsset[]; seq?: number;
   parentId?: string | null; feedback?: "positive" | "negative"; reply?: ReplyThread; editable?: boolean; quote?: MessageQuote | null;
 };

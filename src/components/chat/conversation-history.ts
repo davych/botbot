@@ -1,16 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Execution } from "@/shared/contracts/activity";
 import { request } from "../api";
 import type { History } from "./assistant-messages";
 import type { ConversationSnapshot } from "./conversation";
 
 export function useConversationHistory(snapshot: ConversationSnapshot, onError: (error: unknown) => void) {
-  const [older, setOlder] = useState<{ anchor: string; history: History[]; executions: Execution[]; hasEarlier: boolean }>();
-  const anchor = snapshot.history[0]?.id;
-  const earlier = older && older.anchor === anchor ? older : undefined;
-  const history = earlier ? [...earlier.history, ...snapshot.history] : snapshot.history;
+  const [older, setOlder] = useState<{ view: string; history: History[]; executions: Execution[]; hasEarlier: boolean }>();
+  const pending = useRef(false);
+  const view = snapshot.focus ?? (snapshot.variants?.length ? snapshot.history[0]?.id ?? "" : snapshot.thread.id);
+  const earlier = older && older.view === view ? older : undefined;
+  const history = earlier ? [...new Map([...earlier.history, ...snapshot.history].map(row => [row.id, row])).values()]
+    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)) : snapshot.history;
   const executions = earlier
     ? [...new Map([...earlier.executions, ...(snapshot.executions ?? [])].map(row => [row.id, row])).values()]
     : snapshot.executions;
@@ -18,12 +20,14 @@ export function useConversationHistory(snapshot: ConversationSnapshot, onError: 
     history, executions, hasEarlier: earlier?.hasEarlier ?? snapshot.hasEarlier,
     async onLoadEarlier() {
       const first = history[0]?.seq;
-      if (!first || !anchor) return;
+      if (!first || pending.current) return;
+      pending.current = true;
       try {
-        const page = await request<ConversationSnapshot>(`/api/threads/${snapshot.thread.id}?before=${first}`);
-        setOlder({ anchor, history: [...page.history, ...(earlier?.history ?? [])],
+        const page = await request<ConversationSnapshot>(`/api/threads/${snapshot.thread.id}?before=${first}${snapshot.focus ? "&message=" + snapshot.focus : ""}`);
+        setOlder({ view, history: [...page.history, ...history],
           executions: [...(page.executions ?? []), ...(earlier?.executions ?? [])], hasEarlier: Boolean(page.hasEarlier) });
       } catch (error) { onError(error); }
+      finally { pending.current = false; }
     },
   };
 }

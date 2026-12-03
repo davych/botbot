@@ -120,6 +120,13 @@
       "when": 1796313394013,
       "tag": "0016_chat_draft_assets",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796316096754,
+      "tag": "0017_collaboration_tasks",
+      "breakpoints": true
     }
   ]
 }

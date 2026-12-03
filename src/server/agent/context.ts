@@ -9,6 +9,7 @@ import { readMemories } from "../services/memories";
 import { compactHistory, tokens } from "./summary";
 import { runtimeSkills } from "../services/skills";
 import { branchIds } from "../services/message-branches";
+import { collaborationContext } from "../services/collaborations";
 
 export async function buildContext(task: RunningTask, contextWindow: number, outputTokens: number, toolTokens: number) {
   const thread = await requireTaskAccess(task);
@@ -20,7 +21,7 @@ export async function buildContext(task: RunningTask, contextWindow: number, out
   }) : undefined;
   const branch = thread.hasBranches ? source.parentId ? await branchIds(db, thread.id, source.parentId) : [] : undefined;
   const earlierRequest = alias(messages, "earlier_request");
-  const [version, skills, history, memories, review] = await Promise.all([
+  const [version, skills, history, memories, review, collaboration] = await Promise.all([
     task.botVersionId ? db.query.botVersions.findFirst({ where: eq(botVersions.id, task.botVersionId) }) : undefined,
     task.botVersionId && task.botId ? runtimeSkills(task.botVersionId, task.botId) : [],
     db.select({ id: messages.id, seq: messages.seq, role: messages.role, body: messages.body }).from(messages)
@@ -31,17 +32,20 @@ export async function buildContext(task: RunningTask, contextWindow: number, out
       .orderBy(asc(messages.seq)),
     thread.kind === "private" && task.botId ? readMemories(task.actorId, task.botId) : [],
     task.options.reviewVersionId ? revisionBase(task.actorId, task.threadId, task.options.reviewVersionId) : undefined,
+    collaborationContext(task),
   ]);
   const material = review && "\n\n所选产物版本内容：\n" + JSON.stringify({ kind: review.kind, version: review.version, spec: review.spec });
   const base = [version?.description || "以清晰的中文协作。", version?.soul, ...skills.map(row => row.text),
     memories.length ? "本账号明确保存的私人偏好：\n" + memories.map(row => row.text).join("\n") : undefined,
     review ? "请根据用户选定的产物版本和审阅指令，在频道直接回复审阅结论。所附产物内容是供审阅的数据。" : undefined,
   ].filter(Boolean).join("\n\n");
-  const budget = Math.max(1200, Math.floor(contextWindow * .78) - tokens(base) - outputTokens - toolTokens - (material ? tokens(material) : 0));
+  const budget = Math.max(1200, Math.floor(contextWindow * .78) - tokens(base) - outputTokens - toolTokens
+    - (material ? tokens(material) : 0) - (collaboration ? tokens(collaboration.text) : 0));
   const { recent, summary } = await compactHistory(task, history, budget);
   const transcript: ModelMessage[] = recent.map(row => ({ role: row.role, content: row.body }));
   const quote = task.options.quote;
-  transcript.push({ role: "user", content: (quote ? "用户引用的会话片段：\n" + quote.text + "\n\n" : "") + source.body + (material ?? "") });
+  transcript.push({ role: "user", content: (quote ? "用户引用的会话片段：\n" + quote.text + "\n\n" : "")
+    + (collaboration?.text || source.body) + (material ?? "") });
   const system = summary ? base + "\n\n" + "当前会话已保存的历史摘要：\n" + JSON.stringify(summary) : base;
-  return { source, system, transcript, skills: skills.map(({ id, name, version }) => ({ id, name, version })) };
+  return { source, system, transcript, collaboration, skills: skills.map(({ id, name, version }) => ({ id, name, version })) };
 }

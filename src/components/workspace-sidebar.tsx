@@ -9,12 +9,15 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupActio
   SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import type { Channel } from "./channels";
 import { BotAvatar, type BotCardData } from "./bot-cards";
+import type { WorkItem } from "@/shared/contracts/activity";
+import { WorkSummary } from "./chat/work-summary";
 
 export const threadHref = (id: string) => "/?thread=" + encodeURIComponent(id);
 export const botHref = (id: string) => "/?bot=" + encodeURIComponent(id);
 const threadRow = "relative pl-3 before:absolute before:inset-y-2 before:left-0 before:w-px before:rounded-full data-[active=true]:text-sidebar-primary data-[active=true]:before:bg-sidebar-primary max-md:h-11";
 
 export function WorkspaceSidebar({ actor, bots, channels, invites, active, activeChannel, activeBot,
+  work, workError, onWorkReload, onWorkOpen,
   onNavigate, onSignOut, onMobileClose }: {
   actor: { name: string; role: "admin" | "user" };
   bots: BotCardData[];
@@ -23,6 +26,7 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
   active: string | undefined;
   activeChannel?: string;
   activeBot?: string;
+  work: WorkItem[]; workError: string; onWorkReload: () => void; onWorkOpen: (item: WorkItem) => void;
   onNavigate: () => void;
   onSignOut: () => void;
   onMobileClose: (navigated: boolean) => void;
@@ -49,6 +53,9 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
         aria-label="关闭会话侧栏" onClick={() => setOpenMobile(false)}><XIcon /></Button>
     </SidebarHeader>
     <SidebarContent role="navigation" aria-label="工作区">
+      <SidebarGroup className="pb-0">
+        <WorkSummary items={work} error={workError} onReload={onWorkReload} onOpen={item => { navigate(); onWorkOpen(item); }} />
+      </SidebarGroup>
       <SidebarGroup>
         <SidebarGroupLabel>协作频道</SidebarGroupLabel>
         <SidebarGroupAction asChild>
@@ -58,7 +65,8 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
           {channels.map(channel => <SidebarMenuItem key={channel.id}>
             <SidebarMenuButton asChild isActive={activeChannel === channel.id || active === channel.threadId} className={threadRow}>
               <Link href={threadHref(channel.threadId)} aria-current={activeChannel === channel.id || active === channel.threadId ? "page" : undefined} onNavigate={navigate}>
-                <HashIcon /><span>{channel.name}</span>
+                <HashIcon /><span className="min-w-0 flex-1 truncate">{channel.name}</span>
+                {work.some(item => item.channelId === channel.id && item.attention) && <Badge variant="secondary" className="ml-auto">待处理</Badge>}
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>)}
@@ -81,6 +89,7 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
                     <span className="line-clamp-2 wrap-anywhere">{bot.name}</span>
                     {context && <span className="block truncate text-xs text-muted-foreground">{context}</span>}
                   </span>
+                  {work.some(item => item.botId === bot.id && !item.channelId && item.attention) && <Badge variant="secondary" className="ml-auto">待处理</Badge>}
                 </Link>
               </SidebarMenuButton>
             </SidebarMenuItem>;

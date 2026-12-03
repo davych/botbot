@@ -3,6 +3,7 @@ import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, tex
 import type { BaseEvent } from "@ag-ui/core";
 import { taskStates } from "@/shared/contracts/activity";
 import type { MessageQuote } from "@/shared/contracts/chat";
+import type { CollaborationInput, CollaborationRole } from "@/shared/contracts/collaboration";
 
 const created = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updated = () => timestamp("updated_at", { withTimezone: true }).notNull().defaultNow();
@@ -78,6 +79,21 @@ export const messageFeedback = pgTable("message_feedback", {
   rating: text("rating", { enum: ["positive", "negative"] }).notNull(), updatedAt: updated(),
 }, t => [unique("message_feedback_actor").on(t.messageId, t.actorId)]);
 
+export const collaborations = pgTable("collaborations", {
+  id: id(), threadId: uuid("thread_id").notNull().unique().references(() => threads.id),
+  sourceId: uuid("source_id").notNull().references(() => messages.id),
+  actorId: text("actor_id").notNull().references(() => user.id),
+  version: integer("version").notNull().default(1), createdAt: created(),
+});
+
+export const collaborationRevisions = pgTable("collaboration_revisions", {
+  id: id(), collaborationId: uuid("collaboration_id").notNull().references(() => collaborations.id),
+  version: integer("version").notNull(), requestId: uuid("request_id").notNull(),
+  requestMessageId: uuid("request_message_id").notNull().references(() => messages.id),
+  brief: text("brief").notNull(), assignments: jsonb("assignments").$type<CollaborationInput["assignments"]>().notNull(),
+  decision: text("decision", { enum: ["accepted", "needs_changes"] }), createdAt: created(),
+}, t => [unique("collaboration_revision").on(t.collaborationId, t.version), unique("collaboration_request").on(t.collaborationId, t.requestId)]);
+
 export const tasks = pgTable("agent_tasks", {
   id: id(), threadId: uuid("thread_id").notNull().references(() => threads.id),
   messageId: uuid("message_id").notNull(),
@@ -87,6 +103,9 @@ export const tasks = pgTable("agent_tasks", {
   botVersionId: uuid("bot_version_id").references((): AnyPgColumn => botVersions.id),
   modelVersionId: uuid("model_version_id").references((): AnyPgColumn => modelVersions.id),
   providerVersionId: uuid("provider_version_id").references((): AnyPgColumn => providerVersions.id),
+  collaborationRevisionId: uuid("collaboration_revision_id").references(() => collaborationRevisions.id),
+  collaborationRole: text("collaboration_role").$type<CollaborationRole>(),
+  collaborationOrder: integer("collaboration_order"),
   modelName: text("model_name"), providerName: text("provider_name"),
   jobId: uuid("job_id"), runId: uuid("run_id"), fence: integer("fence").notNull().default(0),
   startedAt: timestamp("started_at", { withTimezone: true }), detail: text("detail"),
@@ -103,6 +122,7 @@ export const tasks = pgTable("agent_tasks", {
   unique("task_single_retry").on(t.retryOf),
   index("task_message").on(t.messageId),
   index("task_thread").on(t.threadId, t.createdAt),
+  index("task_collaboration_revision").on(t.collaborationRevisionId, t.collaborationOrder),
   uniqueIndex("task_one_running").on(t.threadId).where(sql`${t.state} in ('running','waiting_approval','waiting_tool','cancel_requested')`),
 ]);
 

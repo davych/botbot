@@ -1,10 +1,10 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ActionBarPrimitive, AssistantRuntimeProvider, AuiIf, BranchPickerPrimitive, ComposerPrimitive, groupPartByType, MessagePrimitive,
   SelectionToolbarPrimitive, SuggestionPrimitive, ThreadPrimitive, WebSpeechDictationAdapter, WebSpeechSynthesisAdapter,
   useAui, useAuiState, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
-import { ActivityIcon, BotIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, MessageSquareIcon, PencilIcon, QuoteIcon, RotateCcwIcon, SquareIcon,
+import { ActivityIcon, ArrowDownIcon, BotIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, MessageSquareIcon, PencilIcon, QuoteIcon, RotateCcwIcon, SquareIcon,
   ThumbsDownIcon, ThumbsUpIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import { Markdown } from "@/components/markdown";
 import { ReasoningContent, ReasoningRoot, ReasoningText, ReasoningTrigger } from "@/components/assistant-ui/elements/reasoning";
@@ -20,6 +20,7 @@ import type { ChannelPacket } from "@/shared/contracts/channel-rtc";
 import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { Execution, TaskState } from "@/shared/contracts/activity";
+import { roleLabels } from "@/shared/contracts/collaboration";
 import { ApiError, message, post } from "../api";
 import { chatErrorText } from "./chat-error";
 import { ModelSwitcher } from "./model-switcher";
@@ -32,6 +33,7 @@ import { acceptsImage, Attachments, MessageAsset, uploadMaterial, useDraftMateri
 import { editDraftText, submissionId, useModelPreference, type useConversationDraft } from "./conversation-inputs";
 import { mentionedBots, messageModels } from "./message-models";
 import { chatPrompts, ComposerInput } from "./composer-input";
+import { DeliveryReceipt, OutboxMessage, useOutbox, type PendingMessage } from "./delivery";
 export type { History } from "./assistant-messages";
 export type Active = { id: string; state: string; actorId: string; detail?: string };
 
@@ -61,13 +63,14 @@ function ComposerStatus({ id, label, hint, ready, action }: { id?: string; label
 
 export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarlier, executions, active, recent, actorId, actorName,
   botName, botId, bots, channel, onPacket, onOpenReply, messageLabel = "会话消息", composerPlaceholder,
-  startBotId, onStarted, unavailableBot, composerActions,
+  startBotId, onStarted, unavailableBot, composerActions, focusMessage, onViewLatest,
   models, unavailableModels = [], defaultModelId, demo, reload, refreshModels, draft,
   composer, onPreview, onReference, review, reviewAction, onCloseReview }: {
   id: string; history: History[]; active: Active[]; recent: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
   variants?: History[]; archived?: boolean; hasEarlier?: boolean; onLoadEarlier?: () => Promise<void>;
   executions?: Execution[];
   startBotId?: string; onStarted?: () => Promise<void>; unavailableBot?: boolean; composerActions?: ReactNode;
+  focusMessage?: string; onViewLatest?: () => void;
   models: ChatModel[]; unavailableModels?: UnavailableModel[]; defaultModelId?: string | null; demo: boolean;
   actorName: string; botName: string; botId?: string; reload: () => Promise<void>; refreshModels: () => void;
   onPacket?: (packet: ChannelPacket) => void;
@@ -90,6 +93,13 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const [failedUploads, setFailedUploads] = useState<{ file: File; id: string; error: string; retry: boolean }[]>([]);
   const uploadInFlight = useRef(false);
   const viewport = useRef<HTMLDivElement>(null);
+  const restoreAnchor = useRef<{ id: string; offset: number } | null>(null);
+  const returnToLatest = useRef(false);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [isReadingHistory, setIsReadingHistory] = useState(false);
+  const [lastSeen, setLastSeen] = useState(() => history.at(-1)?.seq ?? 0);
+  const firstMessage = history[0]?.id;
+  const newestMessage = history.at(-1)?.seq ?? 0;
   const positionKey = `botbot.reading.${actorId}.${id}`;
   const [restoredPosition] = useState(() => {
     try { return Number(sessionStorage.getItem(positionKey)) || undefined; } catch { return undefined; }
@@ -99,6 +109,16 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const { assetIds, botIds, mentions, quote, reference, text } = value;
   const materials = useDraftMaterials(id, assetIds, reference?.versionId, startBotId);
   const preference = useModelPreference(actorId, id);
+  const outbox = useOutbox(actorId, id);
+  const { put: putOutbox, clear: clearOutbox } = outbox;
+  const durableClientIds = useMemo(() => new Set(history.filter(row => row.authorId === actorId)
+    .flatMap(row => row.clientId ? [row.clientId] : [])), [history, actorId]);
+  const pendingMessages = outbox.rows.filter(row => !durableClientIds.has(row.submission.clientId));
+  useEffect(() => {
+    if (outbox.rows.some(row => durableClientIds.has(row.submission.clientId))) {
+      queueMicrotask(() => clearOutbox(durableClientIds));
+    }
+  }, [outbox.rows, durableClientIds, clearOutbox]);
   const selectedIds = [...new Set([...botIds, ...(mentions ?? []).map(item => item.id)])];
   const selectedBots = channel ? mentionedBots(bots, botIds, text, mentions) : [];
   const routing = messageModels({ models, unavailable: unavailableModels, preference: preference.choice, demo,
@@ -119,10 +139,40 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     }
   }, [actorId, history, sent, value.id]);
   useEffect(() => {
-    if (!restoredPosition) return;
+    if (!restoredPosition || focusMessage) return;
     const frame = requestAnimationFrame(() => { if (viewport.current) viewport.current.scrollTop = restoredPosition; });
     return () => cancelAnimationFrame(frame);
-  }, [restoredPosition]);
+  }, [focusMessage, restoredPosition]);
+  useLayoutEffect(() => {
+    const view = viewport.current;
+    const anchor = restoreAnchor.current;
+    if (!view || !anchor) return;
+    restoreAnchor.current = null;
+    const node = view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.id)}"]`);
+    if (node) view.scrollTop += node.getBoundingClientRect().top - view.getBoundingClientRect().top - anchor.offset;
+  }, [firstMessage]);
+  useEffect(() => {
+    const view = viewport.current;
+    if (!view) return;
+    if (!focusMessage) {
+      if (returnToLatest.current) {
+        returnToLatest.current = false;
+        const frame = requestAnimationFrame(() => { view.scrollTop = view.scrollHeight; });
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
+    const node = view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(focusMessage)}"]`);
+    if (!node) return;
+    const frame = requestAnimationFrame(() => {
+      node.scrollIntoView({ block: "center" });
+      node.focus({ preventScroll: true });
+      node.dataset.searchHit = "true";
+    });
+    const timer = setTimeout(() => { delete node.dataset.searchHit; }, 2500);
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer); delete node.dataset.searchHit; };
+  }, [focusMessage]);
+  const newMessages = isReadingHistory ? history.filter(row => (row.seq ?? 0) > lastSeen).length : 0;
   const refreshed = useCallback(() => details.current.reload(), []);
   const changed = useCallback(() => { void refreshed().catch(() => {}); }, [refreshed]);
   const runningExecution = executions?.find(execution => execution.id === activeTask?.id);
@@ -150,16 +200,22 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   }), [id, refreshed, speech, voice]);
 
   async function dispatch(body: string, submission: ChatSubmission, review = false) {
+    const pending: PendingMessage | undefined = review || submission.editMessageId ? undefined : {
+      text: body, submission, name: actorName, state: "sending",
+    };
+    if (pending) putOutbox(pending);
     try {
       const { tasks, packet, replyThreadId } = await sendMessage(id, body, submission);
+      if (pending) putOutbox({ ...pending, state: "confirmed" });
       if (packet) onPacket?.(packet);
       if (!replyThreadId) setSubmittedTask(tasks[0]);
       if (review) onCloseReview?.(true);
       else if (!submission.editMessageId) sent(submission.clientId);
-      if (submission.startBotId) await onStarted?.();
+      if (submission.startBotId) await onStarted?.().catch(error => setError(message(error)));
     } catch (error) {
       if (submission.editMessageId) return message(error);
-      setError(message(error));
+      if (pending) putOutbox({ ...pending, state: error instanceof ApiError ? "failed" : "unknown", error: chatErrorText(message(error)) });
+      else setError(message(error));
       if (error instanceof ApiError) { refreshModels(); materials.refresh(); }
     } finally {
       await refreshed().catch(() => {});
@@ -168,6 +224,21 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       setSending(false);
       setSendingReview(false);
     }
+  }
+
+  function recover(entry: PendingMessage, retry: boolean) {
+    if (sendInFlight.current) return;
+    if (retry) {
+      sendInFlight.current = true;
+      setSending(true);
+      void dispatch(entry.text, entry.submission);
+      return;
+    }
+    draft.edit(current => editDraftText({
+      ...current, quote: entry.submission.options?.quote, assetIds: entry.submission.options?.assetIds ?? [], botIds: entry.submission.botIds,
+    }, entry.text), entry.submission.clientId);
+    clearOutbox(new Set([entry.submission.clientId]));
+    requestAnimationFrame(() => { if (composer && typeof composer !== "function") composer.current?.focus(); });
   }
 
   async function saveEdit(sourceId: string, body: string) {
@@ -309,6 +380,19 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       runConfig: { custom: { review: true, submission: { clientId, options: { reviewVersionId: item.versionId }, botIds: [bot.id] } } },
     });
   }
+  async function loadEarlier() {
+    const view = viewport.current;
+    if (!view || !hasEarlier || !onLoadEarlier || isLoadingHistory || restoreAnchor.current) return;
+    const top = view.getBoundingClientRect().top;
+    const anchor = [...view.querySelectorAll<HTMLElement>("[data-message-id]")].find(node => node.getBoundingClientRect().bottom > top);
+    if (anchor?.dataset.messageId) restoreAnchor.current = { id: anchor.dataset.messageId, offset: anchor.getBoundingClientRect().top - top };
+    setIsLoadingHistory(true);
+    try { await onLoadEarlier(); }
+    finally {
+      setIsLoadingHistory(false);
+      requestAnimationFrame(() => { restoreAnchor.current = null; });
+    }
+  }
   const uploadErrors = failedUploads.length > 0 && <ul className="space-y-1 text-xs text-destructive" aria-label="未上传的素材">
     {failedUploads.map(item => <li key={item.id} className="flex flex-wrap items-center gap-x-1">
       <span role="alert" className="min-w-0 wrap-anywhere">{item.file.name} · {item.error}</span>
@@ -322,37 +406,50 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.Root data-slot="botbot-thread" className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ThreadPrimitive.Viewport ref={viewport} role="region" aria-label={messageLabel} tabIndex={0}
-          scrollToBottomOnInitialize={!restoredPosition} scrollToBottomOnThreadSwitch={!restoredPosition}
+          autoScroll={!focusMessage} scrollToBottomOnInitialize={!focusMessage && !restoredPosition}
+          scrollToBottomOnThreadSwitch={!focusMessage && !restoredPosition}
           onScroll={event => {
             const view = event.currentTarget;
             if (!view.clientHeight) return;
+            const reading = view.scrollHeight - view.scrollTop - view.clientHeight >= 40;
+            setIsReadingHistory(reading);
+            if (!reading) setLastSeen(newestMessage);
+            if (!focusMessage && reading && view.scrollTop < 20) void loadEarlier();
+            if (focusMessage) return;
             try {
-              if (view.scrollHeight - view.scrollTop - view.clientHeight < 40) sessionStorage.removeItem(positionKey);
+              if (!reading) sessionStorage.removeItem(positionKey);
               else if (view.scrollTop > 0) sessionStorage.setItem(positionKey, String(view.scrollTop));
             } catch { /* Private windows can restrict storage. */ }
           }}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2">
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7">
-            {hasEarlier && <ThreadPrimitive.LoadEarlier asChild><Button type="button" className="self-center" variant="outline" size="sm">
-              加载更早的消息
-            </Button></ThreadPrimitive.LoadEarlier>}
-            <ThreadPrimitive.Empty><div className="my-auto grid gap-2 py-8 text-center">
+            {hasEarlier && <Button type="button" className="self-center" variant="outline" size="sm" disabled={isLoadingHistory}
+              onClick={() => void loadEarlier()}>{isLoadingHistory ? "正在加载…" : "加载更早的消息"}</Button>}
+            {!pendingMessages.length && <ThreadPrimitive.Empty><div className="my-auto grid gap-2 py-8 text-center">
               <h2 className="text-xl font-semibold tracking-tight">{channel ? "开始频道讨论" : "开始对话"}</h2>
               {!channel && !archived && !unavailableBot && <div className="flex flex-wrap justify-center gap-2"><ThreadPrimitive.Suggestions>{() =>
                   <WelcomePrompt onChoose={prompt => draft.edit(value => ({ ...value, text: prompt }))} />
                 }</ThreadPrimitive.Suggestions></div>}
-            </div></ThreadPrimitive.Empty>
+            </div></ThreadPrimitive.Empty>}
             <ReviewActionContext.Provider value={reviewAction}>
               <EditActionContext.Provider value={saveEdit}>
                 <ThreadPrimitive.Messages components={messageComponents} />
               </EditActionContext.Provider>
             </ReviewActionContext.Provider>
+            {pendingMessages.map(row => <OutboxMessage key={row.submission.clientId} row={row} retrying={sending}
+              onRetry={() => recover(row, true)} onRestore={() => recover(row, false)} />)}
           </div>
         </ThreadPrimitive.Viewport>
         {!archived && <SelectionToolbarPrimitive.Root className="z-50 rounded-md border bg-popover p-1 shadow-md">
           <SelectionToolbarPrimitive.Quote asChild><Button type="button" size="sm" variant="ghost"><QuoteIcon />引用选中内容</Button></SelectionToolbarPrimitive.Quote>
         </SelectionToolbarPrimitive.Root>}
         <footer className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 pt-2 pb-4 sm:px-6 sm:pb-5">
+          {(focusMessage || isReadingHistory) && <Button type="button" variant="outline" size="sm" className="justify-self-end max-md:min-h-11" onClick={() => {
+            if (focusMessage) {
+              returnToLatest.current = true;
+              onViewLatest?.();
+            } else if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
+          }}><ArrowDownIcon />回到最新{newMessages > 0 && <span> · {newMessages} 条新消息</span>}</Button>}
           {composerActions}
           {live.reconnecting && <p className="text-xs text-muted-foreground" role="status">正在重新连接…</p>}
           {error && <Alert variant="destructive"><AlertDescription>{chatErrorText(error)}</AlertDescription></Alert>}
@@ -559,11 +656,12 @@ function UserMessage({ fallback, actorId, archived, onOpenReply }: {
   const reply = useAuiState(state => state.message.metadata.custom?.reply) as ReplyThread | undefined;
   const quote = useAuiState(state => state.message.metadata.custom?.quote) as MessageQuote | undefined;
   const editable = useAuiState(state => state.message.metadata.custom?.editable !== false);
-  return <MessagePrimitive.Root data-message-id={id} data-own={!authorId || authorId === actorId}
-      className="grid max-w-[min(100%,37rem)] gap-1 justify-self-start rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere data-[own=true]:justify-self-end data-[own=true]:border-transparent data-[own=true]:bg-muted">
+  return <MessagePrimitive.Root data-message-id={id} data-own={!authorId || authorId === actorId} tabIndex={-1}
+      className="grid max-w-[min(100%,37rem)] gap-1 justify-self-start rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere data-[own=true]:justify-self-end data-[own=true]:border-transparent data-[own=true]:bg-muted data-[search-hit=true]:ring-2 data-[search-hit=true]:ring-primary">
       <Author fallback={fallback} />
       {quote && <blockquote className="my-1 border-l-2 border-muted-foreground/40 pl-2 text-xs text-muted-foreground">{quote.text}</blockquote>}
       <div data-aui-quote-selectable><MessagePrimitive.Parts /></div>
+      {authorId === actorId && <DeliveryReceipt />}
       {assets?.length ? <ul className="grid min-w-0 gap-2 pt-1" aria-label="消息素材">
         {assets.map(asset => <li key={asset.id} className="min-w-0"><MessageAsset asset={asset} /></li>)}
       </ul> : null}
@@ -578,7 +676,8 @@ function UserMessage({ fallback, actorId, archived, onOpenReply }: {
       {reply && onOpenReply && <Button type="button" size="sm" variant="outline"
         data-reply-id={reply.id} className="mt-1 w-fit max-md:min-h-11"
         onClick={event => onOpenReply(reply.id, event.currentTarget)}>
-        <MessageSquareIcon />{reply.replies ? `${reply.replies} 条回复` : "打开回复线程"}
+        <MessageSquareIcon />{reply.collaborationVersion ? `协作任务 · 第 ${reply.collaborationVersion} 版`
+          : reply.replies ? `${reply.replies} 条回复` : "打开回复线程"}
       </Button>}
   </MessagePrimitive.Root>;
 }
@@ -600,13 +699,16 @@ function AssistantMessage({ fallback, archived, speech, onPreview, onReference }
   const id = useAuiState(state => state.message.id);
   const review = useContext(ReviewActionContext);
   const execution = useAuiState(state => state.message.metadata.custom?.execution) as Execution | undefined;
-  return <MessagePrimitive.Root id={execution && `task-${execution.id}`} tabIndex={execution ? -1 : undefined}
-    data-task-id={execution?.id}
-    className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-2.5 text-sm leading-relaxed wrap-anywhere focus-visible:outline-2">
+  return <MessagePrimitive.Root id={execution && `task-${execution.id}`} tabIndex={-1}
+    data-task-id={execution?.id} data-message-id={id}
+    className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-2.5 rounded-md text-sm leading-relaxed wrap-anywhere focus-visible:outline-2 data-[search-hit=true]:ring-2 data-[search-hit=true]:ring-primary">
     <BotAvatar />
     <div className="grid min-w-0 justify-items-start gap-1.5" data-slot="aui_assistant-message-content">
       <div className="flex flex-wrap items-center gap-2"><Author fallback={fallback} />
-        {execution && execution.progress.state !== "succeeded" && <TaskBadge state={execution.progress.state} />}
+        {execution && <TaskBadge state={execution.progress.state} />}
+        {execution?.progress.collaboration && <span className="text-xs text-muted-foreground">
+          {roleLabels[execution.progress.collaboration.role]} · 执行第 {execution.progress.collaboration.version} 版
+        </span>}
       </div>
       {execution?.retryOf && <p className="text-xs text-muted-foreground">{execution.regenerated ? "重新生成" : "重试同一请求"}</p>}
       <MessagePrimitive.GroupedParts groupBy={groupBy}>
@@ -658,6 +760,8 @@ function AssistantMessage({ fallback, archived, speech, onPreview, onReference }
       {execution?.detail && execution.progress.state !== "cancelled" && <p role="status" className="text-xs text-muted-foreground">
         {chatErrorText(execution.detail)}
       </p>}
+      {execution?.remoteOutcomeUnknown && ["failed", "cancelled", "needs_attention"].includes(execution.progress.state)
+        && <p role="status" className="text-xs text-muted-foreground">远程工具结果待确认。请在连接的系统查看执行回执。</p>}
       <ActionBarPrimitive.Root hideWhenRunning className="flex flex-wrap items-center gap-1">
         {execution?.replyId && <><CopyMessage />
           {speech && <>

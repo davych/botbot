@@ -1,17 +1,24 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { z } from "zod";
 import { mcpApprovalPreview, mcpPublicResult, type McpApprovalPreview, type McpPublicResult } from "./mcp";
+import { roles, type CollaborationRole } from "./collaboration";
 
 export const taskStates = ["queued", "running", "waiting_approval", "waiting_tool", "cancel_requested",
   "succeeded", "failed", "cancelled", "needs_attention"] as const;
 export type TaskState = typeof taskStates[number];
 export const terminalTask = (state: TaskState) => ["succeeded", "failed", "cancelled", "needs_attention"].includes(state);
+export type WorkItem = {
+  id: string; threadId: string; messageId: string; title: string; botId: string | null; botName: string | null; channelId: string | null;
+  attention: boolean; state: TaskState | "business_decision";
+};
 
 const activityName = "botbot.task.activity.v1";
 const toolStatus = z.enum(["pending", "started", "waiting_approval", "approved", "succeeded", "denied", "failed", "cancelled"]);
 const skill = z.object({ id: z.uuid(), name: z.string().max(80), version: z.number().int().positive() });
 const activity = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("model"), step: z.number().int().nonnegative().optional() }),
+  z.object({ kind: z.literal("collaboration"), version: z.number().int().positive(), role: z.enum(roles),
+    receipts: z.array(z.uuid()).max(4) }),
   z.object({ kind: z.literal("skills"), skills: z.array(skill).max(10) }),
   z.object({ kind: z.literal("summary"), id: z.string().max(200), delta: z.string().max(2000) }),
   z.object({ kind: z.literal("tool"), id: z.string(), state: toolStatus }),
@@ -25,6 +32,7 @@ export type TaskProgress = {
   seq: number;
   state: TaskState;
   model: boolean;
+  collaboration?: { version: number; role: CollaborationRole; receipts: string[] };
   skills?: z.infer<typeof skill>[];
   summaries: { id: string; text: string }[];
   tools: ProgressTool[];
@@ -33,6 +41,7 @@ export type TaskProgress = {
 export type Execution = {
   id: string; messageId: string; actorId: string; botId?: string | null; botName?: string | null;
   replyId?: string; retryOf?: string | null; canRetry: boolean; canRegenerate?: boolean; regenerated?: boolean; detail?: string | null;
+  remoteOutcomeUnknown?: boolean;
   model?: { name: string; modelId: string; provider: string; modelVersion: number; providerVersion: number; used: boolean };
   progress: TaskProgress;
 };
@@ -96,6 +105,9 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
         case "model":
           next.model = true;
           if (item.step === 0) next.summaries = [];
+          break;
+        case "collaboration":
+          next.collaboration = { version: item.version, role: item.role, receipts: item.receipts };
           break;
         case "skills": next.skills = item.skills; break;
         case "tool": next.tools = next.tools.map(tool => tool.id === item.id ? {

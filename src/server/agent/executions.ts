@@ -27,6 +27,7 @@ export async function retryExecution(actorId: string, id: string, regenerate = f
     const previous = await tx.query.tasks.findFirst({ where: eq(tasks.retryOf, id) });
     if (previous) return { id: previous.id, state: previous.state };
     const [current] = await tx.select().from(tasks).where(eq(tasks.id, id));
+    if (current.collaborationRevisionId) throw new HttpError(409, "请在协作任务中重新指派这一步。");
     if (regenerate ? current.state !== "succeeded" : !retryable.some(state => state === current.state)) {
       throw new HttpError(409, "此任务无法重新运行。");
     }
@@ -62,6 +63,11 @@ export async function conversationExecutions(tx: Transaction, actorId: string, t
   const replies = new Map(history.flatMap(row => row.replyTaskId ? [[row.replyTaskId, row.id]] : []));
   const rows = await tx.select({ id: tasks.id, messageId: tasks.messageId, actorId: tasks.actorId, botId: tasks.botId, botName: bots.name,
     retryOf: tasks.retryOf, detail: tasks.detail, state: tasks.state,
+    collaborationRevisionId: tasks.collaborationRevisionId,
+    remoteOutcomeUnknown: sql<boolean>`exists (
+      select 1 from ${toolCalls} join ${toolApprovals} on ${toolApprovals.callId} = ${toolCalls.id}
+      where ${toolCalls.taskId} = ${tasks.id} and ${toolCalls.state} = 'started' and ${toolApprovals.state} = 'approved'
+    )`,
     regenerated: sql<boolean>`${tasks.options} ? 'regenerateParent'`,
     modelName: sql<string | null>`coalesce(${tasks.modelName}, ${modelProfiles.name})`, modelId: modelVersions.modelId,
     providerName: sql<string | null>`coalesce(${tasks.providerName}, ${providerConnections.name})`,
@@ -82,8 +88,8 @@ export async function conversationExecutions(tx: Transaction, actorId: string, t
     ...row, replyId: replies.get(row.id), progress: initialProgress(state),
     model: modelName && modelId && providerName && modelVersion && providerVersion
       ? { name: modelName, modelId, provider: providerName, modelVersion, providerVersion, used } : undefined,
-    canRetry: row.actorId === actorId && !writes.has(row.id) && !retried.has(row.id) && retryable.some(value => state === value),
-    canRegenerate: row.actorId === actorId && state === "succeeded" && replies.has(row.id)
+    canRetry: !row.collaborationRevisionId && row.actorId === actorId && !writes.has(row.id) && !retried.has(row.id) && retryable.some(value => state === value),
+    canRegenerate: !row.collaborationRevisionId && row.actorId === actorId && state === "succeeded" && replies.has(row.id)
       && !writes.has(row.id) && !delivered.has(row.id) && !retried.has(row.id),
   } satisfies Execution]));
   const events = await tx.select({ taskId: taskEvents.taskId, event: taskEvents.event, seq: taskEvents.seq }).from(taskEvents)

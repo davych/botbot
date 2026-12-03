@@ -72,16 +72,16 @@ export function useConversationDraft(actorId: string, threadId: string) {
     return () => window.removeEventListener("storage", sync);
   }, [key, publish]);
 
-  const edit = useCallback((update: (draft: Draft) => Omit<Draft, "id">) => {
+  const edit = useCallback((update: (draft: Draft) => Omit<Draft, "id">, submittedId?: string) => {
     const previous = current.current.saved ? loadDraft(key) : current.current;
     const basis = previous.saved ? previous.value : current.current.value;
-    const id = submissionId();
+    const id = submittedId && /^[0-9a-f]{32}$/.test(submittedId) ? submittedId : submissionId();
     const next = { ...update(basis), id };
     try {
       const oldId = localStorage.getItem(key);
       localStorage.setItem(`${key}.${id}`, JSON.stringify(next));
       localStorage.setItem(key, id);
-      if (oldId) localStorage.removeItem(`${key}.${oldId}`);
+      if (oldId && oldId !== id) localStorage.removeItem(`${key}.${oldId}`);
       publish({ value: next, saved: true });
     } catch {
       try { localStorage.removeItem(`${key}.${id}`); } catch { /* Storage is unavailable. */ }

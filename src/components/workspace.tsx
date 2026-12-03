@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { ThreadListRow } from "@/shared/contracts/channels";
 import type { ChannelMessage } from "@/shared/contracts/channel-rtc";
+import type { WorkItem } from "@/shared/contracts/activity";
 import { ApiError, message, request } from "./api";
 import { BotPanel, type BotSettings } from "./bots";
 import { ChannelsPanel, type Channel, type Invite } from "./channels";
@@ -42,10 +43,14 @@ export function Workspace() {
   const draftId = draftKey && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(draftKey) ? draftKey : null;
   const requestedId = requested ?? draftId;
   const requestedReply = requested ? search.get("reply") : null;
+  const requestedMessage = requested ? search.get("message") : null;
+  const focusedMessage = requestedReply ? null : requestedMessage;
   const newItem = search.get("new") === "1";
   const [space, setSpace] = useState<Space>();
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [received, setReceived] = useState<ChannelMessage[]>([]);
+  const [workState, setWorkState] = useState<{ actorId: string; items: WorkItem[]; error: string }>();
+  const [sync, setSync] = useState<{ id: string; label: string }>();
   const [blankId, setBlankId] = useState<string>();
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
@@ -80,6 +85,28 @@ export function Workspace() {
 
   useEffect(() => { void Promise.resolve().then(initialize); }, [initialize]);
 
+  const refreshWork = useCallback(async (signal?: AbortSignal) => {
+    if (!actorId) return;
+    try {
+      const items = await request<WorkItem[]>("/api/workspace/work", { signal });
+      if (!signal?.aborted) setWorkState({ actorId, items, error: "" });
+    } catch (error) {
+      if (!signal?.aborted) setWorkState(previous => ({
+        actorId, items: previous?.actorId === actorId ? previous.items : [], error: message(error),
+      }));
+    }
+  }, [actorId]);
+
+  useEffect(() => {
+    if (!actorId) return;
+    const controller = new AbortController();
+    const refresh = () => { if (!document.hidden) void refreshWork(controller.signal); };
+    const timer = setInterval(refresh, 4000);
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { clearInterval(timer); window.removeEventListener("focus", refresh); controller.abort(); };
+  }, [actorId, refreshWork]);
+
   useEffect(() => {
     if (!actorId || typeof BroadcastChannel === "undefined") return;
     const updates = new BroadcastChannel("botbot.bots." + actorId);
@@ -90,14 +117,22 @@ export function Workspace() {
 
   const refreshThread = useCallback(async (id: string, signal?: AbortSignal) => {
     const read = ++requestedRead.current;
-    const current = await request<ConversationSnapshot>("/api/threads/" + id, { signal });
+    const endpoint = "/api/threads/" + id;
+    let current: ConversationSnapshot;
+    try {
+      current = await request<ConversationSnapshot>(endpoint + (focusedMessage ? "?message=" + encodeURIComponent(focusedMessage) : ""), { signal });
+    } catch (error) {
+      if (!focusedMessage || !(error instanceof ApiError) || error.status !== 404) throw error;
+      current = await request<ConversationSnapshot>(endpoint, { signal });
+      if (!signal?.aborted && selected.current === id) setError("这条消息已删除或无法查看。已返回当前会话。");
+    }
     if (!signal?.aborted && selected.current === id && read > appliedRead.current) {
       appliedRead.current = read;
       cursor.current = Math.max(cursor.current, current.channelCursor);
       setSnapshot(current);
     }
     return current;
-  }, []);
+  }, [focusedMessage]);
 
   const refreshThreadRows = useCallback(async () => {
     const rows = await request<ThreadListRow[]>("/api/threads");
@@ -207,9 +242,9 @@ export function Workspace() {
 
   useEffect(() => {
     if (threadId && parentMessageId && mainId) {
-      router.replace(`${threadHref(mainId)}&reply=${encodeURIComponent(threadId)}`, { scroll: false });
+      router.replace(`${threadHref(mainId)}&reply=${encodeURIComponent(threadId)}${requestedMessage ? "&message=" + encodeURIComponent(requestedMessage) : ""}`, { scroll: false });
     }
-  }, [mainId, parentMessageId, router, threadId]);
+  }, [mainId, parentMessageId, requestedMessage, router, threadId]);
 
   const realtime = useChannelRtc(channelId, threadId, {
     onMessage(row) {
@@ -222,7 +257,12 @@ export function Workspace() {
       } else setReceived(rows => [...rows.filter(item => item.threadId === row.threadId && item.id !== row.id).slice(-249), row]);
     },
     onReconnect() {
-      if (threadId) void refreshThread(threadId).catch(error => {
+      if (!threadId) return;
+      setSync({ id: threadId, label: "正在核对服务器历史" });
+      void refreshThread(threadId).then(() => {
+        if (selected.current === threadId) setSync({ id: threadId, label: "服务器历史已同步" });
+      }).catch(error => {
+        if (selected.current === threadId) setSync({ id: threadId, label: "暂无法同步服务器历史" });
         if (error instanceof ApiError && [401, 404].includes(error.status)) unavailableThread(threadId, channelId);
       });
     },
@@ -293,18 +333,31 @@ export function Workspace() {
       else { navigate(); router.replace("/?view=bots", { scroll: false }); }
     } else await refreshThread(id);
   }
+  function openMessage(threadId: string, messageId: string) {
+    setError("");
+    const primary = requested && requestedReply === threadId ? threadHref(requested) + "&reply=" + encodeURIComponent(threadId) : threadHref(threadId);
+    router.push(primary + "&message=" + encodeURIComponent(messageId), { scroll: false });
+  }
+  function viewLatest() {
+    if (!requested) return;
+    setError("");
+    router.replace(threadHref(requested) + (requestedReply ? "&reply=" + encodeURIComponent(requestedReply) : ""), { scroll: false });
+  }
   const notice = error && <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pt-3"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>;
   const durableIds = new Set(displayed?.history.map(row => row.id));
   const current = displayed && { ...displayed, history: [...displayed.history,
-    ...received.filter(row => !displayed.variants?.length && row.threadId === displayed.thread.id && !durableIds.has(row.id)),
+    ...received.filter(row => !displayed.focus && !displayed.variants?.length && row.threadId === displayed.thread.id && !durableIds.has(row.id)),
   ].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)) };
+  const work = workState?.actorId === actorId ? workState : undefined;
 
   return <SidebarProvider className="h-dvh min-h-0 overflow-hidden">
     <WorkspaceSidebar actor={space.actor} bots={bindable} channels={space.channels} invites={space.invites.length}
+      work={work?.items ?? []} workError={work?.error ?? ""} onWorkReload={() => void refreshWork()}
+      onWorkOpen={item => openMessage(item.threadId, item.messageId)}
       activeChannel={channelId ?? undefined} activeBot={displayed?.thread.botId ?? requestedBot ?? undefined}
       active={view === "chat" ? requested ?? undefined : view} onNavigate={navigate} onMobileClose={navigated => {
         if (!navigated) { sidebarTrigger.current?.focus(); return; }
-        const field = document.querySelector<HTMLElement>("[data-chat-draft] [data-composer] textarea, [data-creation-input]");
+        const field = document.querySelector<HTMLElement>("[data-search-hit], [data-chat-draft] [data-composer] textarea, [data-creation-input]");
         (field ?? heading.current)?.focus({ preventScroll: true });
       }} onSignOut={async () => {
         try {
@@ -347,9 +400,12 @@ export function Workspace() {
         canManageChannel={space.channels.some(channel => channel.id === displayed.thread.channelId && channel.ownerId === space.actor.id)}
         channelName={space.channels.find(channel => channel.id === channelId)?.name}
         replyId={threadId === mainId ? requestedReply ?? undefined : undefined}
+        replyFocus={requestedReply && requestedMessage ? requestedMessage : undefined}
+        onOpenMessage={openMessage} onViewLatest={viewLatest}
         onOpenReply={openReply}
         onCloseReply={() => router.replace(threadHref(displayed.thread.id), { scroll: false })}
         bindable={bindable} models={space.models} unavailableModels={space.unavailableModels} demo={space.demo} realtime={channelId ? realtime : undefined}
+        syncLabel={sync?.id === threadId ? sync?.label : undefined}
         onStarted={async () => {
           const id = displayed.thread.id;
           await refreshThreadRows();
