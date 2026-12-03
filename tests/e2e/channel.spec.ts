@@ -89,6 +89,10 @@ test("two members share authors, messages and preview versions until removal", a
     await guestPage.getByRole("region", { name: "会话消息" }).locator("[data-message-id]").filter({ hasText: "社区教室集合" })
       .locator("[data-reply-id]").click();
     const guestReply = guestPage.getByRole("region", { name: "回复线程", exact: true });
+    await page.getByRole("region", { name: "会话消息" }).locator("[data-message-id]").filter({ hasText: "社区教室集合" })
+      .locator("[data-reply-id]").click();
+    const ownerReply = page.getByRole("region", { name: "回复线程", exact: true });
+    await expect(ownerReply).toHaveAttribute("data-rtc-open", "1", { timeout: 20_000 });
     const card = guestReply.getByTestId("artifact-card").getByRole("link", { name: /预览 活动通知/ });
     await expect(card).toBeVisible({ timeout: 35_000 });
     const link = (await card.getAttribute("href"))!;
@@ -113,6 +117,8 @@ test("two members share authors, messages and preview versions until removal", a
     await guestReply.getByRole("textbox", { name: "消息" }).fill("收到，明天再跟进。");
     await guestReply.getByRole("textbox", { name: "消息" }).press("Enter");
     await expect(guestReply.getByText("收到，明天再跟进。", { exact: true })).toBeVisible();
+    await expect(ownerReply).toHaveAttribute("data-rtc-received", "1");
+    await expect(ownerReply.getByText("收到，明天再跟进。", { exact: true })).toHaveCount(1);
     await guestPage.setViewportSize({ width: 390, height: 844 });
     await expect(guestPage.getByRole("region", { name: "会话消息", exact: true })).toBeHidden();
     await card.click();
@@ -124,6 +130,7 @@ test("two members share authors, messages and preview versions until removal", a
       guest.request.get(snapshotUrl), guest.request.get("/api/tasks/" + a.recent[0].id + "/events"), guest.request.get("/api/artifacts/" + item.id),
     ]);
     expect([thread.status(), task.status(), artifact.status()]).toEqual([404, 404, 404]);
+    expect((await guest.request.post(path + "/rtc", { data: { action: "join", peerId: randomUUID(), threadId: firstChild } })).status()).toBe(404);
     expect((await guest.request.get(download)).status()).toBe(404);
     expect(a.thread.ownerId).toBeNull();
     expect(alice.user.id).not.toBe(bob.user.id);

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ActionBarPrimitive, AssistantRuntimeProvider, AuiIf, BranchPickerPrimitive, ComposerPrimitive, groupPartByType, MessagePrimitive,
   SelectionToolbarPrimitive, SuggestionPrimitive, ThreadPrimitive, WebSpeechDictationAdapter, WebSpeechSynthesisAdapter,
   useAui, useAuiState, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
@@ -69,7 +69,7 @@ function ChannelBotSetup({ empty, canManage, onAdd }: {
   </div>;
 }
 
-function ComposerStatus({ id, label, hint, action }: { id?: string; label?: string; hint?: string; action?: ReactNode }) {
+function ComposerStatus({ id, label, hint, ready, action }: { id?: string; label?: string; hint?: string; ready?: boolean; action?: ReactNode }) {
   return <div className={label ? "flex min-w-0 items-start justify-between gap-2" : "sr-only"}>
     <div id={id} role="status" className="flex min-w-0 gap-2 text-sm leading-snug">
       {label && <>
@@ -79,6 +79,7 @@ function ComposerStatus({ id, label, hint, action }: { id?: string; label?: stri
           {hint && <p className="mt-0.5 text-xs leading-normal text-muted-foreground">{hint}</p>}
         </div>
       </>}
+      {!label && ready && <p>可以手动发送草稿。</p>}
     </div>
     {action}
   </div>;
@@ -104,6 +105,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   review?: ReviewDraft; reviewAction?: ReviewAction; onCloseReview?: (submitted: boolean) => void;
 }) {
   const activeTask = active.find(task => task.state !== "queued") ?? active[0];
+  const composerStatusId = useId();
   const [error, setError] = useState("");
   const [submittedTask, setSubmittedTask] = useState<{ id: string; state: TaskState }>();
   const [sending, setSending] = useState(false);
@@ -342,14 +344,15 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
           </>}
           {archived ? <p className="rounded-md border p-3 text-sm text-muted-foreground">线程已归档。恢复后可继续发送。</p> :
           <ComposerInput composer={composer} channel={channel} bots={bots} hidden={Boolean(review)} text={text} quote={quote}
-            placeholder={composerPlaceholder}
+            placeholder={composerPlaceholder} statusId={composerStatusId}
             onQuote={quote => draft.edit(value => ({ ...value, quote }))} dictation={voice}
             pending={sending} paused={Boolean(current || sendingReview)} blocked={blocked}
             canQueue={Boolean(current && ["queued", "running", "waiting_tool"].includes(current.state))}
             onFiles={files => void attach(files)} onSend={sendDraft}
             onEdit={text => draft.edit(value => ({ ...value, text }))}
             status={<>
-              <ComposerStatus label={activity ?? (uploading ? "正在上传素材…" : sending ? "正在发送消息…" : undefined)}
+              <ComposerStatus id={composerStatusId} ready={Boolean(text.trim())}
+                label={activity ?? (uploading ? "正在上传素材…" : sending ? "正在发送消息…" : undefined)}
                 hint={activity && draft.saved ? "草稿会保留，任务结束后可手动发送。" : undefined} action={stopAction} />
               {!draft.saved && (text || assetIds.length || reference) && <p className="text-xs text-destructive" role="status">浏览器未保存草稿。</p>}
               {active.filter(item => item.state === "queued").length > 0 && <p className="text-xs text-muted-foreground">

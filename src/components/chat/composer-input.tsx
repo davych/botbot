@@ -22,11 +22,11 @@ function findTrigger(text: string, cursor: number) {
   return { kind: found[1], query: found[2].trim().toLowerCase(), from: cursor - found[1].length - found[2].length };
 }
 
-export function ComposerInput({ composer, channel, bots, text, hidden, pending, paused, blocked, canQueue, dictation, placeholder,
+export function ComposerInput({ composer, channel, bots, text, hidden, pending, paused, blocked, canQueue, dictation, placeholder, statusId,
   quote, onQuote, onEdit, onSend, onFiles, status, children }: {
   composer: Ref<HTMLTextAreaElement>; channel: boolean; bots: ChannelBot[]; text: string; hidden: boolean;
   pending: boolean; paused: boolean; blocked: boolean; canQueue: boolean; dictation: boolean;
-  placeholder?: string; quote?: Quote; onQuote: (quote?: Quote) => void; onEdit: (text: string) => void;
+  placeholder?: string; statusId: string; quote?: Quote; onQuote: (quote?: Quote) => void; onEdit: (text: string) => void;
   onSend: (queue: boolean) => void; onFiles: (files: File[]) => void; status?: ReactNode; children: ReactNode;
 }) {
   const aui = useAui();
@@ -139,7 +139,7 @@ export function ComposerInput({ composer, channel, bots, text, hidden, pending, 
       </ul>}
       <ComposerPrimitive.Input asChild submitMode="none" unstable_focusOnRunStart={false}>
         <Textarea ref={composer} aria-label="消息" aria-autocomplete="list" aria-controls={choices.length ? listId : undefined}
-          aria-activedescendant={choices.length ? `${listId}-${choice}` : undefined}
+          aria-activedescendant={choices.length ? `${listId}-${choice}` : undefined} aria-describedby={statusId}
           className="max-h-[min(10rem,30dvh)] min-h-12 min-w-0 resize-none overflow-y-auto border-0 shadow-none focus-visible:ring-1"
           placeholder={placeholder ?? (channel ? "发送消息给频道…" : "输入消息…")} rows={2} maxLength={16000} onChange={event => {
             setDismissed(false);
@@ -161,7 +161,9 @@ export function ComposerInput({ composer, channel, bots, text, hidden, pending, 
       {paused && canQueue && canSend && <Button className="min-h-11 shrink-0" variant="outline" type="button" onClick={() => onSend(true)}>
         <ListEndIcon />加入队列
       </Button>}
-      <Button type="submit" className="min-h-11 min-w-16 shrink-0" disabled={paused || !canSend}><CornerDownLeftIcon className="hidden sm:block" />发送</Button>
+      <Button type="submit" className="min-h-11 min-w-16 shrink-0" aria-describedby={statusId} disabled={paused || !canSend}>
+        <CornerDownLeftIcon className="hidden sm:block" />发送
+      </Button>
     </div>
   </ComposerPrimitive.Root>;
 }
