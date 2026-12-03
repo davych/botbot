@@ -34,7 +34,8 @@ export function WorkspaceLogin({ onLogin, initialError }: { onLogin: () => Promi
           try {
             const result = register ? await authClient.signUp.email({ email, password, name: String(form.get("name")) })
               : await authClient.signIn.email({ email, password });
-            if (result.error) setError(register ? "注册失败，请检查邮箱和密码。" : "登录失败，请检查邮箱和密码。");
+            if (result.error?.code === "EMAIL_PASSWORD_SIGN_UP_DISABLED") setError("此测试地址仅支持已有账号登录。");
+            else if (result.error) setError(register ? "注册失败，请检查邮箱和密码。" : "登录失败，请检查邮箱和密码。");
             else await onLogin();
           } catch { setError("连接失败，请重试。"); }
           finally { setBusy(false); }

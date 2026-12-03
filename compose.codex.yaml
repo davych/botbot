@@ -12,6 +12,7 @@ services:
     environment:
       <<: *codex-app-env
       BOTBOT_CODEX_LAN_IP: ${BOTBOT_CODEX_LAN_IP:-}
+      BOTBOT_CODEX_HTTPS_ORIGIN: ${BOTBOT_CODEX_HTTPS_ORIGIN:-}
     restart: unless-stopped
   worker:
     environment: *codex-app-env

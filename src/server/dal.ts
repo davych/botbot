@@ -1,5 +1,5 @@
 import { and, eq, isNotNull, or } from "drizzle-orm";
-import { auth } from "./auth";
+import { authForRequest } from "./auth";
 import { db, type Transaction } from "./db";
 import { channelMembers, threads, user } from "./db/schema";
 
@@ -8,7 +8,7 @@ export class HttpError extends Error {
 }
 
 export async function actor(headers: Headers) {
-  const session = await auth.api.getSession({ headers, query: { disableCookieCache: true } });
+  const session = await authForRequest(headers).api.getSession({ headers, query: { disableCookieCache: true } });
   if (!session?.user.enabled) throw new HttpError(401, "请登录后继续。");
   return { id: session.user.id, name: session.user.name, role: session.user.role };
 }

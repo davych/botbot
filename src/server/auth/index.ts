@@ -1,4 +1,4 @@
-import { betterAuth } from "better-auth";
+import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { isIPv4 } from "node:net";
 import { db } from "../db";
@@ -8,18 +8,38 @@ const baseURL = process.env.BETTER_AUTH_URL;
 const lanIP = process.env.BOTBOT_CODEX_LAN_IP;
 export const lanOrigin = lanIP && isIPv4(lanIP) && baseURL?.startsWith("http://")
   ? new URL("http://" + lanIP + ":3000") : undefined;
+const httpsPreview = process.env.BOTBOT_CODEX_HTTPS_ORIGIN;
+export const httpsOrigin = httpsPreview ? URL.parse(httpsPreview) : null;
+if (httpsPreview && (httpsOrigin?.protocol !== "https:" || httpsOrigin.origin !== httpsPreview || /[*?]/.test(httpsOrigin.host))) {
+  throw new Error("BOTBOT_CODEX_HTTPS_ORIGIN must be an exact HTTPS origin.");
+}
 
-export const auth = betterAuth({
+const options = {
   database: drizzleAdapter(db, { provider: "pg", schema: { user, session, account, verification } }),
-  baseURL: baseURL && lanOrigin ? {
-    allowedHosts: [new URL(baseURL).host, lanOrigin.host],
-    protocol: "http",
-    fallback: baseURL,
-  } : baseURL,
   secret: process.env.BETTER_AUTH_SECRET,
   emailAndPassword: { enabled: true, minPasswordLength: 12 },
   user: { additionalFields: {
     role: { type: ["user", "admin"], defaultValue: "user", input: false },
     enabled: { type: "boolean", defaultValue: true, input: false },
   } },
+} satisfies BetterAuthOptions;
+
+export const auth = betterAuth({
+  ...options,
+  baseURL: baseURL && lanOrigin ? {
+    allowedHosts: [new URL(baseURL).host, lanOrigin.host],
+    protocol: "http",
+    fallback: baseURL,
+  } : baseURL,
 });
+
+// The temporary HTTPS host can use Secure cookies without changing HTTP sessions on the LAN.
+const httpsAuth = httpsOrigin && betterAuth({
+  ...options,
+  baseURL: httpsOrigin.origin,
+  emailAndPassword: { ...options.emailAndPassword, disableSignUp: true },
+});
+
+export function authForRequest(headers: Headers) {
+  return httpsAuth && headers.get("host") === httpsOrigin?.host ? httpsAuth : auth;
+}

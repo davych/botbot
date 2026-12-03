@@ -1,6 +1,6 @@
 import "server-only";
 import { ZodError } from "zod";
-import { lanOrigin } from "./auth";
+import { httpsOrigin, lanOrigin } from "./auth";
 import { HttpError } from "./dal";
 
 export function json(body: unknown, status = 200) {
@@ -21,8 +21,9 @@ export async function handle(action: () => Promise<Response>) {
 export function sameOrigin(request: Request) {
   const origin = request.headers.get("origin");
   if (!origin) return;
-  const expected = lanOrigin && request.headers.get("host") === lanOrigin.host
-    ? lanOrigin.origin : new URL(process.env.BETTER_AUTH_URL ?? request.url).origin;
+  const host = request.headers.get("host");
+  const alternateOrigin = [lanOrigin, httpsOrigin].find(url => url?.host === host);
+  const expected = alternateOrigin?.origin ?? new URL(process.env.BETTER_AUTH_URL ?? request.url).origin;
   if (origin !== expected) {
     throw new HttpError(403, "请求来源无效。");
   }
