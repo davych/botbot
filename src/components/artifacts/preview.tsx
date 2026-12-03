@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, MaximizeIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, MaximizeIcon, QuoteIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -10,19 +10,26 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SlideRenderer } from "./slide-renderer";
 import { ArtifactContentView } from "./content";
-import type { ArtifactContent } from "@/shared/contracts/artifacts";
+import { artifactHref, artifactTypes } from "./links";
+import { ArtifactPane } from "./pane";
+import type { ArtifactContent, Publication } from "@/shared/contracts/artifacts";
 
 type Preview = ArtifactContent & {
   id: string; threadId: string; title: string; versionId: string; currentId: string;
   versions: { id: string; version: number }[];
   download: { extension: string; label: string };
 };
+const loadError = "加载预览失败，请重试。";
 
-export function Preview({ id, initialVersion }: { id: string; initialVersion?: string }) {
+export function Preview({ id, initialVersion, pane }: {
+  id: string; initialVersion?: string;
+  pane?: { title: string; docked: boolean; onClose: () => void; onReference: (item: Publication) => void };
+}) {
   const [data, setData] = useState<Preview>();
   const [version, setVersion] = useState(initialVersion);
   const [page, setPage] = useState(0);
   const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
   const [fullscreenError, setFullscreenError] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
   const loading = Boolean(version && data?.versionId !== version && !error);
@@ -31,57 +38,77 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
     const controller = new AbortController();
     void (async () => {
       const response = await fetch("/api/artifacts/" + id + (version ? "?version=" + version : ""), { cache: "no-store", signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (response.status >= 500) throw new Error(loadError);
       if (!response.ok) {
         setData(undefined);
         setError(response.status === 401 ? "请先登录。" : "无法访问该预览版本。");
         return;
       }
-      setData(await response.json());
+      const result = await response.json();
+      if (controller.signal.aborted) return;
+      setData(result);
       setPage(0);
+      setFullscreenError(false);
       setError("");
-    })().catch(() => { if (!controller.signal.aborted) setError("加载预览失败，请刷新重试。"); });
+    })().catch(() => {
+      if (!controller.signal.aborted) {
+        setData(undefined);
+        setError(loadError);
+      }
+    });
     return () => controller.abort();
-  }, [id, version]);
+  }, [id, version, retry]);
 
-  return <main className="flex min-h-dvh min-w-0 flex-col">
-    <header className="flex min-h-16 flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2 sm:px-5">
-      <Button asChild size="sm" variant="ghost" className="max-sm:min-h-11">
-        <Link href={data ? "/?thread=" + data.threadId : "/"}><ArrowLeftIcon />返回会话</Link>
+  const title = data?.title ?? pane?.title ?? "产物预览";
+  const ready = data && !loading && !error;
+  const controls = data && <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <Label className="shrink-0 gap-1.5 sm:gap-2">版本<NativeSelect className="max-sm:h-11 max-sm:pl-2" value={version ?? data.versionId} onChange={event => {
+      setError("");
+      setVersion(event.target.value);
+      if (!pane) window.history.replaceState(null, "", "?version=" + event.target.value);
+    }}>
+      {data.versions.map(item => <option value={item.id} key={item.id}>第 {item.version} 版{item.id === data.currentId ? "（当前）" : ""}</option>)}
+    </NativeSelect></Label>
+    {ready && <div className="ml-auto flex items-center gap-1">
+      {pane && <Button type="button" size="icon" variant="ghost" className="max-sm:size-11" aria-label="引用预览版本" title="引用预览版本"
+        onClick={() => {
+          const selectedVersion = data.versions.find(item => item.id === data.versionId);
+          if (selectedVersion) pane.onReference({ id, title, versionId: data.versionId, version: selectedVersion.version });
+        }}><QuoteIcon /></Button>}
+      <Button asChild variant="outline" size="sm" className="max-sm:min-h-11">
+        <a href={"/api/artifacts/" + id + "/download?version=" + data.versionId} aria-label={`下载 ${data.download.label}`}>
+          <DownloadIcon />下载<span className={pane ? "hidden sm:inline" : undefined}>{data.download.label}</span>
+          {!pane && <span className="hidden sm:inline">(.{data.download.extension})</span>}
+        </a>
       </Button>
-      <h1 className="min-w-0 flex-1 text-base font-semibold wrap-anywhere sm:text-lg">{data?.title ?? "产物预览"}</h1>
-      {data && <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-4">
-        <Label className="shrink-0">版本<NativeSelect className="max-sm:h-11" value={version ?? data.versionId} onChange={event => {
-          setError("");
-          setVersion(event.target.value);
-          window.history.replaceState(null, "", "?version=" + event.target.value);
-        }}>
-          {data.versions.map(item => <option value={item.id} key={item.id}>第 {item.version} 版{item.id === data.currentId ? "（当前）" : ""}</option>)}
-        </NativeSelect></Label>
-        {!loading && !error && <Button asChild variant="outline" size="sm" className="max-sm:min-h-11">
-          <a href={"/api/artifacts/" + id + "/download?version=" + data.versionId}>
-            <DownloadIcon />下载 {data.download.label} <span className="hidden sm:inline">(.{data.download.extension})</span>
-          </a>
-        </Button>}
-      </div>}
-    </header>
-    {error && <div className="p-4"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>}
+    </div>}
+  </div>;
+
+  const body = <>
+    {error && <div className="p-4"><Alert variant="destructive"><AlertDescription>{error}
+      {error === loadError && <Button variant="outline" size="sm" className="mt-2" onClick={() => {
+        setError("");
+        setRetry(value => value + 1);
+      }}>重试</Button>}
+    </AlertDescription></Alert></div>}
     {(!data || loading) && !error && <div className="mx-auto w-full max-w-3xl p-5" role="status" aria-label="正在读取预览">
       <Skeleton className="aspect-video w-full" />
     </div>}
-    {data && !loading && !error && data.kind !== "slide_deck" && <ArtifactContentView content={data} />}
-    {data?.kind === "slide_deck" && selected && !loading && !error && <div className="flex min-w-0 flex-1 flex-col md:grid md:grid-cols-[15rem_minmax(0,1fr)]">
-      <nav className="flex min-w-0 gap-1 overflow-x-auto border-b bg-sidebar p-2 md:flex-col md:overflow-visible md:border-r md:border-b-0 md:p-3" aria-label="幻灯片目录">
+    {ready && data.kind !== "slide_deck" && <ArtifactContentView content={data} embedded={Boolean(pane)} />}
+    {ready && data.kind === "slide_deck" && selected && <div className="flex min-h-full min-w-0 flex-col @3xl:grid @3xl:grid-cols-[13.5rem_minmax(0,1fr)]">
+      <nav className="flex min-w-0 gap-1 overflow-x-auto border-b bg-sidebar p-2 @3xl:flex-col @3xl:overflow-visible @3xl:border-r @3xl:border-b-0 @3xl:p-3" aria-label="幻灯片目录">
         {data.spec.slides.map((slide, index) => <Button key={index} type="button" variant={page === index ? "secondary" : "ghost"}
-          className="h-auto min-h-11 shrink-0 justify-start whitespace-normal md:w-full" aria-current={page === index ? "page" : undefined}
+          className="h-auto min-h-11 max-w-48 shrink-0 justify-start whitespace-normal @3xl:w-full" aria-current={page === index ? "page" : undefined}
           onClick={() => setPage(index)}>
-          <div className="hidden w-[4.5rem] shrink-0 overflow-hidden rounded-sm border md:block" aria-hidden="true">
+          <div className="hidden w-[4.5rem] shrink-0 overflow-hidden rounded-sm border @3xl:block" aria-hidden="true">
             <SlideRenderer slide={{ ...slide, image: undefined }}
               theme={data.spec.theme} page={index + 1} total={data.spec.slides.length} assetUrl={() => ""} />
           </div>
-          <span className="min-w-0 text-left wrap-anywhere"><small className="mr-1 text-muted-foreground tabular-nums md:block">{index + 1}</small>{slide.title}</span>
+          <span className="min-w-0 text-left wrap-anywhere"><small className="mr-1 text-muted-foreground tabular-nums @3xl:block">{index + 1}</small>{slide.title}</span>
         </Button>)}
       </nav>
-      <section className="min-w-0 self-center p-3 sm:p-5 lg:p-8">
+      <section className="min-w-0 self-stretch p-3 @sm:p-5 @3xl:self-center @3xl:p-8">
         <div className="preview-stage mx-auto max-w-5xl overflow-hidden rounded-sm border focus-visible:outline-2 focus-visible:outline-offset-2"
           ref={stage} tabIndex={0} role="region" aria-label="幻灯片画布"
           onKeyDown={event => {
@@ -107,5 +134,28 @@ export function Preview({ id, initialVersion }: { id: string; initialVersion?: s
         {fullscreenError && <p role="status" className="mt-2 text-center text-sm text-muted-foreground">当前浏览器无法启动全屏。</p>}
       </section>
     </div>}
+  </>;
+
+  if (pane) return <ArtifactPane docked={pane.docked} title={title} subtitle={data && artifactTypes[data.kind].label}
+    closeLabel="关闭预览" onClose={pane.onClose} bodyLabel="预览内容" controls={controls}
+    action={<Button asChild variant="ghost" size="sm" className="max-sm:min-h-11">
+      <Link href={artifactHref(id, version ?? data?.versionId)} target="_blank" rel="noopener" aria-label="在新标签页打开独立预览">
+        <ArrowUpRightIcon />独立打开
+      </Link>
+    </Button>}>
+    {body}
+  </ArtifactPane>;
+
+  return <main className="flex h-dvh min-w-0 flex-col">
+    <header className="flex min-h-16 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2 sm:px-5">
+      <Button asChild size="sm" variant="ghost" className="max-sm:min-h-11">
+        <Link href={data ? "/?thread=" + data.threadId : "/"}><ArrowLeftIcon />返回会话</Link>
+      </Button>
+      <h1 className="line-clamp-2 min-w-0 flex-1 text-base font-semibold wrap-anywhere sm:text-lg">{title}</h1>
+      {controls && <div className="w-full sm:w-auto">{controls}</div>}
+    </header>
+    <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto" tabIndex={0} role="region" aria-label="预览内容">
+      {body}
+    </div>
   </main>;
 }

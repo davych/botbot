@@ -53,7 +53,7 @@ export class PlatformAgUiAgent extends AbstractAgent {
     else { this.onActivity?.(undefined); this.onSettled?.(); }
   }
 
-  private async send(input: RunAgentInput, signal: AbortSignal): Promise<string | undefined> {
+  private async send(input: RunAgentInput, signal: AbortSignal): Promise<Activity | undefined> {
     const last = input.messages.at(-1);
     const text = last?.role === "user" && typeof last.content === "string" ? last.content : "";
     const submission = this.submission?.(text);
@@ -67,7 +67,7 @@ export class PlatformAgUiAgent extends AbstractAgent {
           body, signal, cache: "no-store",
         });
         const result = await response.json();
-        if (response.ok) { this.onSubmitted?.(); return result.tasks[0]?.id; }
+        if (response.ok) { this.onSubmitted?.(); return result.tasks[0]; }
         if (response.status < 500) throw new ClientError(result.error ?? "消息发送失败。");
       } catch (error) {
         if (signal.aborted || error instanceof ClientError || attempt >= 3) throw error;
@@ -81,7 +81,8 @@ export class PlatformAgUiAgent extends AbstractAgent {
     return new Observable(subscriber => {
       const controller = new AbortController();
       void (async () => {
-        const taskId = submit ? await this.send(input, controller.signal) : this.activeTask;
+        const submitted = submit ? await this.send(input, controller.signal) : undefined;
+        const taskId = submit ? submitted?.id : this.activeTask;
         if (!taskId) {
           subscriber.next({ type: EventType.RUN_STARTED, threadId: input.threadId, runId: input.runId });
           subscriber.next({ type: EventType.RUN_FINISHED, threadId: input.threadId, runId: input.runId });
@@ -90,7 +91,7 @@ export class PlatformAgUiAgent extends AbstractAgent {
           return;
         }
         this.activeTask = taskId;
-        this.onActivity?.({ id: taskId, state: "queued" });
+        if (submitted) this.onActivity?.(submitted);
         let after = submit ? 0 : this.resumeAfter;
         let started = false;
         let attempts = 0;

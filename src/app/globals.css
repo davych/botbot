@@ -116,6 +116,8 @@
 .artifact-document pre { @apply overflow-x-auto rounded-md bg-muted p-3 text-sm; }
 .artifact-document blockquote { @apply border-l pl-3 text-muted-foreground; }
 .artifact-document :is(td, th) { @apply border px-2 py-1; }
+.artifact-document[data-embedded] > :first-child { @apply mt-0; }
+.artifact-document[data-embedded] > :last-child { @apply mb-0; }
 
 @media (prefers-reduced-motion: reduce) {
   [data-slot="sheet-content"], [data-slot="sheet-overlay"], [data-slot="sidebar-container"], [data-slot="sidebar-gap"] {

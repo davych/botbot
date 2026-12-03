@@ -10,6 +10,7 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupActio
 import type { Channel } from "./channels";
 
 export const threadHref = (id: string) => "/?thread=" + encodeURIComponent(id);
+const threadRow = "relative pl-3 before:absolute before:inset-y-2 before:left-0 before:w-px before:rounded-full data-[active=true]:text-sidebar-primary data-[active=true]:before:bg-sidebar-primary max-md:h-11";
 
 export function WorkspaceSidebar({ actor, threads, channels, invites, active, onNavigate, onSignOut, onMobileClose }: {
   actor: { name: string; role: "admin" | "user" };
@@ -50,7 +51,7 @@ export function WorkspaceSidebar({ actor, threads, channels, invites, active, on
         </SidebarGroupAction>
         <SidebarMenu aria-label="私聊">
           {threads.map(thread => <SidebarMenuItem key={thread.id}>
-            <SidebarMenuButton asChild isActive={active === thread.id} className="max-md:h-11">
+            <SidebarMenuButton asChild isActive={active === thread.id} className={threadRow}>
               <Link href={threadHref(thread.id)} aria-current={active === thread.id ? "page" : undefined} onNavigate={navigate}>
                 <BotIcon /><span>{thread.name}</span>
               </Link>
@@ -66,7 +67,7 @@ export function WorkspaceSidebar({ actor, threads, channels, invites, active, on
         </SidebarGroupAction>
         <SidebarMenu aria-label="协作频道">
           {channels.map(channel => <SidebarMenuItem key={channel.id}>
-            <SidebarMenuButton asChild isActive={active === channel.threadId} className="max-md:h-11">
+            <SidebarMenuButton asChild isActive={active === channel.threadId} className={threadRow}>
               <Link href={threadHref(channel.threadId)} aria-current={active === channel.threadId ? "page" : undefined} onNavigate={navigate}>
                 <HashIcon /><span>{channel.name}</span>
               </Link>

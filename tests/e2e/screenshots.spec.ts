@@ -30,12 +30,16 @@ test("one composer makes three typed artifacts with working version-specific dow
   const admin = await adminContext(browser);
   try { await configureStorage(admin.request, "聊天产物验证", "artifact-chat/" + randomUUID()); }
   finally { await admin.close(); }
-  await register(context.request, "林晨");
+  await register(context.request, "演示成员");
+  const channel = await context.request.post("/api/channels", { data: { name: "社区活动筹备" } });
+  expect(channel.status()).toBe(201);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "演示会话" })).toBeVisible();
   await expect(page.getByRole("button", { name: "生成幻灯片" })).toHaveCount(0);
   const thread = page.url();
   const cards = page.getByTestId("artifact-card");
+  const composer = page.getByRole("textbox", { name: "消息", exact: true });
+  const catalog = page.getByRole("button", { name: /^产物/ });
   await send(page, "早上好，先一起聊聊活动。");
   await expect(page.getByText(/我们可以先整理目标与约束/)).toBeVisible();
   await expect(cards).toHaveCount(0);
@@ -47,27 +51,43 @@ test("one composer makes three typed artifacts with working version-specific dow
   await expect(first).toBeVisible({ timeout: 30_000 });
   await expect(cards).toHaveCount(1);
   const oldUrl = (await first.getAttribute("href"))!;
-  await first.click();
+  await composer.fill("待发送的补充说明");
+  await first.press("Enter");
+  const dock = page.getByRole("complementary", { name: "活动通知" });
+  await expect(dock.getByRole("heading", { name: "活动通知" })).toBeFocused();
   await expect(page.getByRole("article", { name: "文档预览" })).toContainText("周六 14:00");
+  await expect(composer).toBeVisible();
+  await expect(page).toHaveURL(thread);
+  await page.keyboard.press("Escape");
+  await expect(first).toBeFocused();
+  await catalog.press("Enter");
+  await page.getByRole("complementary", { name: "产物", exact: true }).getByRole("link", { name: /预览 活动通知/ }).click();
+  await expect(dock).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
+  const mobile = page.getByRole("dialog", { name: "活动通知" });
+  await expect(mobile).toBeVisible();
+  await expect(mobile.getByRole("article", { name: "文档预览" })).toContainText("周六 14:00");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  await capture("document.png");
+  await capture("workspace-mobile-preview.png");
   const oldDoc = await download(page, /下载 Markdown/, info.outputPath("notification-v1.md"));
   expect(oldDoc.name).toMatch(/\.md$/);
   expect(oldDoc.bytes.toString()).toContain("周六 14:00");
-  await page.getByRole("link", { name: "返回会话" }).click();
+  await mobile.getByRole("button", { name: "返回会话" }).click();
+  await expect(catalog).toBeFocused();
+  await expect(composer).toHaveValue("待发送的补充说明");
+  await expect(page).toHaveURL(thread);
 
+  await page.setViewportSize({ width: 1366, height: 960 });
   await send(page, "把三项活动预算做成表格：场地 320 元，宣传 180 元，材料 240 元。");
   await cards.filter({ hasText: "活动预算表" }).getByRole("link", { name: /预览/ }).click({ timeout: 30_000 });
   await expect(page.getByRole("table")).toContainText("宣传");
   await expect(page.getByRole("cell", { name: "180" })).toBeVisible();
-  await page.setViewportSize({ width: 1366, height: 900 });
-  await capture("table.png");
+  await capture("workspace-desktop.png");
   const table = await download(page, /下载 CSV/, info.outputPath("budget.csv"));
   expect(table.name).toMatch(/\.csv$/);
   expect(table.bytes.subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
   expect(table.bytes.toString()).toContain('"宣传","180"');
-  await page.getByRole("link", { name: "返回会话" }).click();
+  await page.getByRole("button", { name: "关闭预览" }).click();
 
   await page.getByRole("button", { name: "添加素材" }).click();
   const sheet = page.getByRole("dialog", { name: "添加素材" });
@@ -84,7 +104,6 @@ test("one composer makes three typed artifacts with working version-specific dow
   await page.setViewportSize({ width: 390, height: 844 });
   await slides.scrollIntoViewIfNeeded();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  await capture("chat.png");
   await slides.click();
   const canvas = page.getByRole("region", { name: "幻灯片画布" });
   await expect(canvas.getByRole("img", { name: "活动素材" })).toBeVisible();
@@ -98,7 +117,8 @@ test("one composer makes three typed artifacts with working version-specific dow
   await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
   await page.evaluate(() => document.exitFullscreen());
   await page.setViewportSize({ width: 1366, height: 900 });
-  await capture("slides.png");
+  await expect(page.getByRole("complementary", { name: "社区共创活动" })).toBeVisible();
+  await expect(canvas).toContainText("90分钟");
   const pptx = info.outputPath("activity.pptx");
   const powerPoint = await download(page, /下载 PowerPoint/, pptx);
   expect(powerPoint.name).toMatch(/\.pptx$/);
@@ -106,7 +126,7 @@ test("one composer makes three typed artifacts with working version-specific dow
   expect(execFileSync("unzip", ["-Z1", pptx], { encoding: "utf8" })).toContain("ppt/media/");
   expect(execFileSync("unzip", ["-p", pptx, "ppt/slides/slide3.xml"], { encoding: "utf8" })).toMatch(/28人.*90分钟/s);
 
-  await page.goto(thread);
+  await page.getByRole("button", { name: "关闭预览" }).click();
   await doc.getByRole("button", { name: "引用此版本：活动通知" }).click();
   await expect(page.getByText("引用 活动通知 · 第 1 版")).toBeVisible();
   await send(page, "在原通知补上：请携带笔记本。");
@@ -121,9 +141,19 @@ test("one composer makes three typed artifacts with working version-specific dow
   await expect(page.getByRole("article", { name: "文档预览" })).not.toContainText("请携带笔记本");
   const selectedOld = await download(page, /下载 Markdown/, info.outputPath("notification-selected-old.md"));
   expect(selectedOld.bytes).toEqual(oldDoc.bytes);
+  await expect(page).toHaveURL(thread);
+  const [standalone] = await Promise.all([
+    context.waitForEvent("page"),
+    page.getByRole("link", { name: "在新标签页打开独立预览" }).click(),
+  ]);
+  await expect(standalone).toHaveURL(new URL(oldUrl, thread).href);
+  await expect(standalone.getByRole("article", { name: "文档预览" })).toContainText("周六 14:00");
+  await expect(standalone.getByRole("link", { name: "返回会话" })).toHaveAttribute("href", new URL(thread).pathname + new URL(thread).search);
+  await standalone.close();
 
-  await page.goto(thread);
-  await doc.filter({ hasText: "第 1 版" }).getByRole("button", { name: "引用此版本：活动通知" }).click();
+  await page.getByRole("button", { name: "引用预览版本" }).click();
+  await expect(composer).toBeFocused();
+  await expect(page.getByText("引用 活动通知 · 第 1 版")).toBeVisible();
   await send(page, "从引用的旧通知补上：到场请签到。");
   await doc.getByRole("link", { name: /第 3 版/ }).click({ timeout: 30_000 });
   const third = page.getByRole("article", { name: "文档预览" });

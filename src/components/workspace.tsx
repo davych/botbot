@@ -2,20 +2,16 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BotIcon, HashIcon, ListTodoIcon, Settings2Icon, UserRoundIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { TaskOptions } from "@/shared/contracts/chat";
+import type { Publication } from "@/shared/contracts/artifacts";
 import { ApiError, message, post, request } from "./api";
 import { BotPanel, type BotSettings } from "./bots";
-import { ChannelsPanel, ChannelSettings, type Channel, type ChannelBot, type Invite } from "./channels";
-import { TaskBadge, ThreadDetails, type Publication } from "./chat/details";
-import { Memories } from "./chat/memories";
+import { ChannelsPanel, type Channel, type Invite } from "./channels";
 import { Attachments } from "./chat/attachments";
-import { Thread, type Active, type History } from "./chat/thread";
+import { Conversation, type ConversationSnapshot } from "./chat/conversation";
 import { authClient, WorkspaceLogin } from "./workspace-login";
 import { threadHref, WorkspaceSidebar } from "./workspace-sidebar";
 
@@ -23,12 +19,6 @@ type Space = BotSettings & {
   actor: { id: string; name: string; role: "admin" | "user" };
   threads: { id: string; name: string }[]; channels: Channel[]; invites: Invite[];
 };
-type Snapshot = {
-  thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string };
-  history: History[]; active: Active[]; recent: Active[]; artifacts: Publication[];
-  channelCursor: number; bots: ChannelBot[];
-};
-
 export function WorkspaceLoading() {
   return <main className="grid min-h-dvh place-items-center px-4" role="status" aria-label="正在加载工作区">
     <div className="grid w-full max-w-sm gap-3">
@@ -45,10 +35,9 @@ export function Workspace() {
   const requested = view === "chat" ? search.get("thread") : null;
   const newItem = search.get("new") === "1";
   const [space, setSpace] = useState<Space>();
-  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
-  const [generation, setGeneration] = useState(0);
   const [draft, setDraft] = useState<{ threadId: string; options: TaskOptions; referenceTitle?: string }>();
   const selected = useRef<string | null>(null);
   const cursor = useRef(0);
@@ -73,7 +62,7 @@ export function Workspace() {
   useEffect(() => { void Promise.resolve().then(initialize); }, [initialize]);
 
   const refreshThread = useCallback(async (id: string, signal?: AbortSignal) => {
-    const current = await request<Snapshot>("/api/threads/" + id, { signal });
+    const current = await request<ConversationSnapshot>("/api/threads/" + id, { signal });
     if (!signal?.aborted && selected.current === id) {
       cursor.current = Math.max(cursor.current, current.channelCursor);
       setSnapshot(current);
@@ -92,6 +81,7 @@ export function Workspace() {
 
   const leave = useCallback(() => {
     selected.current = null;
+    shouldFocus.current = true;
     router.replace("/?view=channels", { scroll: false });
     void Promise.resolve().then(refreshSpace).catch(error => setError(message(error)));
   }, [refreshSpace, router]);
@@ -161,8 +151,11 @@ export function Workspace() {
   if (!space) return <WorkspaceLogin onLogin={initialize} initialError={error} />;
 
   const refresh = () => refreshSpace().then(() => {});
-  const task = thread?.active[0] ?? thread?.recent[0];
-  const Icon = channelId ? HashIcon : BotIcon;
+  const notice = error && <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pt-3"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>;
+  function reference(item: Publication) {
+    if (!threadId) return;
+    setDraft({ threadId, options: { ...options, baseVersionId: item.versionId }, referenceTitle: item.title + " · 第 " + item.version + " 版" });
+  }
 
   return <SidebarProvider className="h-dvh min-h-0 overflow-hidden">
     <WorkspaceSidebar actor={space.actor} threads={space.threads} channels={space.channels} invites={space.invites.length}
@@ -179,54 +172,15 @@ export function Workspace() {
         } catch { setError("无法退出，请重试。"); }
       }} />
     <SidebarInset className="min-w-0 min-h-0">
-      <header className="flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-3 py-2 md:px-5">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+      {!thread && <>
+        <header className="flex min-h-16 shrink-0 items-center gap-2 border-b px-2 py-2 sm:px-4">
           <SidebarTrigger ref={sidebarTrigger} className="size-11 md:size-9" aria-label="切换会话侧栏" />
-          <div className="min-w-0">
-            <h1 ref={heading} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 text-base font-semibold outline-none">
-              {thread && <Icon className="hidden size-4 shrink-0 text-muted-foreground sm:block" />}
-              <span className="truncate" title={thread?.thread.name}>{thread?.thread.name ?? (view === "bots" ? "我的 Bot" : view === "channels" ? "频道" : "会话")}</span>
-            </h1>
-            {thread && <p className="text-xs text-muted-foreground">{channelId ? "协作频道" : "私人会话"}</p>}
-          </div>
-        </div>
-        {thread && <div key={thread.thread.id} className="flex flex-wrap items-center gap-1.5 max-sm:w-full max-sm:pl-1 sm:justify-end">
-          {task && <span role="status" className="hidden md:block"><TaskBadge state={task.state} /></span>}
-          {(channelId || thread.thread.botId) && <Sheet>
-            <SheetTrigger asChild><Button variant="ghost" size="sm" className="max-sm:min-h-11">
-              {channelId ? <Settings2Icon /> : <UserRoundIcon />}{channelId ? "频道设置" : "个人记忆"}
-            </Button></SheetTrigger>
-            <SheetContent className="w-full gap-0 sm:max-w-md">
-              <SheetHeader><SheetTitle>{channelId ? "频道设置" : "个人记忆"}</SheetTitle>
-                <SheetDescription>{channelId ? "查看成员与 Bot，管理本频道的访问和连接。" : "管理这个 Bot 在你的私聊中可用的偏好。"}</SheetDescription></SheetHeader>
-              <div className="min-h-0 overflow-y-auto px-4 pb-5">
-                {channelId ? <ChannelSettings channelId={channelId}
-                  bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]}
-                  onChanged={() => refreshThread(thread.thread.id)} onLeave={leave} /> : <Memories threadId={thread.thread.id} />}
-              </div>
-            </SheetContent>
-          </Sheet>}
-          <Sheet>
-            <SheetTrigger asChild><Button variant="ghost" size="sm" className="max-sm:min-h-11">
-              <ListTodoIcon />{thread.active.some(task => task.state === "waiting_approval" && task.actorId === space.actor.id) ? "待审批" : "会话详情"}
-            </Button></SheetTrigger>
-            <SheetContent className="w-full gap-0 sm:max-w-md">
-              <SheetHeader><SheetTitle>会话详情</SheetTitle>
-                <SheetDescription>查看网页预览、近期任务与工具审批。</SheetDescription></SheetHeader>
-              <div className="min-h-0 overflow-y-auto px-4 pb-5">
-                <ThreadDetails active={thread.active} recent={thread.recent} actorId={space.actor.id}
-                  artifacts={thread.artifacts.filter(item => !thread.history.some(row => row.publication?.versionId === item.versionId))}
-                  onReference={item => setDraft({ threadId: thread.thread.id, options: { ...options, baseVersionId: item.versionId },
-                    referenceTitle: item.title + " · 第 " + item.version + " 版" })} onResolved={async () => {
-                  await refreshThread(thread.thread.id);
-                  setGeneration(value => value + 1);
-                }} />
-              </div>
-            </SheetContent>
-          </Sheet>
-        </div>}
-      </header>
-      {error && <div className="mx-auto w-full max-w-3xl px-3 pt-3"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>}
+          <h1 ref={heading} tabIndex={-1} className="rounded-sm text-base font-semibold focus-visible:outline-2 sm:text-lg">
+            {view === "bots" ? "我的 Bot" : view === "channels" ? "频道" : "会话"}
+          </h1>
+        </header>
+        {notice}
+      </>}
       {view === "bots" && <div className="min-h-0 flex-1 overflow-y-auto">
         <BotPanel settings={space} admin={space.actor.role === "admin"} reload={refresh} focusForm={newItem} open={async botId => {
           const created = await post<{ id: string }>("/api/threads", { botId });
@@ -240,11 +194,10 @@ export function Workspace() {
       {view === "chat" && !thread && !error && <div className="mx-auto grid w-full max-w-3xl gap-4 p-6" role="status" aria-label="正在读取会话">
         <Skeleton className="h-14 w-2/3" /><Skeleton className="h-20 w-3/4" />
       </div>}
-      {thread && <Thread key={thread.thread.id + ":" + generation} id={thread.thread.id} history={thread.history} active={thread.active}
-        actorId={space.actor.id} actorName={space.actor.name} botName={thread.thread.name} bots={thread.bots} channel={Boolean(channelId)} options={options}
-        onSubmitted={() => setDraft(undefined)} reload={() => void refreshThread(thread.thread.id).catch(error => setError(message(error)))}
-        onReference={item => setDraft({ threadId: thread.thread.id, options: { ...options, baseVersionId: item.versionId },
-          referenceTitle: item.title + " · 第 " + item.version + " 版" })}
+      {thread && <Conversation key={thread.thread.id} snapshot={thread} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
+        bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]} options={options}
+        onSubmitted={() => setDraft(undefined)} onRefresh={() => refreshThread(thread.thread.id)} onReloadError={error => setError(message(error))}
+        onLeave={leave} onReference={reference}
         extras={<Attachments threadId={thread.thread.id} options={options} referenceTitle={currentDraft?.referenceTitle}
           onAssets={assetIds => setDraft({ threadId: thread.thread.id, options: { ...options, assetIds }, referenceTitle: currentDraft?.referenceTitle })}
           clearReference={() => setDraft({ threadId: thread.thread.id, options: { assetIds: options?.assetIds } })} />} />}

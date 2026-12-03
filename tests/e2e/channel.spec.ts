@@ -87,8 +87,12 @@ test("two members share authors, messages and preview versions until removal", a
     const two = await again.json();
     expect(one.tasks).toHaveLength(2);
     expect(two.tasks.map((row: { id: string }) => row.id).sort()).toEqual(one.tasks.map((row: { id: string }) => row.id).sort());
+    await guestPage.setViewportSize({ width: 390, height: 844 });
+    await card.click();
+    await expect(guestPage.getByRole("dialog", { name: "活动通知" })).toBeVisible();
     expect((await context.request.post(path, { data: { action: "remove-member", userId: bob.user.id } })).status()).toBe(200);
     await expect(guestPage.getByRole("alert").filter({ hasText: "访问权限" })).toBeVisible();
+    await expect(guestPage.getByRole("article", { name: "文档预览" })).toHaveCount(0);
     const [thread, task, artifact] = await Promise.all([
       guest.request.get(snapshotUrl), guest.request.get("/api/tasks/" + a.recent[0].id + "/events"), guest.request.get("/api/artifacts/" + item.id),
     ]);
