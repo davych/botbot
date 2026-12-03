@@ -267,7 +267,8 @@ test("a channel reply stays readable and editable beside its artifact", async ({
   await expect(preview).toBeVisible();
   await composer.fill("并排阅读时发出的回复");
   await reply.getByRole("button", { name: "发送", exact: true }).click();
-  await expect(reply.getByText("并排阅读时发出的回复", { exact: true })).toBeVisible();
+  const sent = viewport.locator("[data-message-id]").filter({ hasText: "并排阅读时发出的回复" });
+  await expect(sent.getByLabel("发送状态")).toHaveText("已发送");
   await expect(preview).toBeVisible();
   await preview.getByRole("button", { name: "关闭预览", exact: true }).click();
   await expect(open).toBeFocused();
