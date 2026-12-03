@@ -1,0 +1,17 @@
+{
+  "chromeTabsZoom": 2,
+  "before": {
+    "width": 1440,
+    "height": 900,
+    "pageWidth": 1440,
+    "scale": 1
+  },
+  "after": {
+    "width": 720,
+    "height": 450,
+    "pageWidth": 720,
+    "scale": 2
+  },
+  "dialogAccessible": true,
+  "focusRestored": true
+}

@@ -1,0 +1,8 @@
+{
+  "environment": "isolated loopback database",
+  "noModels": true,
+  "ordinaryRequiredField": true,
+  "serverStatus": 400,
+  "adminCanOpenProviderSetup": true,
+  "adminFocusReturned": true
+}

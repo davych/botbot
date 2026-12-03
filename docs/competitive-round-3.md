@@ -8,7 +8,7 @@
 | --- | --- |
 | COMP-49 | `chat/details.tsx` 的就绪卡显示业务标题、类型、版本与动作。真实 CSV 从频道的产物列表打开原请求，回复线程中的目标消息被定位并突出。 |
 | COMP-50 | `artifacts/catalog.tsx` 使用标题、类型、来源 Bot 和更新日期过滤。私聊与频道均有入口。LAN 频道有三件产物，标题和类型各命中一件，所选 Bot 三件，未来起始日期零件。 [筛选记录](screenshots/comp3/catalog-filters.json) |
-| COMP-51 | `chat/conversation.tsx` 在宽屏并行打开产物区，保留 Composer 和正在读的消息。长 Chat 真实滚轮定位后，面板打开、关闭时同一消息偏移均为 −362 px，草稿内容保留。桌面幻灯片可用方向键换页。 [交互记录](screenshots/comp3/interaction-result.json) |
+| COMP-51 | `chat/conversation.tsx` 在宽屏并行打开产物区，保留 Composer 和正在读的消息。长 Chat 真实滚轮定位后，面板打开、关闭时同一消息偏移均为 −362 px，草稿内容保留。桌面幻灯片可用方向键换页。独立验收后也在回复 Thread 接通了并排预览。 [私聊交互记录](screenshots/comp3/interaction-result.json) · [回复 Thread 并排补测](reply-preview-qa.md) |
 | COMP-52 | `artifacts/pane.tsx` 窄屏采用独立视图。390 px 触控账号预览、比较、关闭，各自回到原触发按钮或同一回复线程。 [390 px 预览](screenshots/comp3/reading-390.png) |
 | COMP-53 | `artifacts/version-comparison.tsx` 比较所选版本，各自可下载。实际读书会对照 300 与 350 元。隔离浏览器直接引用 Markdown 第 1 版生成第 3 版，验证结果只沿所选第 1 版。 [390 px 对比](screenshots/comp3/reading-version-compare-390.png) |
 | COMP-54 | `shared/contracts/artifacts.ts` 保留业务标题、版本和扩展名。从产品下载并实开两版 Markdown、CSV 和三页 PPTX，逐文件核对名称、MIME 和内容。 |
