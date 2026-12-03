@@ -1,0 +1,34 @@
+{
+  "search": [
+    {
+      "query": "独立模拟登记 105 号",
+      "initiallyLoaded": true,
+      "id": "23eab649-685a-4f9a-8850-1d3385273957",
+      "highlight": true,
+      "focus": true,
+      "active": "DIV"
+    },
+    {
+      "query": "独立模拟登记 8 号 · 旧名单",
+      "initiallyLoaded": false,
+      "id": "210152cf-f590-450a-befc-bbabdf15c572",
+      "highlight": false,
+      "focus": false,
+      "active": "BODY"
+    }
+  ],
+  "pages": [
+    {
+      "id": "fdaf39d0-11f6-419f-b1f1-6397866821ec",
+      "before": 60,
+      "after": 59.5,
+      "count": 100
+    },
+    {
+      "id": "93f2a940-a46d-465f-82ca-e8bf9560497c",
+      "before": 60,
+      "after": 28,
+      "count": 112
+    }
+  ]
+}
