@@ -9,7 +9,9 @@ services:
   minio:
     restart: unless-stopped
   web:
-    environment: *codex-app-env
+    environment:
+      <<: *codex-app-env
+      BOTBOT_CODEX_LAN_IP: ${BOTBOT_CODEX_LAN_IP:-}
     restart: unless-stopped
   worker:
     environment: *codex-app-env

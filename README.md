@@ -143,6 +143,24 @@ bash scripts/codex-local.sh stop
 
 Compose 服务和 systemd 用户桥接在启动终端退出后继续运行。停止命令保留 PostgreSQL 和 MinIO 的命名卷以及本地密钥。重新运行 `up` 即可恢复服务。
 
+### 局域网 Web 入口
+
+在已有本机测试环境的 `.env.codex-local` 中设置 `BOTBOT_CODEX_LAN_IP=192.168.2.128`。当前主机的 `enp3s0` 使用 `192.168.2.0/24`，已有入站规则允许该网段访问这个地址的 TCP 3000。启动前确认该地址仍在网卡上，且端口可用。
+
+```sh
+bash scripts/codex-local.sh lan-up
+systemctl --user is-active botbot-codex-lan
+curl --fail --output /dev/null http://192.168.2.128:3000/
+```
+
+从同一局域网打开 `http://192.168.2.128:3000`，使用本机测试环境初始化的账号登录。宿主机用户服务只监听该局域网 IP 的 TCP 3000，按 TCP 对端地址限制来源到同一个 `/24`，并转发到 Docker Web 的 `http://127.0.0.1:5387`。两个 Web 地址都可以登录，各自使用当前主机范围内的 HTTP 会话 Cookie。
+
+```sh
+bash scripts/codex-local.sh lan-stop
+```
+
+`lan-stop` 关闭局域网代理，环回 Web 仍可用。完整的 `up` 根据 `BOTBOT_CODEX_LAN_IP` 决定是否启动代理，`stop` 会同时关闭代理。若 DHCP 更换地址，先停止代理，在 `.env.codex-local` 填入新地址并确认现有入站规则仍覆盖目标 IP，再运行 `lan-up` 并通过新 URL 登录。
+
 ## 管理员配置
 
 ![平台管理页的分区导航和 OpenAI 连接及模型表单，API Key 字段留空](docs/screenshots/admin.png)

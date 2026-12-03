@@ -6,6 +6,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 env_file="$PWD/.env.codex-local"
 project=botbot-codex-local
 unit=botbot-codex-bridge
+lan_unit=botbot-codex-lan
 node_bin=${BOTBOT_CODEX_NODE_BIN:-$(command -v node)}
 export BOTBOT_CODEX_UID BOTBOT_CODEX_GID
 BOTBOT_CODEX_UID=$(id -u)
@@ -54,6 +55,22 @@ start_bridge() {
     --unix-socket "$XDG_RUNTIME_DIR/botbot-codex-local/bridge.sock" http://localhost/health > /dev/null
 }
 
+stop_lan() {
+  if systemctl --user is-active --quiet "$lan_unit"; then systemctl --user stop "$lan_unit"; fi
+}
+
+start_lan() {
+  local ip=${BOTBOT_CODEX_LAN_IP:?set BOTBOT_CODEX_LAN_IP in .env.codex-local}
+  stop_lan
+  systemd-run --user --quiet --collect --unit="$lan_unit" \
+    --property=Restart=on-failure --property=RestartSec=2s --property=NoNewPrivileges=yes \
+    --setenv="BOTBOT_CODEX_LAN_IP=$ip" --setenv="BOTBOT_WEB_PORT=${BOTBOT_WEB_PORT:-5387}" \
+    "$node_bin" "$PWD/scripts/codex-lan.mjs"
+  curl --noproxy '*' --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors --max-time 3 \
+    "http://$ip:3000/" > /dev/null
+  printf 'botbot LAN Web is ready at http://%s:3000\n' "$ip"
+}
+
 provision_minio() (
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
@@ -89,9 +106,9 @@ case "$action" in
     fi
     [[ -e "$env_file" ]] || create_env
     ;;
-  stop|status|check) ;;
+  stop|status|check|lan-up|lan-stop) ;;
   *)
-    printf '%s\n' "Usage: bash scripts/codex-local.sh {up|stop|status|check}" >&2
+    printf '%s\n' "Usage: bash scripts/codex-local.sh {up|stop|status|check|lan-up|lan-stop}" >&2
     exit 2
     ;;
 esac
@@ -116,8 +133,10 @@ case "$action" in
     compose run --rm bootstrap scripts/init-admin.ts
     compose up -d --wait --no-build litellm web worker
     "$node_bin" scripts/codex-local.mjs configure
+    if [[ -n ${BOTBOT_CODEX_LAN_IP:-} ]]; then start_lan; else stop_lan; fi
     ;;
   stop)
+    stop_lan
     compose stop
     if systemctl --user is-active --quiet "$unit"; then systemctl --user stop "$unit"; fi
     ;;
@@ -127,5 +146,14 @@ case "$action" in
     ;;
   check)
     "$node_bin" scripts/codex-local.mjs check
+    ;;
+  lan-up)
+    : "${BOTBOT_CODEX_LAN_IP:?set BOTBOT_CODEX_LAN_IP in .env.codex-local}"
+    compose build web
+    compose up -d --wait --no-build --no-deps web
+    start_lan
+    ;;
+  lan-stop)
+    stop_lan
     ;;
 esac
