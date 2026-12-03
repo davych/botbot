@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { eq } from "drizzle-orm";
 import { afterAll, expect, test, vi } from "vitest";
 import { db, pool } from "@/server/db";
-import { channelInvitations, checkpoints, messages, tasks, threadContexts, threads, toolCalls, user } from "@/server/db/schema";
+import { channelInvitations, checkpoints, messages, tasks, threadContexts, threads, toolCalls, user, userBotMemories } from "@/server/db/schema";
 import { saveConnection, remoteTools } from "@/server/mcp/config";
 import { mcpUrl } from "@/server/mcp/network";
 import { discoverTools } from "@/server/mcp/transport";
@@ -15,7 +15,9 @@ import { queueName, webQueue } from "@/server/queue";
 import { saveBot } from "@/server/services/bots";
 import { botInput } from "@/shared/contracts/config";
 import { answerInvite, channelList, createChannel, manageChannel } from "@/server/services/channels";
-import * as memory from "@/server/services/memories";
+import { buildContext } from "@/server/agent/context";
+import { botContent } from "@/server/services/bot-content";
+import { newThread } from "@/server/services/threads";
 import { snapshot, submit } from "@/server/services/chat";
 
 afterAll(async () => {
@@ -57,7 +59,6 @@ test("channel writes require approval and use only channel credentials and conte
   vi.stubEnv("BOTBOT_DEMO", "true");
   vi.stubEnv("BOTBOT_TEST_MCP_ORIGIN", origin);
   const boss = await webQueue();
-  const reads = vi.spyOn(memory, "readMemories");
   try {
     expect((await discoverTools(origin + "/private", { kind: "none" }, false)).length).toBe(1);
     const owner = { id: randomUUID(), name: "Owner", role: "user" as const };
@@ -85,9 +86,21 @@ test("channel writes require approval and use only channel credentials and conte
     await saveConnection(owner, mcpInput.parse({
       name: "Channel", scope: "channel", channelId: room.id, url: origin + "/channel", auth: { kind: "bearer", token: "channel-fixture-secret" },
     }));
-    await expect(memory.memoryList(guest, room.threadId)).rejects.toMatchObject({ status: 403 });
-    await expect(memory.changeMemory(guest, { action: "save", threadId: room.threadId, text: "channel local only" }))
-      .rejects.toMatchObject({ status: 403 });
+    const privateChat = await newThread(owner, { botId: bot.id });
+    const previousMemory = "Legacy private preference sentinel";
+    const [oldMemory] = await db.insert(userBotMemories).values({
+      userId: owner.id, botId: bot.id, sourceId: privateChat.id, text: previousMemory,
+    }).returning();
+    const privateMessage = await submit(owner, { clientId: randomUUID(), threadId: privateChat.id, text: "Private context" });
+    const [privateTask] = privateMessage.tasks;
+    await boss.cancel(queueName, privateTask.jobId ?? (await db.query.tasks.findFirst({ where: eq(tasks.id, privateTask.id) }))!.jobId!);
+    const context = await buildContext({ ...privateTask, runId: randomUUID() }, 32000, 4096, 0);
+    expect(context.system).toContain("私人会话");
+    expect(context.system).not.toContain(previousMemory);
+    expect((await db.query.userBotMemories.findFirst({ where: eq(userBotMemories.id, oldMemory.id) }))?.text).toBe(previousMemory);
+    expect(await botContent(owner.id, room.threadId, bot.id, false, "SOUL.md")).toMatchObject({ role: "owner" });
+    expect(await botContent(guest.id, room.threadId, bot.id, false, "SOUL.md")).toMatchObject({ role: "member" });
+    await expect(botContent(guest.id, privateChat.id, bot.id, true, "MEMORY.md")).rejects.toMatchObject({ status: 404 });
     const prior = await db.insert(messages).values(Array.from({ length: 15 }, (_, index) => ({
       threadId: room.threadId, role: "user" as const, authorId: guest.id, authorName: guest.name,
       body: (index === 0 ? "必须保留 35%。待办：确认日期。" : "") + "\n" + "协作记录。".repeat(1200),
@@ -120,7 +133,6 @@ test("channel writes require approval and use only channel credentials and conte
     expect(JSON.stringify(tool?.output)).toContain("[已隐藏]");
     expect(JSON.stringify(tool?.output)).not.toContain("channel-fixture-secret");
     expect(executed).toEqual([{ path: "/channel", auth: "Bearer channel-fixture-secret" }]);
-    expect(reads).not.toHaveBeenCalled();
     const second = await submit(guest, { clientId: randomUUID(), threadId: room.threadId, text: "@Fixture Bot /fixture-mcp record", botIds: [bot.id] });
     const after = await db.query.tasks.findFirst({ where: eq(tasks.id, second.tasks[0].id) });
     await boss.cancel(queueName, after!.jobId!);
@@ -133,7 +145,6 @@ test("channel writes require approval and use only channel credentials and conte
     expect((await db.query.tasks.findFirst({ where: eq(tasks.id, after!.id) }))?.state).toBe("cancelled");
     expect(executed).toHaveLength(1);
   } finally {
-    reads.mockRestore();
     vi.unstubAllEnvs();
     server.closeAllConnections();
     server.close();

@@ -7,6 +7,8 @@ export const artifactTypes = {
   slide_deck: { label: "演示文稿", Icon: PresentationIcon },
 } satisfies Record<ArtifactKind, { label: string; Icon: typeof FileTextIcon }>;
 
-export function artifactHref(id: string, versionId?: string) {
-  return `/artifacts/${id}${versionId ? `?version=${versionId}` : ""}`;
+export function artifactApiHref(id: string, version?: string, target?: { botId: string; threadId: string }, download = false) {
+  const query = new URLSearchParams(target ? { thread: target.threadId, bot: target.botId } : undefined);
+  if (version) query.set("version", version);
+  return "/api/artifacts/" + id + (download ? "/download" : "") + (query.size ? "?" + query : "");
 }

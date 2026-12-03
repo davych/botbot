@@ -5,6 +5,7 @@ import { db } from "../db";
 import { slideDrafts, toolCalls } from "../db/schema";
 import { checkRun, emit, NeedsAttention, type RunningTask } from "../agent/state";
 import { publishArtifact, publishSpec, revisionBase } from "../services/artifacts";
+import { resolveBotScope } from "../services/bot-scope";
 import { artifactTools, isArtifactTool } from "@/shared/contracts/artifacts";
 import { scheduleSlides } from "./generate";
 import { finishDelivery, markArtifactUpload } from "./ready";
@@ -18,7 +19,7 @@ export async function deliverArtifact(boss: PgBoss, task: RunningTask, call: typ
   if (task.options.baseVersionId && baseId !== task.options.baseVersionId) {
     throw new NeedsAttention("请基于消息中引用的版本继续修订。");
   }
-  if (baseId) await revisionBase(task.actorId, task.threadId, baseId);
+  if (baseId) await revisionBase(await resolveBotScope(task.actorId, task.threadId, task.botId), baseId);
   if (input.kind === "slide_deck") {
     await scheduleSlides(boss, task, { ...task.options, baseVersionId: baseId, requirements: input.requirements });
     return;

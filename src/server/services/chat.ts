@@ -10,16 +10,16 @@ import { privateBot } from "./bots";
 import { channelBot, channelDirectory, channelPeople } from "./channels";
 import { channelEvent } from "./channel-events";
 import { resolveModel } from "../providers/config";
-import { assetInfo, listArtifacts, referenceForThread, scopedAssets } from "./artifacts";
+import { assetInfo, referenceForThread, scopedAssets } from "./artifacts";
+import { resolveBotScope } from "./bot-scope";
 import { conversationExecutions } from "../agent/executions";
 import { isImageAsset, type ChatAsset, type SendMessage } from "@/shared/contracts/chat";
-import { roles } from "@/shared/contracts/collaboration";
 import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
 import { publicToolEvent } from "@/shared/contracts/activity";
 import { signChannelMessage } from "./channel-rtc";
 import { branchIds, idleBranch, moveBranch } from "./message-branches";
 import { startChat } from "./threads";
-import { addExecution, startCollaboration } from "./collaborations";
+import { addExecution } from "./collaborations";
 
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
   if (input.options?.artifact && process.env.BOTBOT_DEMO !== "true") {
@@ -60,15 +60,10 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       return { message: edited, tasks: [], packet: undefined };
     }
     if (original) await idleBranch(tx, input.threadId);
-    const { baseVersionId, reviewVersionId, artifact, requirements, assetIds, collaboration } = input.options ?? {};
-    if (collaboration && (!inChannelMain || original || reviewVersionId)) throw new HttpError(400, "请从频道主对话发起协作任务。");
+    const { baseVersionId, assetIds } = input.options ?? {};
     const quote = input.options?.quote ?? original?.quote ?? undefined;
-    if (reviewVersionId && (!channelId || input.botIds?.length !== 1 || baseVersionId || artifact || requirements || assetIds?.length)) {
-      throw new HttpError(400, "请选择一个频道 Bot 审阅指定的产物版本。");
-    }
     const queued = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.threadId, input.threadId), inArray(tasks.state, openStates))).limit(20);
-    if (reviewVersionId && queued.length) throw new HttpError(409, "请等待当前任务结束后再发送审阅。");
     if (queued.length === 20) throw new HttpError(429, "会话排队任务已满，请等待已有任务完成。");
     if (queued.length && (await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.threadId, input.threadId),
       inArray(tasks.state, openStates), sql`${tasks.options} ? 'regenerateParent'`)).limit(1)).length) {
@@ -77,10 +72,6 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     if (quote && !await tx.query.messages.findFirst({ columns: { id: true }, where: and(
       eq(messages.id, quote.messageId), eq(messages.threadId, input.threadId),
     ) })) throw new HttpError(404, "找不到引用的消息。");
-    const referenceId = reviewVersionId ?? baseVersionId;
-    const reference = referenceId ? await referenceForThread(tx, input.threadId, referenceId) : undefined;
-    if (baseVersionId && !reference?.currentId) throw new HttpError(404, "找不到当前会话的基准版本。");
-    if (reviewVersionId && !reference) throw new HttpError(404, "找不到当前频道的产物版本。");
     const directory = channelId && (inChannelMain || thread.parentMessageId) ? await channelDirectory(channelId, tx) : undefined;
     const mentioned = directory
       ? findBotMentions(input.text, directory, input.botIds).filter(bot => !input.selectedMentions || input.botIds?.includes(bot.id)).map(bot => bot.id)
@@ -88,14 +79,13 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     if (directory && input.selectedMentions && input.botIds?.some(id => !mentioned.includes(id))) {
       throw new HttpError(409, "草稿中有 Bot 已离开频道或提及失效。请确认成员后重新选择。");
     }
-    if (collaboration && (collaboration.assignments.length !== mentioned.length
-      || collaboration.assignments.some(assignment => !mentioned.includes(assignment.botId)))) {
-      throw new HttpError(409, "请确认每个协作角色都分配给当前频道的 Bot。");
-    }
     if (mentioned.length > 8) throw new HttpError(400, "每条消息最多调用 8 个 Bot。");
     const selected = channelId ? await Promise.all(mentioned.map(id => channelBot(tx, channelId, id)))
       : [thread.botId ? await privateBot(tx, who.id, thread.botId) : null];
-    if (reviewVersionId && !selected.length) throw new HttpError(400, "请 @ 负责审阅的频道 Bot。");
+    if (baseVersionId && selected.length !== 1) throw new HttpError(400, "请 @ 生成此文件的 Bot。");
+    const targetScope = baseVersionId ? await resolveBotScope(who.id, input.threadId, selected[0]?.bot.id ?? null, tx) : undefined;
+    const reference = targetScope && baseVersionId ? await referenceForThread(tx, targetScope, baseVersionId) : undefined;
+    if (baseVersionId && !reference?.currentId) throw new HttpError(404, "找不到当前 Bot 可修订的版本。");
     const choice = input.providerSelection;
     if (choice && !selected.length) throw new HttpError(400, "请先 @ 要使用该模型的 Bot。");
     const override = choice && await resolveModel(choice.modelProfileId, tx, choice.providerId);
@@ -113,9 +103,6 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       throw new HttpError(409, "模型或连接配置已更新。请确认当前模型后重新发送。");
     }
     for (const { target, model } of routes) {
-      if (collaboration && !model && process.env.BOTBOT_DEMO !== "true") {
-        throw new HttpError(409, `${target?.bot.name ?? "Bot"} 暂无可用模型。`);
-      }
       if (model && (!model.modelVersion.capabilities.text || !model.modelVersion.capabilities.stream)) {
         throw new HttpError(409, "Bot 默认模型无法用于聊天。请选择其他模型。");
       }
@@ -133,7 +120,6 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       messageId: message.id, threadId: input.threadId, assetId: asset.id, position,
     })));
     const reply = channelId && inChannelMain && routes.length ? await createReply(tx, channelId, message) : undefined;
-    const plan = collaboration && reply ? await startCollaboration(tx, collaboration, message.id, reply, who.id) : undefined;
     const targetThreadId = reply?.id ?? input.threadId;
     const sourceMessageId = reply?.rootId ?? message.id;
     const planned = [];
@@ -142,13 +128,11 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
         const [tool] = await tx.select({ id: botTools.toolId }).from(botTools).where(eq(botTools.botVersionId, target.version.id)).limit(1);
         if (tool) throw new HttpError(409, "所选模型无法调用这个 Bot 的工具。请选择支持工具调用的模型。");
       }
-      const role = collaboration?.assignments.find(item => item.botId === target?.bot.id)?.role;
       const task = await addExecution(tx, {
         threadId: targetThreadId, messageId: sourceMessageId, actorId: who.id,
         botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,
         providerVersionId: model?.providerVersion.id, modelName: model?.modelName, providerName: model?.providerName,
-        collaborationRevisionId: plan?.id, collaborationRole: role, collaborationOrder: role ? roles.indexOf(role) : undefined,
-        options: { ...input.options, collaboration: undefined, quote, ...(materials.length ? { assetIds: materials.map(asset => asset.id) } : {}),
+        options: { ...input.options, quote, ...(materials.length ? { assetIds: materials.map(asset => asset.id) } : {}),
           ...(baseVersionId && reference?.currentId ? { baseCurrentId: reference.currentId } : {}) },
       }, channelId, !model || model.modelVersion.capabilities.tools);
       planned.push(task);
@@ -244,24 +228,18 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
     const channelId = thread.channelId;
     const [cursor] = channelId ? await tx.select({ seq: channelEvents.seq }).from(channelEvents)
       .where(eq(channelEvents.channelId, channelId)).orderBy(desc(channelEvents.seq)).limit(1) : [];
-    const [bots, members, activeBots] = channelId ? await Promise.all([
+    const [bots, members] = channelId ? await Promise.all([
       channelDirectory(channelId, tx), channelPeople(channelId, tx),
-      tx.selectDistinctOn([tasks.botId], { id: tasks.botId, state: tasks.state }).from(tasks)
-        .innerJoin(threads, eq(tasks.threadId, threads.id)).where(and(eq(threads.channelId, channelId), isNull(threads.deletedAt),
-          inArray(tasks.state, openStates)))
-        .orderBy(tasks.botId, sql`case when ${tasks.state} = 'waiting_approval' then 0 when ${tasks.state} = 'queued' then 2 else 1 end`, tasks.createdAt),
-    ]) : [[], [], []];
-    const botActivity = new Map(activeBots.map(row => [row.id, row.state]));
+    ]) : [[], []];
     const replies = available.flatMap(row => row.replyTaskId ? [row.replyTaskId] : []);
     const published = replies.length ? await tx.select({
       taskId: artifactVersions.taskId, id: artifacts.id, title: sql<string>`coalesce(${artifactVersions.title}, ${artifacts.title})`,
-      version: artifactVersions.version, versionId: artifactVersions.id, kind: artifacts.kind, threadId: artifacts.threadId,
-      messageId: tasks.messageId,
+      version: artifactVersions.version, versionId: artifactVersions.id, kind: artifacts.kind, threadId: tasks.threadId,
+      messageId: tasks.messageId, botId: tasks.botId,
     }).from(artifactVersions).innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
       .leftJoin(tasks, eq(artifactVersions.taskId, tasks.id))
       .where(inArray(artifactVersions.taskId, replies)) : [];
     const executions = await conversationExecutions(tx, actorId, threadId, available);
-    const items = await listArtifacts(actorId, threadId, tx);
     const userMessages = available.filter(row => row.role === "user").map(row => row.id);
     const attachments = userMessages.length ? await tx.select({ messageId: messageAssets.messageId, asset: assetInfo }).from(messageAssets)
       .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(and(eq(messageAssets.threadId, threadId), inArray(messageAssets.messageId, userMessages)))
@@ -270,8 +248,6 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
     const childByParent = new Map(replyRows.map(row => [row.parent, {
       id: row.id, replies: row.replies, collaborationVersion: row.collaborationVersion ?? undefined,
     }]));
-    const plan = thread.parentMessageId ? await tx.query.collaborations.findFirst({ columns: { id: true, version: true },
-      where: eq(collaborations.threadId, threadId) }) : undefined;
     const parent = thread.parentMessageId ? await tx.query.messages.findFirst({
       where: eq(messages.id, thread.parentMessageId),
     }) : undefined;
@@ -290,19 +266,21 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
     const feedback = new Map(ratings.map(row => [row.id, row.rating]));
     const render = (row: typeof messages.$inferSelect) => {
       const origin = parent && row.clientId === "origin:" + parent.id;
-      const item = published.find(item => item.taskId === row.replyTaskId);
+      const item = published.find(item => item.taskId === row.replyTaskId &&
+        (channelId ? bots.some(bot => bot.id === item.botId) : !thread.botId || Boolean(defaultBot)));
       return { ...row, body: origin ? parent.body : row.body, quote: origin ? parent.quote : row.quote, editable: origin ? false : undefined,
         publication: item && {
           id: item.id, title: item.title, version: item.version, versionId: item.versionId, kind: item.kind,
-          source: item.messageId ? { threadId: item.threadId, messageId: item.messageId, botId: row.authorBotId, botName: row.authorName } : undefined,
+          source: item.messageId && item.threadId ? { threadId: item.threadId, messageId: item.messageId,
+            botId: item.botId ?? thread.botId, botName: row.authorName } : undefined,
         },
         attachments: origin ? parentAssets : byMessage.get(row.id),
         feedback: feedback.get(row.id), reply: childByParent.get(row.id) };
     };
-    return { thread, collaboration: plan, focus: target ? target.id : undefined, botName: chatBot?.name, chatBot: chatBot && { id: chatBot.id, name: chatBot.name, avatarUrl: chatBot.avatarUrl,
+    return { thread, focus: target ? target.id : undefined, botName: chatBot?.name, chatBot: chatBot && { id: chatBot.id, name: chatBot.name, avatarUrl: chatBot.avatarUrl,
       available: Boolean(defaultBot) }, defaultModelId: thread.botId ? defaultBot?.version.modelId : null,
       history: history.map(render), variants: variants.map(render), hasEarlier, executions, active, recent,
-      channelCursor: cursor?.seq ?? 0, bots: bots.map(bot => ({ ...bot, activity: botActivity.get(bot.id) })), members, artifacts: items };
+      channelCursor: cursor?.seq ?? 0, bots, members };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 

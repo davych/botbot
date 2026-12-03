@@ -7,10 +7,6 @@ export const taskStates = ["queued", "running", "waiting_approval", "waiting_too
   "succeeded", "failed", "cancelled", "needs_attention"] as const;
 export type TaskState = typeof taskStates[number];
 export const terminalTask = (state: TaskState) => ["succeeded", "failed", "cancelled", "needs_attention"].includes(state);
-export type WorkItem = {
-  id: string; threadId: string; messageId: string; title: string; botId: string | null; botName: string | null; channelId: string | null;
-  attention: boolean; state: TaskState | "business_decision";
-};
 
 const activityName = "botbot.task.activity.v1";
 const toolStatus = z.enum(["pending", "started", "waiting_approval", "approved", "succeeded", "denied", "failed", "cancelled"]);

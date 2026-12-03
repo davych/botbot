@@ -1,10 +1,10 @@
 import type { TaskState } from "@/shared/contracts/activity";
-import type { ModelRoute, ProviderSelection, TaskOptions } from "@/shared/contracts/chat";
+import type { ModelRoute, ProviderSelection, SendMessage } from "@/shared/contracts/chat";
 import type { ChannelPacket } from "@/shared/contracts/channel-rtc";
 import { ApiError } from "../api";
 
 export type ChatSubmission = {
-  clientId: string; options?: TaskOptions; providerSelection?: ProviderSelection;
+  clientId: string; options?: SendMessage["options"]; providerSelection?: ProviderSelection;
   botIds: string[]; modelRoutes?: ModelRoute[]; mentions?: string[];
   editMessageId?: string;
   startBotId?: string; selectedMentions?: boolean;

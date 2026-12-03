@@ -10,6 +10,7 @@ import type { ScopedTool } from "../mcp/config";
 import { artifactTools } from "@/shared/contracts/artifacts";
 import { collaborationReceipt, receiptTool } from "@/shared/contracts/collaboration";
 import { revisionBase } from "../services/artifacts";
+import { resolveBotScope } from "../services/bot-scope";
 
 const noteInput = z.object({ note: z.string().trim().min(1).max(1500) }).strict();
 export const builtInTools = {
@@ -51,7 +52,7 @@ export async function executeLocalTool(task: RunningTask, id: string) {
   if (!pending || !["pending", "started"].includes(pending.state)) return;
   await emit(task, activityEvent({ kind: "tool", id, state: "started" }));
   const reference = pending?.name === "read_artifact"
-    ? await revisionBase(task.actorId, task.threadId, readArtifactInput.parse(pending.args).versionId) : undefined;
+    ? await revisionBase(await resolveBotScope(task.actorId, task.threadId, task.botId), readArtifactInput.parse(pending.args).versionId) : undefined;
   await db.transaction(async tx => {
     await checkRun(tx, task);
     const call = await tx.query.toolCalls.findFirst({ where: eq(toolCalls.id, id) });

@@ -1,22 +1,21 @@
-import { and, count, desc, eq, sum } from "drizzle-orm";
+import { and, desc, eq, sum } from "drizzle-orm";
 import { z } from "zod";
 import { actor, HttpError } from "@/server/dal";
 import { db } from "@/server/db";
-import { auditEvents, session, tasks, usageRecords, user } from "@/server/db/schema";
+import { auditEvents, session, usageRecords, user } from "@/server/db/schema";
 import { requireAdmin } from "@/server/storage/config";
 import { handle, json, sameOrigin } from "@/server/web";
 
 export function GET(request: Request) {
   return handle(async () => {
     requireAdmin(await actor(request.headers));
-    const [accounts, counts, usage, audit] = await Promise.all([
+    const [accounts, usage, audit] = await Promise.all([
       db.select({ id: user.id, name: user.name, email: user.email, role: user.role, enabled: user.enabled })
         .from(user).orderBy(desc(user.createdAt)).limit(100),
-      db.select({ state: tasks.state, count: count() }).from(tasks).groupBy(tasks.state),
       db.select({ in: sum(usageRecords.inputTokens), out: sum(usageRecords.outputTokens) }).from(usageRecords),
       db.select({ action: auditEvents.action, createdAt: auditEvents.createdAt }).from(auditEvents).orderBy(desc(auditEvents.createdAt)).limit(15),
     ]);
-    return json({ accounts, counts, usage: usage[0], audit });
+    return json({ accounts, usage: usage[0], audit });
   });
 }
 

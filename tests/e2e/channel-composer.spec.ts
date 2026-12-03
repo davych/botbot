@@ -10,7 +10,7 @@ async function openChannel(page: Page, name: string, setup?: (snapshot: Conversa
   const channel = { id: channelId, threadId, name, ownerId: actor.id };
   const snapshot: ConversationSnapshot = {
     thread: { id: threadId, name, kind: "channel", channelId, mainThreadId: threadId },
-    history: [], active: [], recent: [], artifacts: [], channelCursor: 0, bots: [],
+    history: [], active: [], recent: [], channelCursor: 0, bots: [],
   };
   await page.route("**/api/workspace", route => route.fulfill({
     json: { actor, threads: [], channels: [channel], invites: [], models: [], bots: [bot], system: [] },

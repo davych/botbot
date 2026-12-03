@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import sharp from "sharp";
 import { db, type Transaction } from "../db";
-import { artifactAssets, artifacts, artifactVersions, assets, bots, channels, messageAssets, messages, storageVersions, tasks, threads } from "../db/schema";
+import { artifactAssets, artifacts, artifactVersions, assets, messageAssets, storageVersions, tasks, threads } from "../db/schema";
 import { HttpError, requireThread } from "../dal";
 import { defaultStorage } from "../storage/config";
 import { ArtifactStorageError, commitObject, imageLimit, jsonLimit, readObject, stageObject } from "../storage/objects";
@@ -16,58 +15,84 @@ import { channelEvent } from "./channel-events";
 import { privateBot } from "./bots";
 import { lockChatDraft } from "./threads";
 
-export async function listArtifacts(actorId: string, threadId: string, database: typeof db | Transaction = db): Promise<ArtifactListing[]> {
-  const thread = await requireThread(actorId, threadId, database);
-  const rows = await database.select({
-    id: artifacts.id, kind: artifacts.kind, title: sql<string>`coalesce(${artifactVersions.title}, ${artifacts.title})`, versionId: artifactVersions.id, version: artifactVersions.version,
-    updatedAt: artifactVersions.createdAt, threadId: artifacts.threadId, messageId: tasks.messageId, botId: tasks.botId,
-    botName: sql<string | null>`coalesce(${messages.authorName}, ${bots.name})`,
-  }).from(artifacts).innerJoin(artifactVersions, eq(artifacts.currentId, artifactVersions.id)).leftJoin(tasks, eq(artifactVersions.taskId, tasks.id))
-    .leftJoin(bots, eq(tasks.botId, bots.id)).leftJoin(messages, eq(messages.replyTaskId, tasks.id))
-    .where(threadId === thread.mainThreadId ? artifactScope(database, threadId) : eq(artifacts.threadId, threadId))
-    .orderBy(desc(artifactVersions.createdAt));
-  return rows.map(({ threadId, messageId, botId, botName, updatedAt, ...item }) => ({
-    ...item, updatedAt: updatedAt.toISOString(), source: messageId ? { threadId, messageId, botId, botName } : undefined,
-  }));
+import { botObjectDirectory, resolveBotScope, scopeThreads, type BotContentTarget, type BotScope } from "./bot-scope";
+
+// Private legacy files can be attributed through their Bot Chat. Channel files require a recorded publishing Bot.
+const versionBot = sql<string | null>`coalesce(${tasks.botId}, case when ${threads.kind} = 'private' then ${threads.botId} end)`;
+const originThread = sql<string>`coalesce(${tasks.threadId}, ${artifacts.threadId})`;
+const versionTitle = sql<string>`coalesce(${artifactVersions.title},
+  case when ${artifacts.currentId} = ${artifactVersions.id} then ${artifacts.title} else '文件' end)`;
+
+function artifactVersionsWithOrigin(database: typeof db | Transaction) {
+  return database.select({
+    artifact: artifacts, version: artifactVersions, botId: versionBot, threadId: originThread, messageId: tasks.messageId,
+  }).from(artifactVersions).innerJoin(artifacts, eq(artifacts.id, artifactVersions.artifactId))
+    .innerJoin(threads, eq(threads.id, artifacts.threadId))
+    .leftJoin(tasks, eq(artifactVersions.taskId, tasks.id));
+}
+
+function versionScope(database: typeof db | Transaction, scope: BotScope) {
+  const allowed = scopeThreads(database, scope);
+  return and(inArray(artifacts.threadId, allowed), inArray(originThread, allowed),
+    scope.botId ? eq(versionBot, scope.botId) : isNull(versionBot));
+}
+
+export async function listArtifacts(scope: BotScope, database: typeof db | Transaction = db): Promise<ArtifactListing[]> {
+  if (scope.draft) return [];
+  const rows = await database.selectDistinctOn([artifacts.id], {
+    id: artifacts.id, kind: artifacts.kind, title: versionTitle,
+    versionId: artifactVersions.id, version: artifactVersions.version, updatedAt: artifactVersions.createdAt,
+    threadId: originThread, messageId: tasks.messageId,
+  }).from(artifactVersions).innerJoin(artifacts, eq(artifacts.id, artifactVersions.artifactId))
+    .innerJoin(threads, eq(threads.id, artifacts.threadId))
+    .leftJoin(tasks, eq(artifactVersions.taskId, tasks.id))
+    .where(versionScope(database, scope)).orderBy(artifacts.id, desc(artifactVersions.version));
+  return rows.sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())
+    .map(({ threadId, messageId, updatedAt, ...item }) => ({
+      ...item, updatedAt: updatedAt.toISOString(),
+      source: messageId ? { threadId, messageId, botId: scope.botId, botName: scope.bot?.name } : undefined,
+    }));
+}
+
+export async function botWorkRecord(scope: BotScope, database: typeof db | Transaction = db, before?: Date) {
+  if (scope.draft || !scope.botId) return [];
+  const role = scope.role === "owner" ? eq(tasks.actorId, scope.channelOwnerId!)
+    : scope.role === "member" ? ne(tasks.actorId, scope.channelOwnerId!) : eq(tasks.actorId, scope.actorId);
+  return database.select({ title: versionTitle, version: artifactVersions.version, date: artifactVersions.createdAt })
+    .from(artifactVersions).innerJoin(artifacts, eq(artifacts.id, artifactVersions.artifactId))
+    .innerJoin(threads, eq(threads.id, artifacts.threadId))
+    .innerJoin(tasks, eq(artifactVersions.taskId, tasks.id))
+    .where(and(versionScope(database, scope), role, eq(tasks.state, "succeeded"), before ? lt(artifactVersions.createdAt, before) : undefined))
+    .orderBy(desc(artifactVersions.createdAt)).limit(20);
 }
 
 export async function scopedAssets(actorId: string, threadId: string, ids: string[], database: typeof db | Transaction = db,
-  inherited?: { parent?: boolean; versionId?: string }) {
+  inherited?: { parent?: boolean; versionId?: string; scope?: BotScope }) {
   const thread = await requireThread(actorId, threadId, database);
   if (!ids.length) return [];
   const parentId = inherited?.parent && thread.parentMessageId;
-  const versionId = inherited?.versionId;
+  const versionId = inherited?.scope && inherited.versionId &&
+    await referenceForThread(database, inherited.scope, inherited.versionId) ? inherited.versionId : undefined;
   const found = await database.select({ asset: assets }).from(assets)
     .innerJoin(storageVersions, eq(storageVersions.id, assets.storageId))
     .where(and(or(eq(assets.threadId, threadId),
       parentId ? inArray(assets.id, database.select({ id: messageAssets.assetId }).from(messageAssets)
         .where(eq(messageAssets.messageId, parentId))) : undefined,
       versionId ? inArray(assets.id, database.select({ id: artifactAssets.assetId }).from(artifactAssets)
-        .innerJoin(artifactVersions, eq(artifactVersions.id, artifactAssets.versionId))
-        .innerJoin(artifacts, eq(artifacts.id, artifactVersions.artifactId))
-        .where(and(eq(artifactAssets.versionId, versionId), artifactScope(database, threadId)))) : undefined),
+        .where(eq(artifactAssets.versionId, versionId))) : undefined),
     inArray(assets.id, ids), eq(storageVersions.readEnabled, true)));
   if (found.length !== ids.length) throw new HttpError(404, "找不到可用于此会话的素材。");
   const byId = new Map(found.map(({ asset }) => [asset.id, asset]));
   return ids.map(id => byId.get(id)!);
 }
 
-// Main and reply threads share a channel catalog. Legacy thread links retain their original scope.
-function artifactScope(database: typeof db | Transaction, threadId: string) {
-  const related = alias(threads, "related_artifact_thread");
-  return or(eq(artifacts.threadId, threadId), inArray(artifacts.threadId,
-    database.select({ id: related.id }).from(threads)
-      .innerJoin(channels, eq(channels.id, threads.channelId))
-      .innerJoin(related, and(eq(related.channelId, threads.channelId), isNull(related.deletedAt),
-        or(eq(related.id, channels.mainThreadId), isNotNull(related.parentMessageId))))
-      .where(and(eq(threads.id, threadId), or(eq(threads.id, channels.mainThreadId), isNotNull(threads.parentMessageId))))));
-}
-
-export async function referenceForThread(database: typeof db | Transaction, threadId: string, versionId: string) {
-  const [reference] = await database.select({ currentId: artifacts.currentId }).from(artifactVersions)
-    .innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
-    .where(and(eq(artifactVersions.id, versionId), artifactScope(database, threadId)));
-  return reference;
+export async function referenceForThread(database: typeof db | Transaction, scope: BotScope, versionId: string) {
+  const [reference] = await artifactVersionsWithOrigin(database)
+    .where(and(eq(artifactVersions.id, versionId), versionScope(database, scope)));
+  if (!reference?.artifact.currentId) return undefined;
+  const [current] = await artifactVersionsWithOrigin(database)
+    .where(and(eq(artifactVersions.id, reference.artifact.currentId), versionScope(database, scope)));
+  return { id: reference.artifact.id, currentId: current?.version.id };
 }
 
 export function assetIds(spec: SlideSpec) {
@@ -111,26 +136,28 @@ export async function publishArtifact(options: PublishOptions & { content: Artif
   const expectedCurrentId = options.expectedCurrentId ?? baseId;
   const content = parseArtifact(options.content.kind, options.content.spec);
   const { spec, kind } = content;
+  const scope = await publicationScope(db, actorId, threadId, taskId);
   const referenced = await scopedAssets(actorId, threadId, content.kind === "slide_deck" ? assetIds(content.spec) : [],
-    db, { parent: true, versionId: baseId });
+    db, { parent: true, versionId: baseId, scope });
   const prior = taskId ? await db.query.artifactVersions.findFirst({ where: eq(artifactVersions.taskId, taskId) }) : undefined;
   if (prior) {
-    const artifact = await db.query.artifacts.findFirst({ where: and(artifactScope(db, threadId), eq(artifacts.id, prior.artifactId)) });
-    if (!artifact) throw new HttpError(404, "找不到产物。");
-    return { id: artifact.id, title: prior.title ?? artifact.title, version: prior.version, versionId: prior.id };
+    const [owned] = await artifactVersionsWithOrigin(db)
+      .where(and(eq(artifactVersions.id, prior.id), versionScope(db, scope)));
+    if (!owned) throw new HttpError(404, "找不到产物。");
+    return { id: owned.artifact.id, title: prior.title ?? owned.artifact.title, version: prior.version, versionId: prior.id };
   }
-  const base = baseId ? await db.query.artifactVersions.findFirst({ where: eq(artifactVersions.id, baseId) }) : undefined;
-  if (baseId && !base) throw new HttpError(404, "找不到基准版本。");
-  if (base) {
-    const target = await db.query.artifacts.findFirst({ where: and(artifactScope(db, threadId), eq(artifacts.id, base.artifactId)) });
-    if (!target) throw new HttpError(404, "找不到基准版本。");
-    if (target.kind !== kind) throw new HttpError(409, "修订版本需要沿用原产物类型。");
-    if (target.currentId !== expectedCurrentId) throw new HttpError(409, "产物已更新，请重新确认修订版本。");
+  const base = baseId ? await referenceForThread(db, scope, baseId) : undefined;
+  if (baseId) {
+    if (!base) throw new HttpError(404, "找不到基准版本。");
+    if (base.currentId !== expectedCurrentId) throw new HttpError(409, "产物已更新，请重新确认修订版本。");
+    const target = await db.query.artifacts.findFirst({ where: eq(artifacts.id, base.id) });
+    if (target?.kind !== kind) throw new HttpError(409, "修订版本需要沿用原产物类型。");
   }
   let object;
   try {
     object = await stageObject(options.storageId ?? await defaultStorage(),
-      (kind === "slide_deck" ? "slides" : kind) + "/" + (options.intentId ?? taskId ?? randomUUID()), Buffer.from(JSON.stringify(spec)), "application/json", signal);
+      botObjectDirectory(scope) + (kind === "slide_deck" ? "slides" : kind) + "/" + (options.intentId ?? taskId ?? randomUUID()),
+      Buffer.from(JSON.stringify(spec)), "application/json", signal);
   } catch (error) {
     signal?.throwIfAborted();
     if (taskId) throw new ArtifactStorageError(error);
@@ -140,9 +167,11 @@ export async function publishArtifact(options: PublishOptions & { content: Artif
   return db.transaction(async tx => {
     await lockThread(tx, threadId);
     await options.guard?.(tx);
-    await requireThread(actorId, threadId, tx);
+    const currentScope = await publicationScope(tx, actorId, threadId, taskId);
+    const reference = baseId ? await referenceForThread(tx, currentScope, baseId) : undefined;
+    if (baseId && (!reference || reference.currentId !== expectedCurrentId)) throw new HttpError(409, "当前版本已更新。");
     const [artifact] = base
-      ? await tx.select().from(artifacts).where(and(artifactScope(tx, threadId), eq(artifacts.id, base.artifactId))).for("update")
+      ? await tx.select().from(artifacts).where(eq(artifacts.id, base.id)).for("update")
       : await tx.insert(artifacts).values({ title: spec.title, kind, threadId }).returning();
     if (!artifact || (base && artifact.currentId !== expectedCurrentId)) throw new HttpError(409, "当前版本已更新。");
     const current = artifact.currentId ? await tx.query.artifactVersions.findFirst({
@@ -163,41 +192,65 @@ export async function publishArtifact(options: PublishOptions & { content: Artif
   });
 }
 
-export async function preview(actorId: string, id: string, versionId?: string) {
-  const artifact = await db.query.artifacts.findFirst({ where: eq(artifacts.id, id) });
-  if (!artifact) throw new HttpError(404, "找不到产物。");
-  await requireThread(actorId, artifact.threadId);
-  const versions = await db.select({
-    id: artifactVersions.id, version: artifactVersions.version, createdAt: artifactVersions.createdAt,
-  }).from(artifactVersions).where(eq(artifactVersions.artifactId, id)).orderBy(desc(artifactVersions.version));
-  const activeId = versionId ?? artifact.currentId;
-  const current = activeId ? await db.query.artifactVersions.findFirst({
-    where: and(eq(artifactVersions.artifactId, id), eq(artifactVersions.id, activeId)),
-  }) : undefined;
-  if (!current) throw new HttpError(404, "找不到预览版本。");
+async function publicationScope(database: typeof db | Transaction, actorId: string, threadId: string, taskId?: string) {
+  if (taskId) {
+    const task = await database.query.tasks.findFirst({
+      columns: { botId: true }, where: and(eq(tasks.id, taskId), eq(tasks.threadId, threadId), eq(tasks.actorId, actorId)),
+    });
+    if (!task) throw new HttpError(404, "找不到生成文件的会话。");
+    return resolveBotScope(actorId, threadId, task.botId, database);
+  }
+  const thread = await requireThread(actorId, threadId, database);
+  return resolveBotScope(actorId, threadId, thread.botId, database);
+}
+
+export async function preview(actorId: string, id: string, versionId?: string, target?: BotContentTarget) {
+  const [original] = await artifactVersionsWithOrigin(db).where(and(eq(artifacts.id, id),
+    versionId ? eq(artifactVersions.id, versionId) : eq(artifactVersions.id, artifacts.currentId)));
+  if (!original || (target && target.botId !== original.botId)) throw new HttpError(404, "找不到预览版本。");
+  const { artifact, version: current, threadId } = original;
+  const scope = await resolveBotScope(actorId, target?.threadId ?? threadId, original.botId);
+  const versions = await readableVersions(scope, id);
+  if (!versions.some(version => version.id === current.id)) throw new HttpError(404, "找不到预览版本。");
   if (current.rendererVersion !== 1 || current.schemaVersion !== 1) throw new HttpError(409, "此版本需要其他渲染器。");
   const refs = await db.select({ id: artifactAssets.assetId }).from(artifactAssets).where(eq(artifactAssets.versionId, current.id));
   const raw = await readObject(current, jsonLimit);
   const content = parseArtifact(artifact.kind, JSON.parse(Buffer.from(raw).toString("utf8")));
   const ids = content.kind === "slide_deck" ? assetIds(content.spec) : [];
   if (ids.sort().join(",") !== refs.map(row => row.id).sort().join(",")) throw new Error("Asset manifest does not match spec");
-  await requireThread(actorId, artifact.threadId);
-  const [origin] = current.taskId ? await db.select({
-    messageId: tasks.messageId, botId: tasks.botId, botName: sql<string | null>`coalesce(${messages.authorName}, ${bots.name})`,
-  }).from(tasks).leftJoin(bots, eq(tasks.botId, bots.id)).leftJoin(messages, eq(messages.replyTaskId, tasks.id))
-    .where(eq(tasks.id, current.taskId)).limit(1) : [];
-  return { ...content, id, threadId: artifact.threadId, title: content.spec.title,
-    currentId: artifact.currentId, versionId: current.id, version: current.version, versions, download: artifactFormats[content.kind],
-    source: origin && { ...origin, threadId: artifact.threadId } };
+  await requireArtifactVersion(actorId, id, current.id, target);
+  return { ...content, id, threadId, title: content.spec.title,
+    currentId: versions[0].id, versionId: current.id, version: current.version, versions, download: artifactFormats[content.kind],
+    source: original.messageId ? { messageId: original.messageId, botId: original.botId, botName: scope.bot?.name, threadId } : undefined };
 }
 
-export async function revisionBase(actorId: string, threadId: string, versionId: string) {
-  await requireThread(actorId, threadId);
-  const [version] = await db.select({ artifactId: artifactVersions.artifactId }).from(artifactVersions)
-    .innerJoin(artifacts, eq(artifacts.id, artifactVersions.artifactId))
-    .where(and(eq(artifactVersions.id, versionId), artifactScope(db, threadId)));
+async function readableVersions(scope: BotScope, id: string) {
+  const rows = await artifactVersionsWithOrigin(db).where(and(eq(artifacts.id, id), versionScope(db, scope)))
+    .orderBy(desc(artifactVersions.version));
+  return rows.map(({ version }) => ({ id: version.id, version: version.version, createdAt: version.createdAt.toISOString() }));
+}
+
+export async function requireArtifactVersion(actorId: string, id: string, versionId: string, target?: BotContentTarget) {
+  const [original] = await artifactVersionsWithOrigin(db)
+    .where(and(eq(artifacts.id, id), eq(artifactVersions.id, versionId)));
+  if (!original || (target && target.botId !== original.botId)) throw new HttpError(404, "找不到预览版本。");
+  const scope = await resolveBotScope(actorId, target?.threadId ?? original.threadId, original.botId);
+  if (!(await readableVersions(scope, id)).some(version => version.id === versionId)) throw new HttpError(404, "找不到预览版本。");
+}
+
+export async function artifactPageTarget(actorId: string, id: string, versionId?: string) {
+  const [original] = await artifactVersionsWithOrigin(db).where(and(eq(artifacts.id, id),
+    versionId ? eq(artifactVersions.id, versionId) : eq(artifactVersions.id, artifacts.currentId)));
+  if (!original) throw new HttpError(404, "找不到预览版本。");
+  const thread = await requireThread(actorId, original.threadId);
+  await requireArtifactVersion(actorId, id, original.version.id);
+  return { thread, botId: original.botId, versionId: original.version.id };
+}
+
+export async function revisionBase(scope: BotScope, versionId: string) {
+  const version = await referenceForThread(db, scope, versionId);
   if (!version) throw new HttpError(404, "找不到当前会话的基准版本。");
-  return preview(actorId, version.artifactId, versionId);
+  return preview(scope.actorId, version.id, versionId, scope.botId ? { botId: scope.botId, threadId: scope.threadId } : undefined);
 }
 
 export async function assetContent(actorId: string, id: string, signal?: AbortSignal) {
@@ -276,7 +329,12 @@ export async function draftMaterials(actorId: string, threadId: string, ids: str
     const visible = await visibleAssets(tx, actorId, threadId, draftBotId);
     const found = ids.length ? await tx.select(assetInfo).from(assets).innerJoin(storageVersions, eq(storageVersions.id, assets.storageId))
       .where(and(visible, inArray(assets.id, ids), eq(storageVersions.readEnabled, true))) : [];
-    const base = reference ? await referenceForThread(tx, threadId, reference) : null;
+    const [origin] = reference ? await artifactVersionsWithOrigin(tx).where(eq(artifactVersions.id, reference)) : [];
+    const scope = origin ? await resolveBotScope(actorId, threadId, origin.botId, tx, Boolean(draftBotId)).catch(error => {
+      if (error instanceof HttpError && error.status === 404) return undefined;
+      throw error;
+    }) : undefined;
+    const base = scope && reference ? await referenceForThread(tx, scope, reference) : undefined;
     return { assets: found, referenceAvailable: !reference || Boolean(base?.currentId) };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

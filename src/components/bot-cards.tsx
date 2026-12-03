@@ -8,7 +8,7 @@ export type BotCardData = { id: string; name: string; description?: string; avat
 
 export function BotAvatar({ name, url, compact = false }: { name: string; url?: string | null; compact?: boolean }) {
   const [failedUrl, setFailedUrl] = useState<string>();
-  return <span className={`grid shrink-0 place-items-center overflow-hidden rounded-lg bg-muted text-muted-foreground ${compact ? "size-8" : "size-11"}`} aria-hidden="true">
+  return <span className={`bot-avatar grid shrink-0 place-items-center overflow-hidden rounded-lg ${compact ? "size-8" : "size-11"}`} aria-hidden="true">
     {url && failedUrl !== url ? (
       /* eslint-disable-next-line @next/next/no-img-element */
       <img src={url} alt="" referrerPolicy="no-referrer" title={name} className="size-full object-cover" loading="lazy" onError={() => setFailedUrl(url)} />

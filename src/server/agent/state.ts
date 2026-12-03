@@ -46,9 +46,10 @@ export async function nextTask(boss: PgBoss, tx: Transaction, threadId: string) 
 
 export async function requireTaskAccess(task: Task, database: typeof db | Transaction = db) {
   const thread = await requireThread(task.actorId, task.threadId, database);
-  if (task.botId) {
-    if (thread.channelId) await channelBot(database, thread.channelId, task.botId);
-    else await privateBot(database, task.actorId, task.botId);
+  if (thread.channelId && task.botId) await channelBot(database, thread.channelId, task.botId);
+  else if (thread.kind === "private") {
+    if (thread.botId !== task.botId) throw new HttpError(404, "找不到可用于当前会话的 Bot。");
+    if (task.botId) await privateBot(database, task.actorId, task.botId);
   }
   return thread;
 }

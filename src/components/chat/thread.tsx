@@ -2,9 +2,9 @@
 
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { ActionBarPrimitive, AssistantRuntimeProvider, AuiIf, BranchPickerPrimitive, ComposerPrimitive, groupPartByType, MessagePrimitive,
-  SelectionToolbarPrimitive, SuggestionPrimitive, ThreadPrimitive, WebSpeechDictationAdapter, WebSpeechSynthesisAdapter,
+  SelectionToolbarPrimitive, ThreadPrimitive, WebSpeechDictationAdapter, WebSpeechSynthesisAdapter,
   useAui, useAuiState, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
-import { ActivityIcon, ArrowDownIcon, BotIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, MessageSquareIcon, PencilIcon, QuoteIcon, RotateCcwIcon, SquareIcon,
+import { ArrowDownIcon, BotIcon, FileTextIcon, HashIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, MessageSquareIcon, PencilIcon, QuoteIcon, RotateCcwIcon, SquareIcon,
   ThumbsDownIcon, ThumbsUpIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import { Markdown } from "@/components/markdown";
 import { ReasoningContent, ReasoningRoot, ReasoningText, ReasoningTrigger } from "@/components/assistant-ui/elements/reasoning";
@@ -13,40 +13,37 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import type { ReviewAction } from "@/components/artifacts/review-button";
 import type { ChannelBot } from "../channels";
 import { isImageAsset, type ChatAsset, type MessageQuote } from "@/shared/contracts/chat";
 import type { ChannelPacket } from "@/shared/contracts/channel-rtc";
 import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
-import type { Execution, TaskState, TokenUsage } from "@/shared/contracts/activity";
+import type { Execution, TaskState } from "@/shared/contracts/activity";
 import { roleLabels, type CollaborationRole } from "@/shared/contracts/collaboration";
 import { ApiError, message, post } from "../api";
 import { chatErrorText } from "./chat-error";
 import { ModelSwitcher } from "./model-switcher";
 import { sendMessage, type ChatSubmission } from "./send-message";
-import { PreviewLink, TaskBadge, type Publication } from "./details";
-import { ReviewComposer, type ReviewDraft } from "./review-composer";
+import { artifactTypes } from "@/components/artifacts/links";
+import type { Publication } from "@/shared/contracts/artifacts";
 import { assistantMessages, toolStatus, type History } from "./assistant-messages";
 import { useLiveTask } from "./live-task";
 import { acceptsImage, Attachments, MessageAsset, uploadMaterial, useDraftMaterials } from "./attachments";
 import { editDraftText, markChatRead, submissionId, useModelPreference, type useConversationDraft } from "./conversation-inputs";
 import { mentionedBots, messageModels } from "./message-models";
-import { chatPrompts, ComposerInput } from "./composer-input";
+import { ComposerInput } from "./composer-input";
 import { DeliveryReceipt, OutboxMessage, useOutbox, type PendingMessage } from "./delivery";
 import { readingPositionKey, useThreadReading } from "./reading-position";
 export type { History } from "./assistant-messages";
 export type Active = { id: string; state: string; actorId: string; detail?: string };
 
 const activityLabels: Record<string, string> = {
-  queued: "任务排队中", running: "Bot 正在运行", waiting_approval: "等待调用审批",
-  waiting_tool: "正在检查预览", cancel_requested: "正在停止…",
+  queued: "正在连接…", running: "Bot 正在回复…", waiting_approval: "等待工具确认",
+  waiting_tool: "正在准备文件…", cancel_requested: "正在停止…",
 };
-const ReviewActionContext = createContext<ReviewAction | undefined>(undefined);
 const EditActionContext = createContext<((id: string, body: string) => Promise<string | undefined>) | undefined>(undefined);
 const groupBy = groupPartByType({ reasoning: ["group-reasoning"] });
 const scrollingKeys = new Set([" ", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
-const tokenCount = new Intl.NumberFormat("zh-CN");
 
 function observeConnectivity(listener: () => void) {
   window.addEventListener("online", listener);
@@ -57,31 +54,21 @@ function observeConnectivity(listener: () => void) {
   };
 }
 
-function ComposerStatus({ id, label, hint, ready, action }: { id?: string; label?: string; hint?: string; ready?: boolean; action?: ReactNode }) {
-  return <div className={label ? "flex min-w-0 items-start justify-between gap-2" : "sr-only"}>
-    <div id={id} role="status" className="flex min-w-0 gap-2 text-sm leading-snug">
-      {label && <>
-        <ActivityIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <div>
-          <p className="font-medium">{label}</p>
-          {hint && <p className="mt-0.5 text-xs leading-normal text-muted-foreground">{hint}</p>}
-        </div>
-      </>}
-      {!label && ready && <p>可以手动发送草稿。</p>}
-    </div>
-    {action}
-  </div>;
+function ComposerStatus({ id, label }: { id: string; label?: string }) {
+  return <p id={id} role="status" className={label ? "flex min-w-0 items-center gap-2 px-2 pt-0.5 text-xs text-primary" : "sr-only"}>
+    {label && <><span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-current" />{label}</>}
+  </p>;
 }
 
 export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarlier, executions, active, recent, actorId, actorName,
   botName, botId, bots, channel, onPacket, onOpenReply, messageLabel = "会话消息", composerPlaceholder,
-  startBotId, onStarted, unavailableBot, composerActions, focusMessage, focusRequest, onViewLatest,
+  startBotId, onStarted, unavailableBot, focusMessage, focusRequest, onViewLatest,
   models, unavailableModels = [], defaultModelId, demo, reload, refreshModels, draft,
-  composer, onPreview, onReference, onSource, review, reviewAction, onCloseReview }: {
+  composer }: {
   id: string; history: History[]; active: Active[]; recent: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
   variants?: History[]; archived?: boolean; hasEarlier?: boolean; onLoadEarlier?: () => Promise<boolean>;
   executions?: Execution[];
-  startBotId?: string; onStarted?: () => Promise<void>; unavailableBot?: boolean; composerActions?: ReactNode;
+  startBotId?: string; onStarted?: () => Promise<void>; unavailableBot?: boolean;
   focusMessage?: string; focusRequest?: number; onViewLatest?: () => void;
   models: ChatModel[]; unavailableModels?: UnavailableModel[]; defaultModelId?: string | null; demo: boolean;
   actorName: string; botName: string; botId?: string; reload: () => Promise<void>; refreshModels: () => void;
@@ -90,10 +77,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   messageLabel?: string;
   composerPlaceholder?: string;
   draft: ReturnType<typeof useConversationDraft>;
-  composer: Ref<HTMLTextAreaElement>; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void;
-  onReference: (item: Publication) => void;
-  onSource?: (threadId: string, messageId: string) => void;
-  review?: ReviewDraft; reviewAction?: ReviewAction; onCloseReview?: (submitted: boolean) => void;
+  composer: Ref<HTMLTextAreaElement>;
 }) {
   const activeTask = active.find(task => task.state !== "queued") ?? active[0];
   const composerStatusId = useId();
@@ -101,7 +85,6 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const [submittedTask, setSubmittedTask] = useState<{ id: string; state: TaskState }>();
   const [sending, setSending] = useState(false);
   const sendInFlight = useRef(false);
-  const [sendingReview, setSendingReview] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [failedUploads, setFailedUploads] = useState<{ file: File; id: string; error: string; retry: boolean }[]>([]);
   const uploadInFlight = useRef(false);
@@ -117,7 +100,6 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     document.addEventListener("visibilitychange", observe);
     return () => document.removeEventListener("visibilitychange", observe);
   }, [actorId, channel, followLatest, id, newestSequence, startBotId]);
-  const reviewInFlight = useRef(false);
   const { value, sent } = draft;
   const { assetIds, botIds, mentions, quote, reference, text } = value;
   const materials = useDraftMaterials(id, assetIds, reference?.versionId, startBotId);
@@ -141,17 +123,15 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const blockedImage = !routing.canSelectImages && materials.assets.some(asset => isImageAsset(asset.type));
   const blockedMaterial = materials.failed || materials.unavailable.length > 0 || materials.referenceAvailable === false;
   const blocked = Boolean(archived || unavailableBot || uploading || routing.blocker || invalidBot || blockedImage || blockedMaterial || materials.checking || selectedBots.length > 8);
-  const details = useRef({ reload, onPreview, onReference, onSource });
-  useEffect(() => {
-    details.current = { reload, onPreview, onReference, onSource };
-  }, [reload, onPreview, onReference, onSource]);
+  const reloadRef = useRef(reload);
+  useEffect(() => { reloadRef.current = reload; }, [reload]);
   useEffect(() => {
     if (value.id && history.some(row => row.authorId === actorId && row.clientId === value.id)) {
       // A refresh can arrive after the server accepted a draft but before its response reached the sender.
       queueMicrotask(() => sent(value.id));
     }
   }, [actorId, history, sent, value.id]);
-  const refreshed = useCallback(() => details.current.reload(), []);
+  const refreshed = useCallback(() => reloadRef.current(), []);
   const changed = useCallback(() => { void refreshed().catch(() => {}); }, [refreshed]);
   const runningExecution = executions?.find(execution => execution.id === activeTask?.id);
   const live = useLiveTask(id, runningExecution, changed);
@@ -162,7 +142,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     [messages, history, variants, visibleExecutions]);
   const current = activeTask ?? (submittedTask && !executions?.some(task => task.id === submittedTask.id)
     && !recent.some(task => task.id === submittedTask.id) ? submittedTask : undefined);
-  const activity = current && (activityLabels[current.state] ?? "当前任务尚未结束");
+  const activity = current && (activityLabels[current.state] ?? "Bot 正在回复…");
   const owner = activeTask ? activeTask.actorId : actorId;
   const voice = typeof window !== "undefined" && window.isSecureContext && WebSpeechDictationAdapter.isSupported();
   const speech = typeof window !== "undefined" && "speechSynthesis" in window;
@@ -177,8 +157,8 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     } },
   }), [id, refreshed, speech, voice]);
 
-  async function dispatch(body: string, submission: ChatSubmission, review = false) {
-    const pending: PendingMessage | undefined = review || submission.editMessageId ? undefined : {
+  async function dispatch(body: string, submission: ChatSubmission) {
+    const pending: PendingMessage | undefined = submission.editMessageId ? undefined : {
       text: body, submission, name: actorName, state: "sending",
     };
     if (pending) putOutbox(pending);
@@ -187,8 +167,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       if (pending) putOutbox({ ...pending, state: "confirmed" });
       if (packet) onPacket?.(packet);
       if (!replyThreadId) setSubmittedTask(tasks[0]);
-      if (review) onCloseReview?.(true);
-      else if (!submission.editMessageId) sent(submission.clientId);
+      if (!submission.editMessageId) sent(submission.clientId);
       if (submission.startBotId) await onStarted?.().catch(error => setError(message(error)));
     } catch (error) {
       if (submission.editMessageId) return message(error);
@@ -198,9 +177,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     } finally {
       await refreshed().catch(() => {});
       sendInFlight.current = false;
-      reviewInFlight.current = false;
       setSending(false);
-      setSendingReview(false);
     }
   }
 
@@ -230,13 +207,11 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   }
 
   const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, messageRepository: repository, setMessages: () => {},
-    isRunning: Boolean(current || sending || sendingReview), isDisabled: archived || unavailableBot, hasEarlier, onLoadEarlier: loadEarlier, adapters,
-    suggestions: channel ? [] : chatPrompts,
+    isRunning: Boolean(current || sending), isDisabled: archived || unavailableBot, hasEarlier, onLoadEarlier: loadEarlier, adapters,
     async onNew(input) {
       const submission = input.runConfig?.custom?.submission as ChatSubmission | undefined;
-      const review = input.runConfig?.custom?.review === true;
       const body = input.content.find(part => part.type === "text")?.text;
-      if (submission && body) await dispatch(body, submission, review);
+      if (submission && body) await dispatch(body, submission);
     },
     async onEdit(input) {
       const body = input.content.find(part => part.type === "text")?.text.trim();
@@ -281,23 +256,20 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     },
   });
   const stopAction = current && owner === actorId && <ComposerPrimitive.Cancel asChild>
-    <Button type="button" variant="outline" size="sm" className="shrink-0 max-md:min-h-11" disabled={current.state === "cancel_requested"}>
-      <SquareIcon />停止任务
+    <Button type="button" variant="default" size="icon" className="size-11" aria-label="停止生成" title="停止生成"
+      disabled={current.state === "cancel_requested"}>
+      <SquareIcon />
     </Button>
   </ComposerPrimitive.Cancel>;
-  const hasSourceHandler = Boolean(onSource);
   const messageComponents = useMemo(() => ({
-    UserMessage: () => <UserMessage fallback={actorName} actorId={actorId} archived={archived} onOpenReply={onOpenReply} />,
+    UserMessage: () => <UserMessage fallback={actorName} actorId={actorId} archived={archived} channel={channel} onOpenReply={onOpenReply} />,
     EditComposer,
-    AssistantMessage: () => <AssistantMessage fallback={channel ? "Bot" : botName}
-      speech={speech} archived={archived}
-      onPreview={(item, trigger) => details.current.onPreview(item, trigger)} onReference={item => details.current.onReference(item)}
-      onSource={hasSourceHandler ? (thread, message) => details.current.onSource?.(thread, message) : undefined} />,
-  }), [actorId, actorName, botName, channel, archived, speech, onOpenReply, hasSourceHandler]);
+    AssistantMessage: () => <AssistantMessage fallback={channel ? "Bot" : botName} speech={speech} archived={archived} />,
+  }), [actorId, actorName, botName, channel, archived, speech, onOpenReply]);
 
-  function sendDraft(queue: boolean) {
+  function sendDraft() {
     const { isRunning, isLoading, isSendDisabled, isDisabled } = runtime.thread.getState();
-    if (review || blocked || (current || isRunning) && !queue || isLoading || isSendDisabled || isDisabled || sendInFlight.current) return;
+    if (blocked || current || isRunning || isLoading || isSendDisabled || isDisabled || sendInFlight.current) return;
     const submitted = draft.forSend();
     if (!submitted?.text.trim() || submitted.id !== value.id) return;
     const choice = routing.selected;
@@ -315,8 +287,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     setError("");
     sendInFlight.current = true;
     setSending(true);
-    if (queue) void dispatch(submitted.text, chat);
-    else runtime.thread.append({ content: [{ type: "text", text: submitted.text }], runConfig: { custom: { submission: chat } } });
+    runtime.thread.append({ content: [{ type: "text", text: submitted.text }], runConfig: { custom: { submission: chat } } });
   }
 
   async function attach(files: File[], retryId?: string) {
@@ -348,18 +319,6 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     } finally { uploadInFlight.current = false; setUploading(false); }
   }
 
-  function sendReview(bot: ChannelBot, instruction: string) {
-    const { isRunning, isLoading, isSendDisabled } = runtime.thread.getState();
-    if (!review || current || isRunning || isLoading || isSendDisabled || reviewInFlight.current) return;
-    reviewInFlight.current = true;
-    setSendingReview(true);
-    setError("");
-    const { item, clientId } = review;
-    runtime.thread.append({
-      content: [{ type: "text", text: `@${bot.name} 审阅《${item.title}》第 ${item.version} 版\n${instruction}` }],
-      runConfig: { custom: { review: true, submission: { clientId, options: { reviewVersionId: item.versionId }, botIds: [bot.id] } } },
-    });
-  }
   const uploadErrors = failedUploads.length > 0 && <ul className="space-y-1 text-xs text-destructive" aria-label="未上传的素材">
     {failedUploads.map(item => <li key={item.id} className="flex flex-wrap items-center gap-x-1">
       <span role="alert" className="min-w-0 wrap-anywhere">{item.file.name} · {item.error}</span>
@@ -384,20 +343,23 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
             if (scrollingKeys.has(event.key) && !(event.target as Element).closest("input, textarea, select, [contenteditable]")) noteScroll();
           }}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2">
-          <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7">
+          <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-5 px-3 py-5 sm:gap-6 sm:px-6 sm:py-7">
             {hasEarlier && <Button type="button" className="self-center" variant="outline" size="sm" disabled={loadingEarlier}
               onClick={() => void loadEarlier()}>{loadingEarlier ? "正在加载…" : "加载更早的消息"}</Button>}
-            {!pendingMessages.length && <ThreadPrimitive.Empty><div className="my-auto grid gap-2 py-8 text-center">
-              <h2 className="text-xl font-semibold tracking-tight">{channel ? "开始频道讨论" : "开始对话"}</h2>
-              {!channel && !archived && !unavailableBot && <div className="flex flex-wrap justify-center gap-2"><ThreadPrimitive.Suggestions>{() =>
-                  <WelcomePrompt onChoose={prompt => draft.edit(value => ({ ...value, text: prompt }))} />
-                }</ThreadPrimitive.Suggestions></div>}
-            </div></ThreadPrimitive.Empty>}
-            <ReviewActionContext.Provider value={reviewAction}>
-              <EditActionContext.Provider value={saveEdit}>
-                <ThreadPrimitive.Messages components={messageComponents} />
-              </EditActionContext.Provider>
-            </ReviewActionContext.Provider>
+            {!pendingMessages.length && <AuiIf condition={state => state.thread.isEmpty}>
+              <div className="my-auto grid justify-items-center gap-3 py-7 text-center">
+                <span className={channel ? "channel-mark size-12" : "chat-welcome-mark"}>
+                  {channel ? <HashIcon aria-hidden="true" /> : <BotIcon aria-hidden="true" />}
+                </span>
+                <h2 className="text-xl font-semibold tracking-tight">{channel ? "开始频道讨论" : `与 ${botName} 对话`}</h2>
+                <p className="max-w-64 text-sm leading-relaxed text-muted-foreground">{channel
+                  ? bots.length ? "发送消息，或输入 @ 选择要回复你的 Bot。" : "发送一条消息开始。"
+                  : "发一条消息即可开始。"}</p>
+              </div>
+            </AuiIf>}
+            <EditActionContext.Provider value={saveEdit}>
+              <ThreadPrimitive.Messages components={messageComponents} />
+            </EditActionContext.Provider>
             {pendingMessages.map(row => <OutboxMessage key={row.submission.clientId} row={row} retrying={sending}
               onRetry={() => recover(row, true)} onRestore={() => recover(row, false)} />)}
           </div>
@@ -405,37 +367,27 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
         {!archived && <SelectionToolbarPrimitive.Root className="z-50 rounded-md border bg-popover p-1 shadow-md">
           <SelectionToolbarPrimitive.Quote asChild><Button type="button" size="sm" variant="ghost"><QuoteIcon />引用选中内容</Button></SelectionToolbarPrimitive.Quote>
         </SelectionToolbarPrimitive.Root>}
-        <footer className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 pt-2 pb-4 sm:px-6 sm:pb-5">
+        <footer className="chat-footer mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-3 pt-2 sm:px-6">
           {(focusMessage || reading) && <Button type="button" variant="outline" size="sm" className="justify-self-end max-md:min-h-11"
             onClick={() => latest(onViewLatest)}><ArrowDownIcon />回到最新{newMessages > 0 && <span> · {newMessages} 条新消息</span>}</Button>}
-          {composerActions}
           {!online && <p className="text-xs text-muted-foreground" role="status">
             已离线。{draft.saved ? "草稿保存在此浏览器。" : "保持此页打开可保留草稿。"}
           </p>}
           {live.reconnecting && <p className="text-xs text-muted-foreground" role="status">正在重新连接…</p>}
           {error && <Alert variant="destructive"><AlertDescription>{chatErrorText(error)}</AlertDescription></Alert>}
-          {review && <>
-            {activity && <div className="rounded-lg border bg-muted/45 px-2.5 py-1.5"><ComposerStatus label={activity} action={stopAction} /></div>}
-            <ReviewComposer key={review.clientId} item={review.item} bots={bots} busy={Boolean(current)} pending={sendingReview}
-              onCancel={() => { if (!reviewInFlight.current) onCloseReview?.(false); }} onSend={sendReview} />
-          </>}
           {archived || unavailableBot ? <p className="rounded-md border p-3 text-sm text-muted-foreground">{archived
             ? "此会话已归档。恢复后可继续发送。" : "这个 Bot 已不可用，仍可查看之前的消息。请从侧栏选择其他 Bot。"}</p> :
-          <ComposerInput composer={composer} channel={channel} bots={bots} hidden={Boolean(review)} text={text} mentions={mentions} quote={quote}
+          <ComposerInput composer={composer} channel={channel} bots={bots} text={text} mentions={mentions} quote={quote}
             placeholder={composerPlaceholder} statusId={composerStatusId}
             onQuote={quote => draft.edit(value => ({ ...value, quote }))} dictation={voice}
-            pending={sending} paused={Boolean(current || sendingReview)} blocked={blocked}
-            canQueue={Boolean(current && ["queued", "running", "waiting_tool"].includes(current.state))}
+            pending={sending} paused={Boolean(current)} blocked={blocked}
+            stopAction={stopAction}
             onFiles={files => void attach(files)} onSend={sendDraft}
             onEdit={(text, choice) => draft.edit(value => editDraftText(value, text, choice))}
             status={<>
-              <ComposerStatus id={composerStatusId} ready={Boolean(text.trim())}
-                label={activity ?? (uploading ? "正在上传素材…" : sending ? "正在发送消息…" : undefined)}
-                hint={activity && draft.saved ? "草稿会保留，任务结束后可手动发送。" : undefined} action={stopAction} />
+              <ComposerStatus id={composerStatusId}
+                label={activity ?? (uploading ? "正在上传素材…" : sending ? "正在发送…": undefined)} />
               {!draft.saved && (text || assetIds.length || reference) && <p className="text-xs text-destructive" role="status">浏览器未保存草稿。</p>}
-              {active.filter(item => item.state === "queued").length > 0 && <p className="text-xs text-muted-foreground">
-                {active.filter(item => item.state === "queued").length} 项任务排队中
-              </p>}
             </>} toolbar={<>
               <Attachments threadId={id} draftBotId={startBotId} ids={assetIds} reference={reference} canSelectImages={routing.canSelectImages}
                 imageHint={routing.imageHint} status={materials} toggle={(id, checked) => draft.edit(value => ({ ...value,
@@ -513,15 +465,6 @@ function makeRepository(active: ThreadMessage[], history: History[], variants: H
   }
   append(null);
   return { headId, messages: ordered };
-}
-
-function WelcomePrompt({ onChoose }: { onChoose: (prompt: string) => void }) {
-  const prompt = useAuiState(state => state.suggestion.prompt);
-  return <SuggestionPrimitive.Trigger asChild onClick={() => onChoose(prompt)}>
-    <Button type="button" size="sm" variant="outline" className="max-md:min-h-11">
-      <SuggestionPrimitive.Title />
-    </Button>
-  </SuggestionPrimitive.Trigger>;
 }
 
 function EditComposer() {
@@ -608,8 +551,8 @@ function Author({ fallback }: { fallback: string }) {
   return <strong className="block text-sm font-semibold">{typeof name === "string" ? name : fallback}</strong>;
 }
 
-function UserMessage({ fallback, actorId, archived, onOpenReply }: {
-  fallback: string; actorId: string; archived?: boolean; onOpenReply?: (id: string, trigger: HTMLButtonElement) => void;
+function UserMessage({ fallback, actorId, archived, channel, onOpenReply }: {
+  fallback: string; actorId: string; archived?: boolean; channel: boolean; onOpenReply?: (id: string, trigger: HTMLButtonElement) => void;
 }) {
   const id = useAuiState(state => state.message.id);
   const authorId = useAuiState(state => state.message.metadata.custom?.authorId);
@@ -618,15 +561,15 @@ function UserMessage({ fallback, actorId, archived, onOpenReply }: {
   const quote = useAuiState(state => state.message.metadata.custom?.quote) as MessageQuote | undefined;
   const editable = useAuiState(state => state.message.metadata.custom?.editable !== false);
   return <MessagePrimitive.Root data-message-id={id} data-own={!authorId || authorId === actorId} tabIndex={-1}
-      className="grid max-w-[min(100%,37rem)] gap-1 justify-self-start rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere data-[own=true]:justify-self-end data-[own=true]:border-transparent data-[own=true]:bg-muted data-[search-hit=true]:ring-2 data-[search-hit=true]:ring-primary">
+      className="chat-bubble grid max-w-[min(94%,36rem)] gap-1 self-start rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere data-[own=true]:self-end data-[own=true]:border-transparent data-[search-hit=true]:ring-2 data-[search-hit=true]:ring-primary">
       <Author fallback={fallback} />
       {quote && <blockquote className="my-1 border-l-2 border-muted-foreground/40 pl-2 text-xs text-muted-foreground">{quote.text}</blockquote>}
       <div data-aui-quote-selectable><MessagePrimitive.Parts /></div>
-      {authorId === actorId && <DeliveryReceipt />}
+      {channel && authorId === actorId && <DeliveryReceipt />}
       {assets?.length ? <ul className="grid min-w-0 gap-2 pt-1" aria-label="消息素材">
         {assets.map(asset => <li key={asset.id} className="min-w-0"><MessageAsset asset={asset} /></li>)}
       </ul> : null}
-      <ActionBarPrimitive.Root hideWhenRunning className="flex flex-wrap items-center gap-1">
+      <ActionBarPrimitive.Root hideWhenRunning className="chat-action-bar -ml-1 flex flex-wrap items-center gap-0.5">
         <CopyMessage />
         {authorId === actorId && editable && !archived && <AuiIf condition={state => !state.thread.isRunning}>
           <ActionBarPrimitive.Edit asChild><Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10"
@@ -637,8 +580,7 @@ function UserMessage({ fallback, actorId, archived, onOpenReply }: {
       {reply && onOpenReply && <Button type="button" size="sm" variant="outline"
         data-reply-id={reply.id} className="mt-1 w-fit max-md:min-h-11"
         onClick={event => onOpenReply(reply.id, event.currentTarget)}>
-        <MessageSquareIcon />{reply.collaborationVersion ? `协作任务 · 第 ${reply.collaborationVersion} 版`
-          : reply.replies ? `${reply.replies} 条回复` : "打开回复线程"}
+        <MessageSquareIcon />{reply.replies ? `${reply.replies} 条回复` : "打开回复线程"}
       </Button>}
   </MessagePrimitive.Root>;
 }
@@ -650,7 +592,7 @@ function MessageMarkdown({ text, streaming }: { text: string; streaming?: boolea
 }
 
 function BotAvatar() {
-  return <span className="grid size-7 place-items-center rounded-md bg-muted text-muted-foreground" aria-hidden="true"><BotIcon className="size-4" /></span>;
+  return <span className="bot-avatar grid size-8 place-items-center rounded-lg" aria-hidden="true"><BotIcon className="size-4" /></span>;
 }
 
 function CollaborationReceiptDetails({ role, summary, approvalPending, children }: {
@@ -668,46 +610,15 @@ function CollaborationReceiptDetails({ role, summary, approvalPending, children 
   </div>;
 }
 
-function ModelTokenUsage({ usage }: { usage?: TokenUsage }) {
-  return <details className="text-xs text-muted-foreground">
-    <summary className="min-h-8 cursor-pointer content-center rounded-sm focus-visible:outline-2 max-md:min-h-11">令牌用量</summary>
-    {usage ? <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5">
-      {([["输入", usage.input], ["输出", usage.output]] as const).map(([label, amount]) => {
-        const parts = [
-          amount.reported !== null ? "实际 " + tokenCount.format(amount.reported) : "",
-          amount.estimated !== null ? "估计 " + tokenCount.format(amount.estimated) : "",
-          amount.missing ? amount.missing + " 步未记录" : "",
-        ].filter(Boolean);
-        return <div key={label} className="contents">
-          <dt>{label}</dt><dd>{parts.join(" · ") || "未记录"}</dd>
-        </div>;
-      })}
-    </dl> : <p>此运行没有用量记录。</p>}
-  </details>;
-}
-
-function AssistantMessage({ fallback, archived, speech, onPreview, onReference, onSource }: {
-  fallback: string; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void; onReference: (item: Publication) => void;
-  onSource?: (threadId: string, messageId: string) => void;
-  archived?: boolean; speech: boolean;
-}) {
+function AssistantMessage({ fallback, archived, speech }: { fallback: string; archived?: boolean; speech: boolean }) {
   const id = useAuiState(state => state.message.id);
-  const review = useContext(ReviewActionContext);
   const execution = useAuiState(state => state.message.metadata.custom?.execution) as Execution | undefined;
   return <MessagePrimitive.Root id={execution && `task-${execution.id}`} tabIndex={-1}
     data-task-id={execution?.id} data-message-id={id}
     className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-2.5 rounded-md text-sm leading-relaxed wrap-anywhere focus-visible:outline-2 data-[search-hit=true]:ring-2 data-[search-hit=true]:ring-primary">
     <BotAvatar />
     <div className="grid min-w-0 justify-items-start gap-1.5" data-slot="aui_assistant-message-content">
-      <div className="flex flex-wrap items-center gap-2"><Author fallback={fallback} />
-        {execution && <TaskBadge state={execution.progress.state} />}
-        {execution?.progress.collaboration && <span className="text-xs text-muted-foreground">
-          {roleLabels[execution.progress.collaboration.role]} · 执行第 {execution.progress.collaboration.version} 版
-        </span>}
-      </div>
-      {execution?.retryOf && <p className="text-xs text-muted-foreground">
-        {execution.deliveryRetry ? "重新保存文件" : execution.regenerated ? "重新生成" : "重试同一请求"}
-      </p>}
+      <div className="flex min-h-8 flex-wrap items-center gap-2"><Author fallback={fallback} /></div>
       <CollaborationReceiptDetails role={execution?.collaborationRole}
         summary={execution?.progress.receiptSummary} approvalPending={execution?.progress.state === "waiting_approval"}>
         <MessagePrimitive.GroupedParts groupBy={groupBy}>
@@ -732,23 +643,17 @@ function AssistantMessage({ fallback, archived, speech, onPreview, onReference, 
                 return part.toolUI ?? <ToolFallback {...part} status={status} statusLabel={statusLabel} />;
               }
               case "data": {
-                if (part.name === "botbot-artifact") return <PreviewLink item={part.data as Publication}
-                  onPreview={onPreview} onReference={onReference} onSource={onSource} review={review} />;
-                if (part.name === "botbot-skills") {
-                  const skills = part.data as NonNullable<Execution["progress"]["skills"]>;
-                  if (!skills.length) return <p className="text-xs text-muted-foreground">本次未加载 Skill</p>;
-                  return <p className="text-xs text-muted-foreground">已加载 Skill{skills.map(skill =>
-                    <span key={skill.id} className="ml-2 inline-block">{skill.name}</span>)}</p>;
-                }
-                if (part.name === "botbot-model") {
-                  const { model, entered } = part.data as { model?: Execution["model"]; entered: boolean };
-                  const label = entered || model?.used ? "执行模型" : "任务模型";
-                  if (model) return <div>
-                    <p className="text-xs text-muted-foreground wrap-anywhere">{label} {model.name} · {model.provider}</p>
-                    {(entered || model.used) && <ModelTokenUsage usage={execution?.usage} />}
+                if (part.name === "botbot-artifact") {
+                  const item = part.data as Publication;
+                  const kind = item.kind && artifactTypes[item.kind];
+                  const Icon = kind ? kind.Icon : FileTextIcon;
+                  return <div data-testid="artifact-card" className="flex min-w-0 items-center gap-2.5 rounded-lg border bg-card px-3 py-2.5">
+                    <span className="bot-avatar grid size-8 shrink-0 place-items-center rounded-md"><Icon className="size-4" aria-hidden="true" /></span>
+                    <div className="min-w-0"><p className="font-medium wrap-anywhere">{item.title}</p>
+                      <p className="text-xs text-muted-foreground">{kind?.label ?? "文件"} · 第 {item.version} 版</p></div>
                   </div>;
-                  return entered ? <p className="text-xs text-muted-foreground">已进入模型生成阶段</p> : null;
                 }
+                if (part.name === "botbot-skills" || part.name === "botbot-model") return null;
                 return part.dataRendererUI;
               }
               case "indicator": return <span role="status" aria-label="模型正在生成回复"
@@ -759,12 +664,13 @@ function AssistantMessage({ fallback, archived, speech, onPreview, onReference, 
         </MessagePrimitive.GroupedParts>
       </CollaborationReceiptDetails>
       {execution?.progress.delivery === "uploading" && <p role="status" className="text-xs text-muted-foreground">正在保存文件…</p>}
+      {execution?.progress.state === "cancelled" && <p role="status" className="text-xs text-muted-foreground">已停止生成</p>}
       {execution?.detail && execution.progress.state !== "cancelled" && <p role="status" className="text-xs text-muted-foreground">
         {chatErrorText(execution.detail)}
       </p>}
       {execution?.remoteOutcomeUnknown && ["failed", "cancelled", "needs_attention"].includes(execution.progress.state)
         && <p role="status" className="text-xs text-muted-foreground">远程工具结果待确认。请在连接的系统查看执行回执。</p>}
-      <ActionBarPrimitive.Root hideWhenRunning className="flex flex-wrap items-center gap-1">
+      <ActionBarPrimitive.Root hideWhenRunning className="chat-action-bar -ml-1 flex flex-wrap items-center gap-0.5">
         {!archived && execution?.canRetryDelivery && <ActionBarPrimitive.Reload asChild>
           <Button type="button" variant="outline" size="sm" className="max-md:min-h-11">
             <RotateCcwIcon aria-hidden="true" />重试保存文件
@@ -786,7 +692,7 @@ function AssistantMessage({ fallback, archived, speech, onPreview, onReference, 
           <Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10" aria-label="重新生成回复" title="重新生成回复"><RotateCcwIcon /></Button>
         </ActionBarPrimitive.Reload>}
         {!archived && execution?.canRetry && <ActionBarPrimitive.Reload asChild><Button type="button" variant="outline" size="sm" className="max-md:min-h-11">
-          <RotateCcwIcon aria-hidden="true" />重试同一请求
+          <RotateCcwIcon aria-hidden="true" />重试回复
         </Button></ActionBarPrimitive.Reload>}
         <BranchPicker disabled={archived} />
       </ActionBarPrimitive.Root>

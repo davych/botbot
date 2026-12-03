@@ -30,7 +30,7 @@ export async function requireThread(actorId: string, threadId: string, database:
   const [thread] = await database.select({
     id: threads.id, name: threads.name, ownerId: threads.ownerId, botId: threads.botId, kind: threads.kind, channelId: threads.channelId,
     createdBy: threads.createdBy, archivedAt: threads.archivedAt, headMessageId: threads.headMessageId, hasBranches: threads.hasBranches,
-    parentMessageId: threads.parentMessageId, mainThreadId: channels.mainThreadId,
+    parentMessageId: threads.parentMessageId, mainThreadId: channels.mainThreadId, channelOwnerId: channels.ownerId, channelName: channels.name,
   })
     .from(threads).innerJoin(user, and(eq(user.id, actorId), eq(user.enabled, true)))
     .leftJoin(channels, eq(channels.id, threads.channelId))

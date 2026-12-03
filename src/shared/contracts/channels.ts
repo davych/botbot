@@ -72,8 +72,3 @@ export function findBotMentions<T extends { id: string; name: string }>(text: st
 }
 
 export type ReplyThread = { id: string; replies: number; collaborationVersion?: number };
-
-export type MessageSearchHit = {
-  id: string; threadId: string; threadName: string; authorName: string;
-  snippet: string; createdAt: string;
-};

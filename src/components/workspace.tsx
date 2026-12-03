@@ -1,21 +1,21 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowLeftIcon, BotMessageSquareIcon, PlusIcon } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { ThreadListRow } from "@/shared/contracts/channels";
 import type { ChannelMessage } from "@/shared/contracts/channel-rtc";
-import type { WorkItem } from "@/shared/contracts/activity";
 import { ApiError, message, request } from "./api";
 import { BotPanel, type BotSettings } from "./bots";
 import { ChannelsPanel, type Channel, type Invite } from "./channels";
 import { Conversation, type ConversationSnapshot } from "./chat/conversation";
-import { chatDraftId } from "./chat/conversation-inputs";
+import { chatDraftId, readChatCursor } from "./chat/conversation-inputs";
 import { readingPositionKey, readPosition } from "./chat/reading-position";
 import type { ThreadChange } from "./chat/thread-list";
 import { useChannelRtc } from "./chat/channel-rtc";
@@ -45,7 +45,7 @@ export function Workspace() {
   const router = useRouter();
   const search = useSearchParams();
   const route = search.get("view");
-  const view = route === "bots" || route === "channels" ? route : "chat";
+  const view = route === "bots" || route === "channels" || route === "chats" ? route : "chat";
   const requested = view === "chat" ? search.get("thread") : null;
   const malformedThread = requested !== null && !threadIdPattern.test(requested);
   const requestedBot = view === "chat" && requested === null ? search.get("bot") : null;
@@ -61,8 +61,6 @@ export function Workspace() {
   const [unavailableId, setUnavailableId] = useState<string>();
   const [focusRequest, setFocusRequest] = useState(0);
   const [received, setReceived] = useState<ChannelMessage[]>([]);
-  const [workState, setWorkState] = useState<{ actorId: string; items: WorkItem[]; error: string }>();
-  const [sync, setSync] = useState<{ id: string; label: string }>();
   const [blankId, setBlankId] = useState<string>();
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
@@ -74,7 +72,8 @@ export function Workspace() {
   const appliedRead = useRef(0);
   const shouldFocus = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  const replyHistory = useRef<string>(undefined);
+  const [lastBot, setLastBot] = useState<string>();
   const botChanges = useRef<BroadcastChannel>(null);
   const peerDelivery = useRef({ open: 0, seen: new Set<string>() });
   const authenticated = Boolean(space);
@@ -83,43 +82,22 @@ export function Workspace() {
     .map(bot => ({ ...bot, description: bot.current.description, modelId: bot.current.modelId })), ...space.system] : [];
   const draftBot = bindable.find(bot => bot.id === requestedBot);
   const draftBotId = draftBot?.id;
+  const firstBotId = bindable[0]?.id;
 
   const refreshSpace = useCallback(async () => {
     const data = await request<Space>("/api/workspace");
     setSpace(data);
     return data;
-  }, []);
+  }, [setSpace]);
 
   const initialize = useCallback(async () => {
     try { await refreshSpace(); }
     catch (error) {
       if (!(error instanceof ApiError) || error.status !== 401) setError(message(error));
     } finally { setReady(true); }
-  }, [refreshSpace]);
+  }, [refreshSpace, setError, setReady]);
 
   useEffect(() => { void Promise.resolve().then(initialize); }, [initialize]);
-
-  const refreshWork = useCallback(async (signal?: AbortSignal) => {
-    if (!actorId) return;
-    try {
-      const items = await request<WorkItem[]>("/api/workspace/work", { signal });
-      if (!signal?.aborted) setWorkState({ actorId, items, error: "" });
-    } catch (error) {
-      if (!signal?.aborted) setWorkState(previous => ({
-        actorId, items: previous?.actorId === actorId ? previous.items : [], error: message(error),
-      }));
-    }
-  }, [actorId]);
-
-  useEffect(() => {
-    if (!actorId) return;
-    const controller = new AbortController();
-    const refresh = () => { if (!document.hidden) void refreshWork(controller.signal); };
-    const timer = setInterval(refresh, 4000);
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => { clearInterval(timer); window.removeEventListener("focus", refresh); controller.abort(); };
-  }, [actorId, refreshWork]);
 
   useEffect(() => {
     if (!actorId || typeof BroadcastChannel === "undefined") return;
@@ -156,7 +134,7 @@ export function Workspace() {
     const rows = await request<ThreadListRow[]>("/api/threads");
     setSpace(current => current && { ...current, threads: rows });
     return rows;
-  }, []);
+  }, [setSpace]);
 
   function navigate(destination?: "channel" | "bot") {
     if (destination) {
@@ -188,14 +166,14 @@ export function Workspace() {
     shouldFocus.current = true;
     setUnavailableId(threadId);
     setSnapshot(previous => previous?.thread.id === threadId ? undefined : previous);
-  }, []);
+  }, [setSnapshot, setUnavailableId]);
 
   const leaveChannel = useCallback((threadId: string) => {
     if (selected.current !== threadId) return;
     unavailableThread(threadId);
-    router.replace("/?view=channels", { scroll: false });
+    router.replace("/?view=chats", { scroll: false });
     void refreshSpace().catch(error => setError(message(error)));
-  }, [refreshSpace, router, unavailableThread]);
+  }, [refreshSpace, router, unavailableThread, setError]);
 
   const fallback = space?.threads.find(row => !row.archived)?.id ?? space?.channels[0]?.threadId;
   const recentBotThread = space?.threads.find(row => row.botId === requestedBot && !row.archived)?.id;
@@ -203,7 +181,9 @@ export function Workspace() {
   useEffect(() => {
     if (!authenticated || view !== "chat" || requested !== null || requestedId) return;
     if (!requestedBot) {
-      router.replace(fallback ? threadHref(fallback) : "/?view=bots", { scroll: false });
+      const mobile = window.matchMedia("(width < 48rem)").matches;
+      const destination = mobile ? "/?view=chats" : fallback ? threadHref(fallback) : firstBotId ? botHref(firstBotId) : "/?view=chats";
+      router.replace(destination, { scroll: false });
       return;
     }
     if (!draftBotId) {
@@ -219,7 +199,7 @@ export function Workspace() {
       const id = chatDraftId();
       router.replace(botHref(draftBotId) + "&draft=" + id, { scroll: false });
     }
-  }, [authenticated, draftBotId, fallback, recentBotThread, requested, requestedBot, requestedId, router, threadRows, view]);
+  }, [authenticated, draftBotId, fallback, firstBotId, recentBotThread, requested, requestedBot, requestedId, router, threadRows, view]);
 
   useEffect(() => {
     if (!authenticated || view !== "channels") return;
@@ -262,17 +242,23 @@ export function Workspace() {
     thread: { id: draftId, kind: "private", name: draftBot.name, botId: draftBot.id },
     botName: draftBot.name, chatBot: { ...draftBot, available: true },
     defaultModelId: draftBot.modelId,
-    history: [], active: [], recent: [], artifacts: [], channelCursor: 0, bots: [],
+    history: [], active: [], recent: [], channelCursor: 0, bots: [],
   } : undefined;
   const displayed = thread ?? blank;
   const displayedId = displayed?.thread.id;
+  const activeBotId = displayed?.thread.botId ?? requestedBot ?? undefined;
+  useEffect(() => {
+    if (activeBotId) queueMicrotask(() => setLastBot(activeBotId));
+  }, [activeBotId]);
   const channelId = thread?.thread.channelId;
   const threadId = thread?.thread.id;
   const mainId = thread?.thread.mainThreadId;
   const parentMessageId = thread?.thread.parentMessageId;
-  const openReply = useCallback((id: string) => {
-    if (threadId) router.push(`${threadHref(threadId)}&reply=${encodeURIComponent(id)}`, { scroll: false });
-  }, [router, threadId]);
+  function openReply(id: string) {
+    if (!threadId) return;
+    replyHistory.current = id;
+    router.push(`${threadHref(threadId)}&reply=${encodeURIComponent(id)}`, { scroll: false });
+  }
 
   useEffect(() => {
     if (threadId && parentMessageId && mainId) {
@@ -292,11 +278,7 @@ export function Workspace() {
     },
     onReconnect() {
       if (!threadId) return;
-      setSync({ id: threadId, label: "正在核对服务器历史" });
-      void refreshThread(threadId).then(() => {
-        if (selected.current === threadId) setSync({ id: threadId, label: "服务器历史已同步" });
-      }).catch(error => {
-        if (selected.current === threadId) setSync({ id: threadId, label: "暂无法同步服务器历史" });
+      void refreshThread(threadId).catch(error => {
         if (cannotOpenThread(error)) leaveChannel(threadId);
       });
     },
@@ -387,20 +369,32 @@ export function Workspace() {
   const current = displayed && { ...displayed, history: [...displayed.history,
     ...received.filter(row => !displayed.focus && !displayed.variants?.length && row.threadId === displayed.thread.id && !durableIds.has(row.id)),
   ].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)) };
-  const work = workState?.actorId === actorId ? workState : undefined;
+  const navBots = bindable.map(bot => ({ ...bot, available: true }));
+  for (const row of space.threads) {
+    if (row.botId && !navBots.some(bot => bot.id === row.botId)) {
+      navBots.push({ id: row.botId, name: row.botName ?? row.name, available: false,
+        avatarUrl: null, description: "", modelId: null });
+    }
+  }
+  const navThreads = space.threads.map(row => {
+    const seen = readChatCursor(space.actor.id, row.id);
+    return { ...row, unread: seen !== undefined && Boolean(row.latestSeq && row.latestSeq > seen) };
+  });
+  const goToNavigation = () => {
+    navigate();
+    router.replace("/?view=chats", { scroll: false });
+  };
 
-  return <SidebarProvider className="h-dvh min-h-0 overflow-hidden">
-    <WorkspaceSidebar actor={space.actor} bots={bindable} channels={space.channels} invites={space.invites.length}
-      work={work?.items ?? []} workError={work?.error ?? ""} onWorkReload={() => void refreshWork()}
-      onWorkOpen={item => openMessage(item.threadId, item.messageId)}
-      activeChannel={channelId ?? undefined} activeBot={displayed?.thread.botId ?? requestedBot ?? undefined}
-      active={view === "chat" ? requested ?? undefined : view} onNavigate={navigate} onMobileClose={navigated => {
-        if (!navigated) { sidebarTrigger.current?.focus(); return; }
-        const field = document.querySelector<HTMLElement>("[data-search-hit], [data-chat-draft] [data-composer] textarea, [data-creation-input]");
-        (field ?? heading.current)?.focus({ preventScroll: true });
-      }} onSignOut={async () => {
+  return <SidebarProvider className="workspace-layout h-dvh min-h-0 overflow-hidden">
+    <WorkspaceSidebar actor={space.actor} bots={navBots} threads={navThreads} channels={space.channels} invites={space.invites.length}
+      navigation={view === "chats"} activeChannel={channelId ?? undefined}
+      activeBot={activeBotId ?? (view === "chats" ? lastBot : undefined)}
+      active={view === "chat" ? requested ?? undefined : undefined} onNavigate={navigate}
+      onOpenThread={id => void openThread(id)} onNewChat={newChat} onChangeThread={changeThread}
+      onSignOut={async () => {
         try {
           await authClient.signOut({ fetchOptions: { throw: true } });
+          setLastBot(undefined);
           setSpace(undefined);
           setSnapshot(undefined);
           setReceived([]);
@@ -408,16 +402,25 @@ export function Workspace() {
           router.replace("/", { scroll: false });
         } catch { setError("无法退出，请重试。"); }
       }} />
-    <SidebarInset className="min-w-0 min-h-0">
-      {!displayed && <>
-        <header className="flex min-h-16 shrink-0 items-center gap-2 border-b px-2 py-2 sm:px-4">
-          <SidebarTrigger ref={sidebarTrigger} className="size-11 md:size-9" aria-label="切换会话侧栏" />
+    <SidebarInset className={"workspace-main min-h-0 min-w-0 " + (view === "chats" ? "hidden md:flex" : "")}>
+      {!displayed && view !== "chats" && <>
+        <header className="workspace-header flex min-h-16 shrink-0 items-center gap-2 px-3 py-2 sm:px-5">
+          <Button type="button" variant="ghost" size="icon" className="size-11 md:hidden" aria-label="返回对话列表" onClick={goToNavigation}><ArrowLeftIcon /></Button>
           <h1 ref={heading} tabIndex={-1} className="rounded-sm text-base font-semibold focus-visible:outline-2 sm:text-lg">
-            {view === "bots" ? "我的 Bot" : view === "channels" ? "频道" : unavailable ? "无法打开此 Chat" : "会话"}
+            {view === "bots" ? "我的 Bot" : view === "channels" ? "频道" : unavailable ? "无法打开此对话" : "对话"}
           </h1>
         </header>
         {!unavailable && notice}
       </>}
+      {view === "chats" && <div className="grid min-h-0 flex-1 place-items-center px-6">
+        <div className="grid max-w-sm justify-items-start gap-3">
+          <span className="chat-welcome-mark"><BotMessageSquareIcon aria-hidden="true" /></span>
+          <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold">开始对话</h1>
+          <p className="text-sm text-muted-foreground">{navBots.length || space.channels.length
+            ? "从侧栏选择 Bot 或频道，继续你的对话。" : "创建一个 Bot，开始你的第一段对话。"}</p>
+          {!navBots.length && <Button asChild><Link href="/?view=bots&new=1"><PlusIcon />新建 Bot</Link></Button>}
+        </div>
+      </div>}
       {view === "bots" && <div className="min-h-0 flex-1 overflow-y-auto">
         <BotPanel key={newItem ? "new-bot" : "bots"} settings={space} admin={space.actor.role === "admin"} reload={async () => {
           await refresh();
@@ -431,18 +434,16 @@ export function Workspace() {
         <ChannelsPanel channels={space.channels} invites={space.invites} open={openThread} refresh={refresh} focusForm={newItem} />
       </div>}
       {unavailable && <div className="mx-auto w-full max-w-3xl space-y-4 px-4 py-8 sm:px-6">
-        <p role="status" className="text-sm text-muted-foreground">此会话当前不可用。可从 Bots 选择其他 Chat。</p>
+        <p role="status" className="text-sm text-muted-foreground">此对话当前不可用。可以从对话列表选择其他 Bot 或频道。</p>
         <Button asChild variant="outline" className="min-h-11">
-          <Link href="/?view=bots" onNavigate={() => navigate()}>返回 Bots</Link>
+          <Link href="/?view=chats" onNavigate={() => navigate()}>返回对话列表</Link>
         </Button>
       </div>}
       {view === "chat" && !unavailable && !displayed && !error && <div className="mx-auto grid w-full max-w-3xl gap-4 p-6" role="status" aria-label="正在读取会话">
         <Skeleton className="h-14 w-2/3" /><Skeleton className="h-20 w-3/4" />
       </div>}
-      {displayed && current && !parentMessageId && <Conversation key={`${space.actor.id}:${displayed.thread.id}`} snapshot={current} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
+      {displayed && current && !parentMessageId && <Conversation key={`${space.actor.id}:${displayed.thread.id}`} snapshot={current} actor={space.actor} heading={heading} onBack={goToNavigation} notice={notice}
         draftChat={fresh} focusComposer={fresh}
-        botChats={current.chatBot && { bot: current.chatBot, onNew: () => newChat(current.chatBot!.id),
-          onOpen: id => void openThread(id), onChange: changeThread }}
         canManageChannel={space.channels.some(channel => channel.id === displayed.thread.channelId && channel.ownerId === space.actor.id)}
         channelName={space.channels.find(channel => channel.id === channelId)?.name}
         replyId={threadId === mainId ? requestedReply ?? undefined : undefined}
@@ -450,9 +451,12 @@ export function Workspace() {
         messageFocus={focusedMessage ?? undefined} focusRequest={focusRequest}
         onOpenMessage={openMessage} onViewLatest={viewLatest}
         onOpenReply={openReply}
-        onCloseReply={() => router.replace(threadHref(displayed.thread.id), { scroll: false })}
+        onCloseReply={() => {
+          if (replyHistory.current === requestedReply) router.back();
+          else router.replace(threadHref(displayed.thread.id), { scroll: false });
+          replyHistory.current = undefined;
+        }}
         bindable={bindable} models={space.models} unavailableModels={space.unavailableModels} demo={space.demo} realtime={channelId ? realtime : undefined}
-        syncLabel={sync?.id === threadId ? sync?.label : undefined}
         onStarted={async () => {
           const id = displayed.thread.id;
           await refreshThreadRows();

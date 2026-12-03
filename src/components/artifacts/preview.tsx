@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeftIcon, ArrowUpRightIcon, ChevronLeftIcon, ChevronRightIcon, CornerUpLeftIcon, MaximizeIcon, QuoteIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, CornerUpLeftIcon, MaximizeIcon, QuoteIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -10,21 +10,22 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SlideRenderer } from "./slide-renderer";
 import { ArtifactContentView } from "./content";
-import { artifactHref, artifactTypes } from "./links";
+import { artifactApiHref, artifactTypes } from "./links";
 import { ArtifactPane } from "./pane";
-import { ReviewButton, type ReviewAction } from "./review-button";
 import type { ArtifactVersionView, Publication } from "@/shared/contracts/artifacts";
 import { DownloadVersion } from "./download";
 import { VersionComparison } from "./version-comparison";
 const loadError = "加载预览失败，请重试。";
 
-export function Preview({ id, initialVersion, pane }: {
+export function Preview({ id, initialVersion, target, pane }: {
   id: string; initialVersion?: string;
-  pane?: { title: string; docked: boolean; onClose: () => void; onReference: (item: Publication) => void;
-    onSource?: (threadId: string, messageId: string) => void; review?: ReviewAction };
+  target?: { botId: string; threadId: string };
+  pane?: { title: string; docked: boolean; onClose: () => void; onBack: () => void; onReference?: (item: Publication) => void;
+    onSource?: (threadId: string, messageId: string) => void; onVersion: (id: string) => void };
 }) {
   const [data, setData] = useState<ArtifactVersionView>();
-  const [version, setVersion] = useState(initialVersion);
+  const [standaloneVersion, setStandaloneVersion] = useState(initialVersion);
+  const version = pane ? initialVersion : standaloneVersion;
   const [page, setPage] = useState(0);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -36,7 +37,7 @@ export function Preview({ id, initialVersion, pane }: {
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
-      const response = await fetch("/api/artifacts/" + id + (version ? "?version=" + version : ""), { cache: "no-store", signal: controller.signal });
+      const response = await fetch(artifactApiHref(id, version, target), { cache: "no-store", signal: controller.signal });
       if (controller.signal.aborted) return;
       if (response.status >= 500) throw new Error(loadError);
       if (!response.ok) {
@@ -56,7 +57,7 @@ export function Preview({ id, initialVersion, pane }: {
       }
     });
     return () => controller.abort();
-  }, [id, version, retry]);
+  }, [id, version, retry, target]);
 
   const title = data?.title ?? pane?.title ?? "产物预览";
   const ready = data && !loading && !error;
@@ -65,8 +66,9 @@ export function Preview({ id, initialVersion, pane }: {
     <Label htmlFor={selectId} className="shrink-0 gap-1.5 sm:gap-2">版本<NativeSelect id={selectId} aria-label="版本"
       className="max-sm:h-11 max-sm:pl-2" value={version ?? data.versionId} onChange={event => {
       setError("");
-      setVersion(event.target.value);
-      if (!pane) {
+      if (pane) pane.onVersion(event.target.value);
+      else {
+        setStandaloneVersion(event.target.value);
         const address = new URL(window.location.href);
         address.searchParams.set("version", event.target.value);
         window.history.replaceState(null, "", address);
@@ -82,11 +84,10 @@ export function Preview({ id, initialVersion, pane }: {
           pane.onSource(publication.source.threadId, publication.source.messageId);
         }}><CornerUpLeftIcon /></Link>
       </Button>}
-      <VersionComparison key={"compare:" + data.versionId} current={data} />
-      {pane?.review && <ReviewButton item={publication} action={pane.review} />}
-      {pane && <Button type="button" size="icon" variant="ghost" className="max-sm:size-11" aria-label="引用预览版本" title="引用预览版本"
-        onClick={() => pane.onReference(publication)}><QuoteIcon /></Button>}
-      <DownloadVersion key={"download:" + data.versionId} item={data} compact={Boolean(pane)} />
+      <VersionComparison key={"compare:" + data.versionId} current={data} target={target} />
+      {pane?.onReference && <Button type="button" size="icon" variant="ghost" className="max-sm:size-11" aria-label="引用预览版本" title="引用预览版本"
+        onClick={() => pane.onReference?.(publication)}><QuoteIcon /></Button>}
+      <DownloadVersion key={"download:" + data.versionId} item={data} compact={Boolean(pane)} target={target} />
     </div>}
   </div>;
 
@@ -142,12 +143,7 @@ export function Preview({ id, initialVersion, pane }: {
   </>;
 
   if (pane) return <ArtifactPane docked={pane.docked} title={title} subtitle={data && artifactTypes[data.kind].label}
-    closeLabel="关闭预览" onClose={pane.onClose} bodyLabel="预览内容" controls={controls}
-    action={<Button asChild variant="ghost" size="sm" className="max-sm:min-h-11">
-      <Link href={artifactHref(id, version ?? data?.versionId)} target="_blank" rel="noopener" aria-label="在新标签页打开独立预览">
-        <ArrowUpRightIcon />独立打开
-      </Link>
-    </Button>}>
+    closeLabel="关闭内容" onClose={pane.onClose} onBack={pane.onBack} bodyLabel="预览内容" controls={controls}>
     {body}
   </ArtifactPane>;
 

@@ -10,6 +10,7 @@ import type { ArtifactVersionView } from "@/shared/contracts/artifacts";
 import type { SlideSpec } from "@/shared/contracts/slides";
 import { ArtifactContentView } from "./content";
 import { DownloadVersion } from "./download";
+import { artifactApiHref } from "./links";
 
 function slideContent(slide: SlideSpec["slides"][number]) {
   switch (slide.layout) {
@@ -33,7 +34,7 @@ function VersionContent({ item }: { item: ArtifactVersionView }) {
   </ol>;
 }
 
-export function VersionComparison({ current }: { current: ArtifactVersionView }) {
+export function VersionComparison({ current, target }: { current: ArtifactVersionView; target?: { botId: string; threadId: string } }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string>();
   const [state, setState] = useState<{ version: string; value?: ArtifactVersionView; failed?: boolean }>();
@@ -44,14 +45,14 @@ export function VersionComparison({ current }: { current: ArtifactVersionView })
   useEffect(() => {
     if (!open || !version) return;
     const controller = new AbortController();
-    void fetch(`/api/artifacts/${current.id}?version=${version}`, { signal: controller.signal, cache: "no-store" })
+    void fetch(artifactApiHref(current.id, version, target), { signal: controller.signal, cache: "no-store" })
       .then(async response => {
         if (!response.ok) throw new Error("Comparison unavailable");
         const value: ArtifactVersionView = await response.json();
         if (!controller.signal.aborted) setState({ version, value });
       }).catch(() => { if (!controller.signal.aborted) setState({ version, failed: true }); });
     return () => controller.abort();
-  }, [open, version, reload, current.id]);
+  }, [open, version, reload, current.id, target]);
   if (!others.length) return null;
   const comparison = state?.version === version ? state : undefined;
   return <Dialog open={open} onOpenChange={setOpen}>
@@ -68,7 +69,7 @@ export function VersionComparison({ current }: { current: ArtifactVersionView })
           {item ? <>
             <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
               <h3 className="text-sm font-semibold">第 {item.version} 版{item.versionId === item.currentId ? " · 当前" : ""}</h3>
-              <DownloadVersion item={item} compact />
+              <DownloadVersion item={item} compact target={target} />
             </div>
             <div className="max-h-[45dvh] min-w-0 overflow-auto overscroll-contain" tabIndex={0}
               aria-label={`第 ${item.version} 版内容`}><VersionContent item={item} /></div>

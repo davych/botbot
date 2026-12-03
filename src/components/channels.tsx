@@ -11,12 +11,10 @@ import { message, post, request } from "./api";
 import { BotAvatar, BotGrid, type BotCardData } from "./bot-cards";
 import { ConfirmDialog } from "./confirm-dialog";
 import { ConnectionsPanel } from "./connections";
-import type { TaskState } from "@/shared/contracts/activity";
-import { TaskBadge } from "./chat/details";
 
 export type Channel = { id: string; threadId: string; name: string; description: string; ownerId: string };
 export type Invite = { id: string; channelId: string; name: string; from: string };
-export type ChannelBot = BotCardData & { kind: "private" | "system"; modelId?: string | null; activity?: TaskState };
+export type ChannelBot = BotCardData & { kind: "private" | "system"; modelId?: string | null };
 export type BindableBot = BotCardData;
 export type ChannelMember = { id: string; name: string; enabled: boolean };
 type ChannelFields = Pick<Channel, "name" | "description">;
@@ -218,6 +216,7 @@ export function ChannelSettings({ channelId, bindable, members, bots, online, on
       <div ref={actionArea} className="flex flex-wrap gap-2">
         {details.canManage ? <>
           <Button ref={edit} variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setEditing(true)}><Settings2Icon />编辑频道</Button>
+          <InviteMember channelId={channelId} />
           <ChannelEditor open={editing} channel={details.channel} restoreFocus={() => edit.current?.focus()} onClose={() => setEditing(false)} onSave={async data => {
             await post(url, { action: "settings", ...data });
             await refresh("频道已保存。");
@@ -254,10 +253,7 @@ export function ChannelSettings({ channelId, bindable, members, bots, online, on
       </div>
       {bots.length ? <ul className="settings-list" aria-label="已绑定的 Bot">{bots.map(bot => <li key={bot.id}>
         <div className="flex min-w-0 items-center gap-2 wrap-anywhere"><BotAvatar name={bot.name} url={bot.avatarUrl} />
-          <div className="min-w-0">
-            <div>{bot.name}</div>
-            {bot.activity ? <TaskBadge state={bot.activity} /> : <p className="text-xs text-muted-foreground">可用</p>}
-          </div>
+          <div className="min-w-0">{bot.name}</div>
         </div>
         {details.canManage && <Button variant="outline" size="sm" className="max-md:min-h-11" onClick={event => confirm(event.currentTarget, {
           title: "移除 Bot", description: `「${bot.name}」将无法在这个频道继续处理消息。`,

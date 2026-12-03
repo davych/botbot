@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import type { ModelChoice } from "@/shared/contracts/config";
+import type { Publication } from "@/shared/contracts/artifacts";
+import { findBotMentions } from "@/shared/contracts/channels";
 
 const mention = z.object({ id: z.uuid(), start: z.number().int().min(0).max(16_000), token: z.string().max(81) });
 export type DraftMention = z.infer<typeof mention>;
@@ -60,6 +62,14 @@ export function editDraftText(draft: Draft, text: string, selected?: DraftMentio
   return { ...draft, text, mentions: mentions.slice(-20) };
 }
 
+export function referenceFile(draft: Draft, item: Publication, bot?: { id: string; name: string }) {
+  const reference = { versionId: item.versionId, title: `${item.title} · 第 ${item.version} 版` };
+  if (!bot || findBotMentions(draft.text, [bot]).length) return { ...draft, reference };
+  const token = "@" + bot.name;
+  const text = token + " " + draft.text;
+  if (text.length > 16_000) return { ...draft, reference };
+  return { ...editDraftText(draft, text, { id: bot.id, start: 0, token }), reference };
+}
 function readDraft(key: string): Draft {
   const id = localStorage.getItem(key);
   if (!id) return empty;

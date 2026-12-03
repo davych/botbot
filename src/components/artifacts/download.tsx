@@ -4,14 +4,16 @@ import { useRef, useState } from "react";
 import { DownloadIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { artifactDownloadName, type ArtifactVersionView } from "@/shared/contracts/artifacts";
+import { artifactApiHref } from "./links";
 
-export function DownloadVersion({ item, compact = false }: {
+export function DownloadVersion({ item, compact = false, target }: {
   item: Pick<ArtifactVersionView, "id" | "versionId" | "version" | "title" | "download">; compact?: boolean;
+  target?: { botId: string; threadId: string };
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
-  const href = `/api/artifacts/${item.id}/download?version=${item.versionId}`;
+  const href = artifactApiHref(item.id, item.versionId, target, true);
   const filename = artifactDownloadName(item.title, item.version, item.download.extension);
 
   async function download() {

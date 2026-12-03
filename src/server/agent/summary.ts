@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { and, desc, eq, lte } from "drizzle-orm";
 import { db } from "../db";
-import { artifacts, threadContexts, type ThreadSummary } from "../db/schema";
+import { threadContexts, type ThreadSummary } from "../db/schema";
 import { checkRun, type RunningTask } from "./state";
 
 export type ContextRow = { id: string; seq: number; role: "user" | "assistant"; body: string };
@@ -49,15 +49,13 @@ export async function compactHistory(task: RunningTask, rows: ContextRow[], budg
       orderBy: desc(threadContexts.throughSeq),
     });
     if (prior?.throughSeq === last.seq) return prior;
-    const currentArtifacts = (await tx.select({ id: artifacts.id }).from(artifacts).where(eq(artifacts.threadId, task.threadId))
-      .orderBy(desc(artifacts.createdAt)).limit(12)).map(row => row.id);
     const uncovered = previous.filter(row => row.seq > (prior?.throughSeq ?? 0));
     const latest = await tx.query.threadContexts.findFirst({ where: eq(threadContexts.threadId, task.threadId), orderBy: desc(threadContexts.version) });
     const [version] = await tx.insert(threadContexts).values({
       threadId: task.threadId, version: (latest?.version ?? 0) + 1, throughSeq: last.seq,
-      sourceIds: uncovered.map(row => row.id), summary: summarize(uncovered, prior?.summary, currentArtifacts),
+      sourceIds: uncovered.map(row => row.id), summary: summarize(uncovered, prior?.summary && { ...prior.summary, artifacts: [] }),
     }).returning();
     return version;
   });
-  return { recent: rows.slice(cut), summary: snapshot.summary };
+  return { recent: rows.slice(cut), summary: { ...snapshot.summary, artifacts: [] } };
 }

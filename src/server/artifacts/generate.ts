@@ -9,6 +9,7 @@ import { HttpError } from "../dal";
 import { enqueue } from "../queue";
 import { pinnedModel } from "../providers/model";
 import { assetIds, publishSpec, revisionBase, scopedAssets } from "../services/artifacts";
+import { resolveBotScope } from "../services/bot-scope";
 import { defaultStorage } from "../storage/config";
 import { channelEvent } from "../services/channel-events";
 import { buildContext } from "../agent/context";
@@ -81,7 +82,7 @@ function fixtureModel(spec: SlideSpec) {
 
 async function priorSpec(task: RunningTask) {
   if (!task.options.baseVersionId) return undefined;
-  const view = await revisionBase(task.actorId, task.threadId, task.options.baseVersionId);
+  const view = await revisionBase(await resolveBotScope(task.actorId, task.threadId, task.botId), task.options.baseVersionId);
   if (view.kind !== "slide_deck") throw new HttpError(409, "修订版本需要沿用原产物类型。");
   if (view.currentId !== (task.options.baseCurrentId ?? view.versionId)) throw new HttpError(409, "产物已更新，请重新确认修订版本。");
   return view.spec;
@@ -121,7 +122,7 @@ export async function generateSlides(boss: PgBoss, task: RunningTask, signal: Ab
   const base = await priorSpec(task);
   const allowed = [...new Set([...(task.options.assetIds ?? []), ...(base ? assetIds(base) : [])])];
   const assets = await scopedAssets(task.actorId, task.threadId, allowed, db,
-    { parent: true, versionId: task.options.baseVersionId });
+    { parent: true, versionId: task.options.baseVersionId, scope: context.scope });
   const materials = assets.map(({ id, name, type, width, height }) => ({ id, name, type, width, height }));
   const drafts = await db.select().from(slideDrafts).where(eq(slideDrafts.taskId, task.id)).orderBy(asc(slideDrafts.attempt));
   let feedback = drafts.at(-1)?.checks ?? [];

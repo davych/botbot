@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { expectations } from "./slides";
-import { collaborationInput } from "./collaboration";
 
 export const uuid = z.uuid();
 export const isImageAsset = (type: string) => type.startsWith("image/");
@@ -14,7 +13,6 @@ export const taskOptions = z.object({
   requirements: expectations.optional(),
   assetIds: z.array(uuid).max(8).optional(),
   quote: messageQuote.optional(),
-  collaboration: collaborationInput.optional(),
 }).strict();
 export type TaskOptions = z.infer<typeof taskOptions> & { baseCurrentId?: string; regenerateParent?: string | null; deliverySourceId?: string };
 const providerSelection = z.object({ providerId: uuid, modelProfileId: uuid }).strict();
@@ -26,7 +24,7 @@ export const sendMessageInput = z.object({
   startBotId: uuid.optional(),
   selectedMentions: z.boolean().optional(),
   editMessageId: uuid.optional(),
-  options: taskOptions.optional(),
+  options: taskOptions.omit({ reviewVersionId: true }).optional(),
   botIds: z.array(uuid).max(8).optional(),
   providerSelection: providerSelection.optional(),
   modelRoutes: z.array(modelRoute).max(8).optional(),
