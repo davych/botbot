@@ -47,6 +47,11 @@ export async function saveConnection(who: Actor, input: McpInput, expectedVersio
     const [row] = before
       ? await tx.update(mcpConnections).set(fields).where(eq(mcpConnections.id, before.id)).returning()
       : await tx.insert(mcpConnections).values({ ...fields, scope: input.scope, ownerId: who.id, channelId }).returning();
+    if (current && !current.revokedAt && input.enabled && before?.enabled && (!input.auth || auth.kind === "none" && current.authKind === "none")
+        && current.url === url.href && JSON.stringify(current.tools) === JSON.stringify(tools)) {
+      await tx.insert(auditEvents).values({ actorId: who.id, action: "mcp.saved", subjectId: row.id });
+      return { id: row.id, name: row.name, version: current.version, tools: tools.map(tool => ({ name: tool.name, readOnly: tool.readOnly })) };
+    }
     const version = await tx.query.mcpVersions.findFirst({ where: eq(mcpVersions.connectionId, row.id), orderBy: desc(mcpVersions.version) });
     const secretId = auth.kind === "none" ? null : input.auth ? await saveSecret(tx, auth) : current?.secretId;
     const [saved] = await tx.insert(mcpVersions).values({

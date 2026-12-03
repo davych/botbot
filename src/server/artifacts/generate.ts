@@ -8,7 +8,7 @@ import { agentRuns, artifactVersions, slideDrafts, tasks, toolCalls } from "../d
 import { HttpError } from "../dal";
 import { enqueue } from "../queue";
 import { pinnedModel } from "../providers/model";
-import { assetIds, listAssets, publishSpec, revisionBase, scopedAssets } from "../services/artifacts";
+import { assetIds, publishSpec, revisionBase, scopedAssets } from "../services/artifacts";
 import { defaultStorage } from "../storage/config";
 import { channelEvent } from "../services/channel-events";
 import { buildContext } from "../agent/context";
@@ -115,8 +115,9 @@ export async function generateSlides(boss: PgBoss, task: RunningTask, signal: Ab
   }
   const base = await priorSpec(task);
   const allowed = [...new Set([...(task.options.assetIds ?? []), ...(base ? assetIds(base) : [])])];
-  await scopedAssets(task.actorId, task.threadId, allowed);
-  const materials = (await listAssets(task.actorId, task.threadId)).filter(asset => allowed.includes(asset.id));
+  const assets = await scopedAssets(task.actorId, task.threadId, allowed, db,
+    { parent: true, versionId: task.options.baseVersionId });
+  const materials = assets.map(({ id, name, type, width, height }) => ({ id, name, type, width, height }));
   const drafts = await db.select().from(slideDrafts).where(eq(slideDrafts.taskId, task.id)).orderBy(asc(slideDrafts.attempt));
   let feedback = drafts.at(-1)?.checks ?? [];
   let previous = drafts.at(-1)?.spec ?? base;

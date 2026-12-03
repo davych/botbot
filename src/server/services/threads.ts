@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { createThreadInput, threadAction } from "@/shared/contracts/channels";
 import { lockThread, revokeThreadTasks } from "../agent/state";
@@ -14,28 +14,14 @@ export async function lockChannel(tx: Transaction, id: string) {
   return channel;
 }
 
-export async function firstChannelThread(id: string, database: typeof db | Transaction = db) {
-  return database.query.threads.findFirst({
-    where: and(eq(threads.channelId, id), isNull(threads.deletedAt), isNull(threads.archivedAt)),
-    orderBy: [asc(threads.createdAt), asc(threads.id)],
-  });
-}
-
 export async function newThread(who: Actor, input: z.infer<typeof createThreadInput>) {
   if ("botId" in input) {
     const { bot } = await privateBot(db, who.id, input.botId);
     const [row] = await db.insert(threads).values({ botId: input.botId, name: input.name ?? bot.name, ownerId: who.id }).returning();
     return row;
   }
-  return db.transaction(async tx => {
-    await lockChannel(tx, input.channelId);
-    await requireChannel(who.id, input.channelId, tx);
-    const [row] = await tx.insert(threads).values({
-      channelId: input.channelId, kind: "channel", createdBy: who.id, name: input.name ?? "新线程",
-    }).returning();
-    await channelEvent(tx, row.id, { kind: "thread", id: row.id, state: "created" });
-    return row;
-  });
+  await requireChannel(who.id, input.channelId);
+  throw new HttpError(409, "在频道主对话中 @Bot 开启回复线程。");
 }
 
 export async function threadList(who: Actor, channelId?: string) {
@@ -52,14 +38,16 @@ export async function threadList(who: Actor, channelId?: string) {
     .orderBy(desc(messages.seq)).limit(1).as("last_message");
   const rows = await db.select({
     id: threads.id, name: threads.name, botId: threads.botId, botName: bots.name, channelId: threads.channelId,
-    archived: sql<boolean>`${threads.archivedAt} is not null`, createdBy: threads.createdBy, latest: last.body,
+    archived: sql<boolean>`${threads.archivedAt} is not null`, latest: last.body,
     lastAt: sql<Date>`coalesce(${last.createdAt}, ${threads.createdAt})`.mapWith(threads.createdAt),
   }).from(threads).leftJoin(bots, eq(bots.id, threads.botId)).leftJoinLateral(last, sql`true`)
-    .where(and(isNull(threads.deletedAt), channelId ? eq(threads.channelId, channelId) : eq(threads.ownerId, who.id)))
+    .where(and(isNull(threads.deletedAt), channelId
+      ? channel?.mainThreadId ? eq(threads.id, channel.mainThreadId) : sql`false`
+      : eq(threads.ownerId, who.id)))
     .orderBy(desc(sql`coalesce(${last.createdAt}, ${threads.createdAt})`), desc(threads.id));
   if (channelId) await requireChannel(who.id, channelId);
-  return rows.map(({ createdBy, ...row }) => ({
-    ...row, canManage: !channel || channel.ownerId === who.id || createdBy === who.id, lastAt: row.lastAt.toISOString(),
+  return rows.map(row => ({
+    ...row, canManage: !channel, lastAt: row.lastAt.toISOString(),
   }));
 }
 
@@ -69,6 +57,9 @@ export async function manageThread(who: Actor, id: string, input: z.infer<typeof
     const channel = initial.channelId ? await lockChannel(tx, initial.channelId) : undefined;
     await lockThread(tx, id);
     const thread = await requireThread(who.id, id, tx);
+    if (channel && (thread.id === channel.mainThreadId || thread.parentMessageId)) {
+      throw new HttpError(409, "请通过频道管理操作此会话。");
+    }
     if (channel && channel.ownerId !== who.id && thread.createdBy !== who.id) {
       throw new HttpError(403, "只有频道创建者或线程发起人可以管理此线程。");
     }
@@ -78,14 +69,7 @@ export async function manageThread(who: Actor, id: string, input: z.infer<typeof
     await tx.update(threads).set(values).where(eq(threads.id, id));
     if (input.action === "delete") await revokeThreadTasks(tx, id, "线程已删除。");
     await channelEvent(tx, id, { kind: "thread", id, state: input.action });
-    if (channel && (input.action === "archive" || input.action === "delete")) {
-      const fallback = await firstChannelThread(channel.id, tx);
-      if (fallback) return { fallback: fallback.id };
-      const [row] = await tx.insert(threads).values({ channelId: channel.id, kind: "channel", name: channel.name,
-        createdBy: channel.ownerId }).returning();
-      await channelEvent(tx, row.id, { kind: "thread", id: row.id, state: "created" });
-      return { fallback: row.id };
-    }
+    if (channel && (input.action === "archive" || input.action === "delete")) return { fallback: channel.mainThreadId };
     return { ok: true };
   });
 }

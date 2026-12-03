@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Transaction } from "../db";
 import { bots, botVersions, channelBots, channelInvitations, channelMembers, channelPeers, channels, tasks, threads, user } from "../db/schema";
@@ -8,7 +8,7 @@ import { webQueue } from "../queue";
 import { channelAction, newChannel } from "@/shared/contracts/channels";
 import { privateBot } from "./bots";
 import { channelEvent } from "./channel-events";
-import { firstChannelThread, lockChannel } from "./threads";
+import { lockChannel } from "./threads";
 import { presenceIds } from "./channel-rtc";
 
 export async function createChannel(who: Actor, input: z.infer<typeof newChannel>) {
@@ -16,18 +16,16 @@ export async function createChannel(who: Actor, input: z.infer<typeof newChannel
     const [channel] = await tx.insert(channels).values({ ...input, ownerId: who.id }).returning();
     await tx.insert(channelMembers).values({ channelId: channel.id, userId: who.id });
     const [thread] = await tx.insert(threads).values({ name: channel.name, kind: "channel", channelId: channel.id, createdBy: who.id }).returning();
+    await tx.update(channels).set({ mainThreadId: thread.id }).where(eq(channels.id, channel.id));
     return { id: channel.id, threadId: thread.id };
   });
 }
 
 export function channelList(who: Actor) {
-  const first = db.select({ id: threads.id }).from(threads)
-    .where(and(eq(threads.channelId, channels.id), isNull(threads.deletedAt), isNull(threads.archivedAt)))
-    .orderBy(asc(threads.createdAt), asc(threads.id)).limit(1).as("first_thread");
   return db.select({
-    id: channels.id, name: channels.name, description: channels.description, threadId: first.id, ownerId: channels.ownerId,
+    id: channels.id, name: channels.name, description: channels.description, threadId: threads.id, ownerId: channels.ownerId,
   }).from(channels).innerJoin(channelMembers, and(eq(channelMembers.channelId, channels.id), eq(channelMembers.userId, who.id)))
-    .innerJoinLateral(first, sql`true`).where(isNull(channels.deletedAt)).orderBy(channels.name);
+    .innerJoin(threads, eq(threads.id, channels.mainThreadId)).where(isNull(channels.deletedAt)).orderBy(channels.name);
 }
 
 export function invitations(who: Actor) {
@@ -39,7 +37,8 @@ export function invitations(who: Actor) {
 }
 
 export async function channelThread(id: string, database: typeof db | Transaction = db) {
-  const thread = await firstChannelThread(id, database);
+  const [thread] = await database.select({ id: threads.id }).from(threads).innerJoin(channels, eq(channels.mainThreadId, threads.id))
+    .where(and(eq(channels.id, id), isNull(channels.deletedAt)));
   if (!thread) throw new HttpError(404, "找不到频道。");
   return thread;
 }
@@ -107,7 +106,12 @@ export async function manageChannel(who: Actor, id: string, input: z.infer<typeo
     await requireChannel(who.id, id, tx);
     if (input.action !== "leave" && channel.ownerId !== who.id) throw new HttpError(403, "仅频道创建者可以管理设置。");
     const thread = await channelThread(id, tx);
-    if (input.action === "invite") {
+    if (input.action === "settings") {
+      const { name, description } = input;
+      await tx.update(channels).set({ name, description }).where(eq(channels.id, id));
+      await tx.update(threads).set({ name }).where(eq(threads.id, thread.id));
+      await channelEvent(tx, thread.id, { kind: "thread", id, state: "channel-settings" });
+    } else if (input.action === "invite") {
       const target = await tx.query.user.findFirst({ where: and(eq(user.email, input.email.toLowerCase()), eq(user.enabled, true)) });
       if (!target) throw new HttpError(404, "找不到已注册并启用的账号。");
       const existing = await tx.query.channelMembers.findFirst({ where: and(eq(channelMembers.channelId, id), eq(channelMembers.userId, target.id)) });

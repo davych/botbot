@@ -1,15 +1,16 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { AssistantRuntimeProvider, ThreadListItemMorePrimitive, ThreadListItemPrimitive,
   ThreadListPrimitive, useAui, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
 import { ArchiveIcon, EllipsisIcon, PencilIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { ThreadListRow } from "@/shared/contracts/channels";
 import { message } from "../api";
+import { ConfirmDialog } from "../confirm-dialog";
 
 export type ThreadChange = { action: "rename"; name: string } | { action: "archive" | "restore" | "delete" };
 const noMessages = [] as const;
@@ -55,45 +56,45 @@ function ThreadRow({ row, actor, onEdit }: {
   </ThreadListItemPrimitive.Root>;
 }
 
-function ChangeSheet({ edit, onClose, onError }: {
+function ThreadManagement({ edit, onClose, restoreFocus }: {
   edit: { row: ThreadListRow; action: "rename" | "delete" } | undefined;
-  onClose: () => void; onError: (error: unknown) => void;
+  onClose: () => void; restoreFocus: () => void;
 }) {
   const aui = useAui();
   const [busy, setBusy] = useState(false);
-  const rename = edit?.action === "rename";
-  return <Sheet open={Boolean(edit)} onOpenChange={open => { if (!open && !busy) onClose(); }}>
-    <SheetContent side="bottom" className="mx-auto max-w-md gap-0 sm:rounded-t-lg" onCloseAutoFocus={event => {
-      event.preventDefault();
-      const row = document.querySelector<HTMLElement>(`[data-thread-id="${edit?.row.id}"] button`);
-      (row ?? document.querySelector<HTMLElement>("[data-thread-list-new]"))?.focus();
-    }}>
-      <SheetHeader>
-        <SheetTitle>{rename ? "重命名线程" : "删除线程"}</SheetTitle>
-        <SheetDescription>{rename ? "新名称会显示在历史列表中。" : `确认删除「${edit?.row.name ?? ""}」及其消息？`}</SheetDescription>
-      </SheetHeader>
-      {edit && <form className="grid gap-4 px-4 pb-5" onSubmit={async event => {
-        event.preventDefault();
-        const title = new FormData(event.currentTarget).get("title");
-        const item = aui.threads.item({ id: edit.row.id });
-        setBusy(true);
-        try {
-          if (rename) await item.rename(String(title));
-          else await item.delete();
-          onClose();
-        } catch (error) { onError(error); }
-        finally { setBusy(false); }
-      }}>
-        {rename && <Label className="field">线程名称<Input name="title" required maxLength={80} defaultValue={edit.row.name} /></Label>}
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button>
-          <Button type="submit" variant={rename ? "default" : "destructive"} disabled={busy}>
-            {busy ? "处理中…" : rename ? "保存名称" : "确认删除线程"}
-          </Button>
-        </div>
-      </form>}
-    </SheetContent>
-  </Sheet>;
+  const [error, setError] = useState("");
+  const pending = useRef(false);
+  const close = () => { setError(""); onClose(); };
+  const focus = (event: Event) => { event.preventDefault(); restoreFocus(); };
+  return <>
+    <Dialog open={edit?.action === "rename"} onOpenChange={open => { if (!open && !pending.current) close(); }}>
+      <DialogContent showClose={!busy} onCloseAutoFocus={focus}>
+        <DialogHeader><DialogTitle>重命名线程</DialogTitle>
+          <DialogDescription>新名称会显示在私聊历史中。</DialogDescription></DialogHeader>
+        {edit && <form className="grid gap-4" onSubmit={async event => {
+          event.preventDefault();
+          if (pending.current) return;
+          const title = new FormData(event.currentTarget).get("title");
+          pending.current = true;
+          setBusy(true);
+          setError("");
+          try { await aui.threads.item({ id: edit.row.id }).rename(String(title)); close(); }
+          catch (error) { setError(message(error)); }
+          finally { pending.current = false; setBusy(false); }
+        }}>
+          <Label className="field">线程名称<Input name="title" required maxLength={80} defaultValue={edit.row.name} /></Label>
+          {error && <p className="error" role="alert">{error}</p>}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={busy} onClick={close}>取消</Button>
+            <Button type="submit" disabled={busy}>{busy ? "正在保存…" : "保存名称"}</Button>
+          </DialogFooter>
+        </form>}
+      </DialogContent>
+    </Dialog>
+    <ConfirmDialog open={edit?.action === "delete"} title="删除线程" description={`你将无法再打开「${edit?.row.name ?? ""}」及其消息。`}
+      confirm="确认删除线程" onClose={close}
+      onCloseAutoFocus={focus} onConfirm={async () => { if (edit) await aui.threads.item({ id: edit.row.id }).delete(); }} />
+  </>;
 }
 
 export function ThreadHistoryList({ rows, active, actor, title, onOpen, onNew, onChange, children }: {
@@ -101,6 +102,7 @@ export function ThreadHistoryList({ rows, active, actor, title, onOpen, onNew, o
   onNew: () => void; onChange: (id: string, change: ThreadChange) => Promise<void>; children?: ReactNode;
 }) {
   const [edit, setEdit] = useState<{ row: ThreadListRow; action: "rename" | "delete" }>();
+  const editedId = useRef<string | undefined>(undefined);
   const [error, setError] = useState("");
   const onError = (error: unknown) => setError(message(error));
   const change = (id: string, action: ThreadChange) => {
@@ -121,7 +123,10 @@ export function ThreadHistoryList({ rows, active, actor, title, onOpen, onNew, o
     } },
   });
   const byId = new Map(rows.map(row => [row.id, row]));
-  const openEditor = (row: ThreadListRow, action: "rename" | "delete") => setEdit({ row, action });
+  const openEditor = (row: ThreadListRow, action: "rename" | "delete") => {
+    editedId.current = row.id;
+    setEdit({ row, action });
+  };
   return <AssistantRuntimeProvider runtime={runtime}>
     <ThreadListPrimitive.Root className="grid min-w-0 gap-1" aria-label={title}>
       <div className="flex flex-wrap items-center justify-between gap-1 px-1 py-1">
@@ -144,6 +149,9 @@ export function ThreadHistoryList({ rows, active, actor, title, onOpen, onNew, o
         }}</ThreadListPrimitive.Items>
       </details>}
     </ThreadListPrimitive.Root>
-    <ChangeSheet edit={edit} onClose={() => setEdit(undefined)} onError={onError} />
+    <ThreadManagement edit={edit} onClose={() => setEdit(undefined)} restoreFocus={() => {
+      const row = document.querySelector<HTMLElement>(`[data-thread-id="${editedId.current}"] button:last-child`);
+      (row ?? document.querySelector<HTMLElement>("[data-thread-list-new]"))?.focus();
+    }} />
   </AssistantRuntimeProvider>;
 }

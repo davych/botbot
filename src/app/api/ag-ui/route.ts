@@ -68,6 +68,8 @@ export function POST(request: Request) {
     const [task] = data.tasks;
     if (wantsJson) return json(data, 202);
     if (!task) return emptyRun(threadId, input.runId);
-    return taskStream(task, who.id, 0, { runId: input.runId, parentRunId: input.parentRunId, stopAtInterrupt: true }, request.signal);
+    const stream = taskStream(task, who.id, 0, { runId: input.runId, parentRunId: input.parentRunId, stopAtInterrupt: true }, request.signal);
+    if (data.replyThreadId) stream.headers.set("X-BotBot-Reply-Thread-Id", data.replyThreadId);
+    return stream;
   });
 }

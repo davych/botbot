@@ -1,7 +1,7 @@
-import { and, asc, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { RunFinishedEventSchema } from "@ag-ui/core/schemas";
-import { db } from "../db";
+import { db, type Transaction } from "../db";
 import { artifacts, artifactVersions, assets, botTools, channelEvents, messageAssets, messageFeedback, messages, taskEvents, tasks, threads } from "../db/schema";
 import { type Actor, HttpError, requireThread } from "../dal";
 import { webQueue } from "../queue";
@@ -14,6 +14,7 @@ import { pinConnections } from "../mcp/config";
 import { assetInfo, listArtifacts, referenceForThread, scopedAssets } from "./artifacts";
 import { conversationExecutions } from "../agent/executions";
 import { isImageAsset, type ChatAsset, type SendMessage } from "@/shared/contracts/chat";
+import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
 import { publicToolEvent } from "@/shared/contracts/activity";
 import { signChannelMessage } from "./channel-rtc";
 import { branchIds, idleBranch, moveBranch } from "./message-branches";
@@ -26,24 +27,35 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
   return db.transaction(async tx => {
     await lockThread(tx, input.threadId);
     const thread = await requireThread(who.id, input.threadId, tx);
+    const channelId = thread.channelId;
+    const inChannelMain = Boolean(channelId && thread.id === thread.mainThreadId);
+    if (input.clientId.startsWith("origin:")) throw new HttpError(400, "消息标识无效。");
     const [previous] = await tx.select().from(messages).where(and(
       eq(messages.authorId, who.id), eq(messages.threadId, input.threadId), eq(messages.clientId, input.clientId),
     ));
     if (previous) {
-      const previousTasks = await tx.select().from(tasks).where(and(eq(tasks.messageId, previous.id), sql`${tasks.retryOf} is null`));
+      const reply = inChannelMain ? await replyFor(tx, previous.id) : undefined;
+      const root = reply ? await tx.query.messages.findFirst({ where: and(eq(messages.threadId, reply.id),
+        eq(messages.clientId, "origin:" + previous.id)) }) : undefined;
+      const previousTasks = await tx.select().from(tasks).where(and(eq(tasks.messageId, root?.id ?? previous.id), isNull(tasks.retryOf)));
       const attached = thread.channelId ? await tx.select(assetInfo).from(messageAssets)
         .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(eq(messageAssets.messageId, previous.id))
         .orderBy(asc(messageAssets.position)) : [];
-      const packet = thread.channelId ? makePacket(previous, thread.channelId, attached) : undefined;
-      return { message: previous, tasks: previousTasks, packet };
+      const packet = channelId ? makePacket(previous, channelId, attached, reply) : undefined;
+      return { message: previous, tasks: previousTasks, packet, replyThreadId: reply?.id };
     }
     if (thread.archivedAt) throw new HttpError(409, "请先恢复这个线程，再发送消息。");
     const original = input.editMessageId ? await tx.query.messages.findFirst({ where: and(
       eq(messages.id, input.editMessageId), eq(messages.threadId, input.threadId), eq(messages.authorId, who.id), eq(messages.role, "user"),
     ) }) : undefined;
     if (input.editMessageId && !original) throw new HttpError(404, "找不到可编辑的消息。");
+    if (original?.clientId?.startsWith("origin:")) throw new HttpError(409, "请在主对话中编辑父消息。");
+    if (original && inChannelMain) {
+      const [edited] = await tx.update(messages).set({ body: input.text }).where(eq(messages.id, original.id)).returning();
+      await channelEvent(tx, thread.id, { kind: "message", id: edited.id, state: "edited" });
+      return { message: edited, tasks: [], packet: undefined };
+    }
     if (original) await idleBranch(tx, input.threadId);
-    const channelId = thread.channelId;
     const { baseVersionId, reviewVersionId, artifact, requirements, assetIds, quote } = input.options ?? {};
     if (reviewVersionId && (!channelId || input.botIds?.length !== 1 || baseVersionId || artifact || requirements || assetIds?.length)) {
       throw new HttpError(400, "请选择一个频道 Bot 审阅指定的产物版本。");
@@ -63,8 +75,14 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     const reference = referenceId ? await referenceForThread(tx, input.threadId, referenceId) : undefined;
     if (baseVersionId && !reference?.currentId) throw new HttpError(404, "找不到当前会话的基准版本。");
     if (reviewVersionId && !reference) throw new HttpError(404, "找不到当前频道的产物版本。");
-    const selected = channelId ? await Promise.all([...new Set(input.botIds ?? [])].map(id => channelBot(tx, channelId, id)))
+    const directory = channelId && (inChannelMain || thread.parentMessageId) ? await channelDirectory(channelId, tx) : undefined;
+    const mentioned = directory
+      ? findBotMentions(input.text, directory, input.botIds).map(bot => bot.id)
+      : [...new Set(input.botIds ?? [])];
+    if (mentioned.length > 8) throw new HttpError(400, "每条消息最多调用 8 个 Bot。");
+    const selected = channelId ? await Promise.all(mentioned.map(id => channelBot(tx, channelId, id)))
       : [thread.botId ? await privateBot(tx, who.id, thread.botId) : null];
+    if (reviewVersionId && !selected.length) throw new HttpError(400, "请 @ 负责审阅的频道 Bot。");
     const choice = input.providerSelection;
     if (choice && !selected.length) throw new HttpError(400, "请先 @ 要使用该模型的 Bot。");
     const override = choice && await resolveModel(choice.modelProfileId, tx, choice.providerId);
@@ -98,6 +116,9 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     if (materials.length) await tx.insert(messageAssets).values(materials.map((asset, position) => ({
       messageId: message.id, threadId: input.threadId, assetId: asset.id, position,
     })));
+    const reply = channelId && inChannelMain && routes.length ? await createReply(tx, channelId, message) : undefined;
+    const targetThreadId = reply?.id ?? input.threadId;
+    const sourceMessageId = reply?.rootId ?? message.id;
     const planned = [];
     for (const { target, model } of routes) {
       if (override && !override.modelVersion.capabilities.tools && target) {
@@ -105,7 +126,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
         if (tool) throw new HttpError(409, "所选模型无法调用这个 Bot 的工具。请选择支持工具调用的模型。");
       }
       const [task] = await tx.insert(tasks).values({
-        threadId: input.threadId, messageId: message.id, actorId: who.id,
+        threadId: targetThreadId, messageId: sourceMessageId, actorId: who.id,
         botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,
         providerVersionId: model?.providerVersion.id, modelName: model?.modelName, providerName: model?.providerName,
         options: { ...input.options, ...(materials.length ? { assetIds: materials.map(asset => asset.id) } : {}),
@@ -115,23 +136,47 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       if (remote && model && !model.modelVersion.capabilities.tools) throw new HttpError(409, "所选模型缺少 MCP 工具调用能力。");
       planned.push(task);
     }
-    if (planned.length) await nextTask(boss, tx, input.threadId);
+    if (planned.length) await nextTask(boss, tx, targetThreadId);
     await channelEvent(tx, input.threadId, { kind: "message", id: message.id, state: original ? "branch" : "user" });
-    for (const task of planned) await channelEvent(tx, input.threadId, { kind: "task", id: task.id, state: "queued" });
+    for (const task of planned) await channelEvent(tx, targetThreadId, { kind: "task", id: task.id, state: "queued" });
     rollback?.();
     const packet = channelId ? makePacket(message, channelId, materials.map(({ id, name, width, height, type }) => ({
       id, name, type, width, height,
-    }))) : undefined;
-    return { message, tasks: planned, packet };
+    })), reply && { id: reply.id, replies: 0 }) : undefined;
+    return { message, tasks: planned, packet, replyThreadId: reply?.id };
   });
 }
 
-function makePacket(row: typeof messages.$inferSelect, channelId: string, attachments: ChatAsset[]) {
+function makePacket(row: typeof messages.$inferSelect, channelId: string, attachments: ChatAsset[], reply?: ReplyThread) {
   if (!row.authorId || row.role !== "user") return;
   return signChannelMessage({
     channelId, threadId: row.threadId, id: row.id, seq: row.seq, authorId: row.authorId, authorName: row.authorName,
-    role: row.role, body: row.body, createdAt: row.createdAt.toISOString(), attachments, parentId: row.parentId,
+    role: row.role, body: row.body, createdAt: row.createdAt.toISOString(), attachments, parentId: row.parentId, reply,
   });
+}
+
+async function createReply(tx: Transaction, channelId: string, parent: typeof messages.$inferSelect) {
+  const [thread] = await tx.insert(threads).values({
+    channelId, kind: "channel", parentMessageId: parent.id, createdBy: parent.authorId, name: "回复线程",
+  }).returning({ id: threads.id });
+  const [root] = await tx.insert(messages).values({
+    threadId: thread.id, role: "user", authorId: parent.authorId, authorName: parent.authorName,
+    clientId: "origin:" + parent.id, body: parent.body, createdAt: parent.createdAt,
+  }).returning({ id: messages.id });
+  await tx.update(threads).set({ headMessageId: root.id }).where(eq(threads.id, thread.id));
+  return { id: thread.id, rootId: root.id };
+}
+
+async function replySummaries(tx: Transaction, ids: string[]) {
+  if (!ids.length) return [];
+  return tx.select({ parent: threads.parentMessageId, id: threads.id, replies: count(messages.id) }).from(threads)
+    .leftJoin(messages, and(eq(messages.threadId, threads.id), sql`${messages.clientId} is distinct from 'origin:' || ${threads.parentMessageId}::text`))
+    .where(and(inArray(threads.parentMessageId, ids), isNull(threads.deletedAt))).groupBy(threads.id);
+}
+
+async function replyFor(tx: Transaction, id: string) {
+  const [row] = await replySummaries(tx, [id]);
+  return row && { id: row.id, replies: row.replies };
 }
 
 export async function snapshot(actorId: string, threadId: string, before?: number) {
@@ -176,6 +221,14 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
     const attachments = userMessages.length ? await tx.select({ messageId: messageAssets.messageId, asset: assetInfo }).from(messageAssets)
       .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(and(eq(messageAssets.threadId, threadId), inArray(messageAssets.messageId, userMessages)))
       .orderBy(asc(messageAssets.position)) : [];
+    const replyRows = threadId === thread.mainThreadId ? await replySummaries(tx, userMessages) : [];
+    const childByParent = new Map(replyRows.map(row => [row.parent, { id: row.id, replies: row.replies }]));
+    const parent = thread.parentMessageId ? await tx.query.messages.findFirst({
+      where: eq(messages.id, thread.parentMessageId),
+    }) : undefined;
+    const parentAssets = parent ? await tx.select(assetInfo).from(messageAssets)
+      .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(eq(messageAssets.messageId, parent.id))
+      .orderBy(asc(messageAssets.position)) : undefined;
     const byMessage = new Map<string, ChatAsset[]>();
     for (const row of attachments) {
       const group = byMessage.get(row.messageId);
@@ -186,12 +239,15 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
       .where(and(eq(messageFeedback.actorId, actorId), inArray(messageFeedback.messageId,
         available.filter(row => row.role === "assistant").map(row => row.id)))) : [];
     const feedback = new Map(ratings.map(row => [row.id, row.rating]));
-    const render = (row: typeof messages.$inferSelect) => ({
-      ...row, publication: published.find(item => item.taskId === row.replyTaskId), attachments: byMessage.get(row.id), feedback: feedback.get(row.id),
-    });
-    return { thread, botName: defaultBot?.bot.name, defaultModelId: thread.botId ? defaultBot?.version.modelId : null, history: history.map(row => ({
-      ...render(row),
-    })), variants: variants.map(render), hasEarlier, executions, active, recent, channelCursor: cursor?.seq ?? 0, bots, members, artifacts: items };
+    const render = (row: typeof messages.$inferSelect) => {
+      const origin = parent && row.clientId === "origin:" + parent.id;
+      return { ...row, body: origin ? parent.body : row.body, editable: origin ? false : undefined,
+        publication: published.find(item => item.taskId === row.replyTaskId), attachments: origin ? parentAssets : byMessage.get(row.id),
+        feedback: feedback.get(row.id), reply: childByParent.get(row.id) };
+    };
+    return { thread, botName: defaultBot?.bot.name, defaultModelId: thread.botId ? defaultBot?.version.modelId : null,
+      history: history.map(render), variants: variants.map(render), hasEarlier, executions, active, recent,
+      channelCursor: cursor?.seq ?? 0, bots, members, artifacts: items };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 

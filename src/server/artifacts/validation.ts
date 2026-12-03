@@ -5,6 +5,7 @@ import { imageLimit, readObject } from "../storage/objects";
 import { sha256 } from "../storage/s3";
 import { checkRequirements, type Expectations, type SlideCheck, type SlideSpec } from "@/shared/contracts/slides";
 import { validationToken } from "./access";
+import { db } from "../db";
 
 export async function verifySlides(task: RunningTask, id: string, spec: SlideSpec, expected: Expectations, permittedAssets: string[], signal: AbortSignal) {
   const checks = checkRequirements(spec, expected);
@@ -12,7 +13,8 @@ export async function verifySlides(task: RunningTask, id: string, spec: SlideSpe
   const needed = assetIds(spec);
   if (needed.some(id => !permittedAssets.includes(id))) return { checks: [{ code: "asset_scope", detail: "引用了未授权用于本次任务的图片。" }] };
   try {
-    const rows = await scopedAssets(task.actorId, task.threadId, needed);
+    const rows = await scopedAssets(task.actorId, task.threadId, needed, db,
+      { parent: true, versionId: task.options.baseVersionId });
     for (const asset of rows) await readObject(asset, imageLimit, signal);
   } catch (error) {
     if (signal.aborted) throw error;

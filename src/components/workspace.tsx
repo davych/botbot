@@ -6,14 +6,13 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import { NativeSelect } from "@/components/ui/native-select";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { ThreadListRow } from "@/shared/contracts/channels";
 import type { ChannelMessage } from "@/shared/contracts/channel-rtc";
 import { ApiError, message, post, request } from "./api";
 import { BotPanel, type BotSettings } from "./bots";
+import { BotGrid } from "./bot-cards";
 import { ChannelsPanel, type Channel, type Invite } from "./channels";
 import { Conversation, type ConversationSnapshot } from "./chat/conversation";
 import type { ThreadChange } from "./chat/thread-list";
@@ -40,13 +39,14 @@ export function Workspace() {
   const route = search.get("view");
   const view = route === "bots" || route === "channels" ? route : "chat";
   const requested = view === "chat" ? search.get("thread") : null;
+  const requestedReply = requested ? search.get("reply") : null;
   const newItem = search.get("new") === "1";
   const [space, setSpace] = useState<Space>();
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [received, setReceived] = useState<ChannelMessage[]>([]);
-  const [channelRows, setChannelRows] = useState<{ channelId: string; rows: ThreadListRow[] }>();
   const [newPrivate, setNewPrivate] = useState(false);
   const [creatingThread, setCreatingThread] = useState(false);
+  const startingPrivate = useRef(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const selected = useRef<string | null>(null);
@@ -94,11 +94,9 @@ export function Workspace() {
     }
   }, []);
 
-  const refreshThreadRows = useCallback(async (channelId?: string, signal?: AbortSignal) => {
-    const rows = await request<ThreadListRow[]>("/api/threads" + (channelId ? "?channel=" + channelId : ""), { signal });
-    if (signal?.aborted) return [];
-    if (channelId) setChannelRows({ channelId, rows });
-    else setSpace(current => current && { ...current, threads: rows });
+  const refreshThreadRows = useCallback(async () => {
+    const rows = await request<ThreadListRow[]>("/api/threads");
+    setSpace(current => current && { ...current, threads: rows });
     return rows;
   }, []);
 
@@ -158,6 +156,18 @@ export function Workspace() {
   const thread = requested && snapshot?.thread.id === requested ? snapshot : undefined;
   const channelId = thread?.thread.channelId;
   const threadId = thread?.thread.id;
+  const mainId = thread?.thread.mainThreadId;
+  const parentMessageId = thread?.thread.parentMessageId;
+  const openReply = useCallback((id: string) => {
+    if (threadId) router.push(`${threadHref(threadId)}&reply=${encodeURIComponent(id)}`, { scroll: false });
+  }, [router, threadId]);
+
+  useEffect(() => {
+    if (threadId && parentMessageId && mainId) {
+      router.replace(`${threadHref(mainId)}&reply=${encodeURIComponent(threadId)}`, { scroll: false });
+    }
+  }, [mainId, parentMessageId, router, threadId]);
+
   const realtime = useChannelRtc(channelId, threadId, {
     onMessage(row) {
       if (selected.current !== row.threadId) return;
@@ -166,8 +176,7 @@ export function Workspace() {
       if (seen.size > 1024) seen.delete(seen.values().next().value!);
       if (thread?.variants?.length) {
         void refreshThread(row.threadId).catch(() => {});
-      } else setReceived(rows => [...rows.filter(item => item.threadId === row.threadId).slice(-249), row]);
-      void refreshThreadRows(row.channelId).catch(() => {});
+      } else setReceived(rows => [...rows.filter(item => item.threadId === row.threadId && item.id !== row.id).slice(-249), row]);
     },
     onReconnect() {
       if (threadId) void refreshThread(threadId).catch(error => {
@@ -177,15 +186,6 @@ export function Workspace() {
     onLostAccess() { if (threadId) unavailableThread(threadId, channelId); },
   });
   useEffect(() => { peerDelivery.current.open = realtime.state.open; }, [realtime.state.open]);
-
-  useEffect(() => {
-    if (!channelId) return;
-    const controller = new AbortController();
-    void Promise.resolve().then(() => refreshThreadRows(channelId, controller.signal)).catch(error => {
-      if (!controller.signal.aborted) setError(message(error));
-    });
-    return () => controller.abort();
-  }, [channelId, refreshThreadRows]);
 
   useEffect(() => {
     if (!shouldFocus.current || newItem || (view === "chat" && !threadId)) return;
@@ -202,7 +202,7 @@ export function Workspace() {
     const sync = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        void Promise.all([refreshThread(threadId, controller.signal), refreshThreadRows(channelId, controller.signal)]).catch(error => {
+        void refreshThread(threadId, controller.signal).catch(error => {
           if (!controller.signal.aborted && error instanceof ApiError && [401, 404].includes(error.status)) {
             source.close();
             unavailableThread(threadId, channelId);
@@ -213,10 +213,8 @@ export function Workspace() {
     source.onmessage = event => {
       let row: { kind?: string; subjectId?: string; state?: string; threadId?: string | null };
       try { row = JSON.parse(event.data); } catch { sync(); return; }
-      if (row.threadId && row.threadId !== threadId && row.kind === "message") {
-        void refreshThreadRows(channelId, controller.signal).catch(() => {});
-        return;
-      }
+      if (row.state === "channel-settings") void refreshSpace().catch(() => {});
+      if (row.threadId && row.threadId !== threadId) { sync(); return; }
       if (row.kind !== "message" || row.state !== "user" || !row.subjectId) { sync(); return; }
       const id = row.subjectId;
       if (!peerDelivery.current.open) { sync(); return; }
@@ -232,29 +230,30 @@ export function Workspace() {
       controller.abort(); clearTimeout(timer); source.close();
       for (const pending of fallbackTimers.values()) clearTimeout(pending);
     };
-  }, [channelId, threadId, refreshThread, refreshThreadRows, unavailableThread]);
+  }, [channelId, threadId, refreshSpace, refreshThread, unavailableThread]);
 
   if (!ready) return <WorkspaceLoading />;
   if (!space) return <WorkspaceLogin onLogin={initialize} initialError={error} />;
 
   const refresh = () => refreshSpace().then(() => {});
   const bindable = [...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system];
-  async function createThread(input: { botId: string } | { channelId: string }) {
+  async function createThread(input: { botId: string }) {
+    if (startingPrivate.current) return;
+    startingPrivate.current = true;
     setCreatingThread(true);
     try {
       const created = await post<{ id: string }>("/api/threads", input);
-      await refreshThreadRows("channelId" in input ? input.channelId : undefined);
+      await refreshThreadRows();
       setNewPrivate(false);
       await openThread(created.id);
     } catch (error) { setError(message(error)); }
-    finally { setCreatingThread(false); }
+    finally { startingPrivate.current = false; setCreatingThread(false); }
   }
-  async function changeThread(id: string, change: ThreadChange, scope?: string) {
+  async function changeThread(id: string, change: ThreadChange) {
     const result = await request<{ fallback?: string }>("/api/threads/" + id, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change),
     });
-    const rows = await refreshThreadRows(scope);
-    if (scope) await refresh();
+    const rows = await refreshThreadRows();
     if (id !== requested) return;
     if (change.action === "archive" || change.action === "delete") {
       const next = result.fallback ?? rows.find(row => !row.archived)?.id;
@@ -309,37 +308,33 @@ export function Workspace() {
       {view === "chat" && !thread && !error && <div className="mx-auto grid w-full max-w-3xl gap-4 p-6" role="status" aria-label="正在读取会话">
         <Skeleton className="h-14 w-2/3" /><Skeleton className="h-20 w-3/4" />
       </div>}
-      {thread && current && <Conversation key={`${space.actor.id}:${thread.thread.id}`} snapshot={current} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
+      {thread && current && !parentMessageId && <Conversation key={`${space.actor.id}:${thread.thread.id}`} snapshot={current} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
         canManageChannel={space.channels.some(channel => channel.id === thread.thread.channelId && channel.ownerId === space.actor.id)}
-        channelName={space.channels.find(channel => channel.id === channelId)?.name} channelThreads={channelRows && channelRows.channelId === channelId ? channelRows.rows : []}
-        onThreadOpen={id => void openThread(id)} onThreadNew={() => { if (channelId && !creatingThread) void createThread({ channelId }); }}
-        onThreadChange={(id, change) => changeThread(id, change, channelId ?? undefined)}
+        channelName={space.channels.find(channel => channel.id === channelId)?.name}
+        replyId={threadId === mainId ? requestedReply ?? undefined : undefined}
+        onOpenReply={openReply}
+        onCloseReply={() => router.replace(threadHref(thread.thread.id), { scroll: false })}
         bindable={bindable} models={space.models} unavailableModels={space.unavailableModels} demo={space.demo} realtime={channelId ? realtime : undefined}
-        onRefresh={async () => { await Promise.all([refreshThread(thread.thread.id), refreshThreadRows(channelId ?? undefined)]); }}
+        onRefresh={async () => { await Promise.all([refreshThread(thread.thread.id), ...(channelId ? [] : [refreshThreadRows()])]); }}
         onRefreshBindable={refresh} onReloadError={error => setError(message(error))} onLeave={leave} />}
     </SidebarInset>
-    <Sheet open={newPrivate} onOpenChange={setNewPrivate}>
-      <SheetContent side="bottom" className="mx-auto max-w-md gap-0 sm:rounded-t-lg" onCloseAutoFocus={event => {
+    <Dialog open={newPrivate} onOpenChange={value => { if (!startingPrivate.current) setNewPrivate(value); }}>
+      <DialogContent className="sm:max-w-2xl" showClose={!creatingThread} onCloseAutoFocus={event => {
         event.preventDefault();
-        sidebarTrigger.current?.focus();
+        const trigger = [...document.querySelectorAll<HTMLButtonElement>("[data-thread-list-new]")].find(button => button.offsetParent);
+        (trigger ?? sidebarTrigger.current)?.focus();
       }}>
-        <SheetHeader><SheetTitle>新建私聊线程</SheetTitle><SheetDescription>选择这次要对话的 Bot。</SheetDescription></SheetHeader>
-        {bindable.length ? <form className="grid gap-4 px-4 pb-5" onSubmit={event => {
-          event.preventDefault();
-          const botId = new FormData(event.currentTarget).get("botId");
-          if (typeof botId === "string") void createThread({ botId });
-        }}>
-          <Label className="field">Bot<NativeSelect name="botId" defaultValue={thread?.thread.botId ?? ""} required>
-            <option value="">选择 Bot</option>
-            {bindable.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
-          </NativeSelect></Label>
+        <DialogHeader><DialogTitle>新建私聊线程</DialogTitle><DialogDescription>选择这次要对话的 Bot。</DialogDescription></DialogHeader>
+        {bindable.length ? <>
+          <BotGrid bots={bindable} label="可私聊的 Bot" action={bot => <Button className="max-md:min-h-11" disabled={creatingThread}
+            onClick={() => void createThread({ botId: bot.id })}>开始私聊</Button>} />
+          {creatingThread && <p className="muted" role="status">正在创建私聊…</p>}
           {error && <p className="error" role="alert">{error}</p>}
-          <Button disabled={creatingThread}>{creatingThread ? "正在创建…" : "开始私聊"}</Button>
-        </form> : <div className="px-4 pb-5"><Button onClick={() => {
+        </> : <div><Button onClick={() => {
           setNewPrivate(false);
           router.push("/?view=bots&new=1");
         }}>创建 Bot</Button></div>}
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   </SidebarProvider>;
 }

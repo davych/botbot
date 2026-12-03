@@ -4,20 +4,22 @@ import Link from "next/link";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ActionBarPrimitive, AssistantRuntimeProvider, AuiIf, BranchPickerPrimitive, ComposerPrimitive, groupPartByType, MessagePrimitive,
   SelectionToolbarPrimitive, SuggestionPrimitive, ThreadPrimitive, WebSpeechDictationAdapter, WebSpeechSynthesisAdapter,
-  useAuiState, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
-import { ActivityIcon, BotIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, PencilIcon, QuoteIcon, RotateCcwIcon, SquareIcon,
+  useAui, useAuiState, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
+import { ActivityIcon, BotIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, MessageSquareIcon, PencilIcon, QuoteIcon, RotateCcwIcon, SquareIcon,
   ThumbsDownIcon, ThumbsUpIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import { Markdown } from "@/components/markdown";
 import { ReasoningContent, ReasoningRoot, ReasoningText, ReasoningTrigger } from "@/components/assistant-ui/elements/reasoning";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { Toggle } from "@/components/ui/toggle";
 import type { ReviewAction } from "@/components/artifacts/review-button";
 import type { ChannelBot } from "../channels";
 import { isImageAsset, type ChatAsset } from "@/shared/contracts/chat";
 import type { ChannelPacket } from "@/shared/contracts/channel-rtc";
+import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { Execution, TaskState } from "@/shared/contracts/activity";
 import { ApiError, message, post } from "../api";
@@ -40,6 +42,7 @@ const activityLabels: Record<string, string> = {
   waiting_tool: "正在检查预览", cancel_requested: "正在停止…",
 };
 const ReviewActionContext = createContext<ReviewAction | undefined>(undefined);
+const EditActionContext = createContext<((id: string, body: string) => Promise<string | undefined>) | undefined>(undefined);
 const groupBy = groupPartByType({ reasoning: ["group-reasoning"] });
 
 function ChannelBotSetup({ empty, canManage, onAdd }: {
@@ -82,7 +85,7 @@ function ComposerStatus({ id, label, hint, action }: { id?: string; label?: stri
 }
 
 export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarlier, executions, active, recent, actorId, actorName,
-  botName, botId, bots, channel, canManageBots, onAddBot, onPacket,
+  botName, botId, bots, channel, canManageBots, onAddBot, onPacket, onOpenReply, messageLabel = "会话消息",
   models, unavailableModels = [], defaultModelId, demo, reload, refreshModels, draft,
   composer, onPreview, onReference, review, reviewAction, onCloseReview }: {
   id: string; history: History[]; active: Active[]; recent: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
@@ -92,10 +95,12 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   models: ChatModel[]; unavailableModels?: UnavailableModel[]; defaultModelId?: string | null; demo: boolean;
   actorName: string; botName: string; botId?: string; reload: () => Promise<void>; refreshModels: () => void;
   onPacket?: (packet: ChannelPacket) => void;
+  onOpenReply?: (id: string, trigger: HTMLButtonElement) => void;
+  messageLabel?: string;
   draft: ReturnType<typeof useConversationDraft>;
   composer: Ref<HTMLTextAreaElement>; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void;
   onReference: (item: Publication) => void;
-  review?: ReviewDraft; reviewAction?: ReviewAction; onCloseReview: (submitted: boolean) => void;
+  review?: ReviewDraft; reviewAction?: ReviewAction; onCloseReview?: (submitted: boolean) => void;
 }) {
   const activeTask = active.find(task => task.state !== "queued") ?? active[0];
   const [error, setError] = useState("");
@@ -155,12 +160,13 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
 
   async function dispatch(body: string, submission: ChatSubmission, review = false) {
     try {
-      const { tasks, packet } = await sendMessage(id, body, submission);
+      const { tasks, packet, replyThreadId } = await sendMessage(id, body, submission);
       if (packet) onPacket?.(packet);
-      setSubmittedTask(tasks[0]);
-      if (review) onCloseReview(true);
+      if (!replyThreadId) setSubmittedTask(tasks[0]);
+      if (review) onCloseReview?.(true);
       else if (!submission.editMessageId) sent(submission.clientId);
     } catch (error) {
+      if (submission.editMessageId) return message(error);
       setError(message(error));
       if (error instanceof ApiError) { refreshModels(); materials.refresh(); }
     } finally {
@@ -170,6 +176,16 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       setSending(false);
       setSendingReview(false);
     }
+  }
+
+  async function saveEdit(sourceId: string, body: string) {
+    const targets = channel ? mentionedBots(bots, [], body) : [];
+    setError("");
+    setSending(true);
+    return dispatch(body, { clientId: submissionId(), editMessageId: sourceId, botIds: targets.map(bot => bot.id),
+      providerSelection: routing.selected && (!channel || targets.length) ? {
+        providerId: routing.selected.providerId, modelProfileId: routing.selected.id,
+      } : undefined });
   }
 
   const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, messageRepository: repository, setMessages: () => {},
@@ -186,13 +202,8 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     async onEdit(input) {
       const body = input.content.find(part => part.type === "text")?.text.trim();
       if (!body || !input.sourceId) return;
-      const targets = channel ? mentionedBots(bots, [], body) : [];
-      setError("");
-      setSending(true);
-      await dispatch(body, { clientId: submissionId(), editMessageId: input.sourceId, botIds: targets.map(bot => bot.id),
-        providerSelection: routing.selected && (!channel || targets.length) ? {
-          providerId: routing.selected.providerId, modelProfileId: routing.selected.id,
-        } : undefined });
+      const error = await saveEdit(input.sourceId, body);
+      if (error) setError(error);
     },
     unstable_onBranchChange({ headId }) {
       if (!headId) return;
@@ -236,12 +247,12 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     </Button>
   </ComposerPrimitive.Cancel>;
   const messageComponents = useMemo(() => ({
-    UserMessage: () => <UserMessage fallback={actorName} actorId={actorId} archived={archived} />,
+    UserMessage: () => <UserMessage fallback={actorName} actorId={actorId} archived={archived} onOpenReply={onOpenReply} />,
     EditComposer,
     AssistantMessage: () => <AssistantMessage fallback={channel ? "Bot" : botName}
       speech={speech} archived={archived}
       onPreview={(item, trigger) => details.current.onPreview(item, trigger)} onReference={item => details.current.onReference(item)} />,
-  }), [actorId, actorName, botName, channel, archived, speech]);
+  }), [actorId, actorName, botName, channel, archived, speech, onOpenReply]);
 
   function sendDraft(queue: boolean) {
     const { isRunning, isLoading, isSendDisabled, isDisabled } = runtime.thread.getState();
@@ -249,9 +260,10 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     const submitted = draft.forSend();
     if (!submitted?.text.trim() || submitted.id !== value.id) return;
     const choice = routing.selected;
+    const typed = new Set(findBotMentions(submitted.text, bots, submitted.botIds).map(bot => bot.id));
     const chat: ChatSubmission = {
       clientId: submitted.id, options: { assetIds: submitted.assetIds, baseVersionId: submitted.reference?.versionId, quote: submitted.quote },
-      botIds: selectedBots.map(bot => bot.id), mentions: selectedBots.map(bot => "@" + bot.name),
+      botIds: selectedBots.map(bot => bot.id), mentions: selectedBots.filter(bot => !typed.has(bot.id)).map(bot => "@" + bot.name),
       providerSelection: choice && routing.routes.length ? { providerId: choice.providerId, modelProfileId: choice.id } : undefined,
       modelRoutes: routing.routes.map(({ target, model }) => ({
         botId: target.id, modelVersionId: model?.modelVersionId ?? null, providerVersionId: model?.providerVersionId ?? null,
@@ -295,8 +307,8 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   }
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <ThreadPrimitive.Viewport role="region" aria-label="会话消息" tabIndex={0}
+      <ThreadPrimitive.Root data-slot="botbot-thread" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ThreadPrimitive.Viewport role="region" aria-label={messageLabel} tabIndex={0}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2">
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7">
             {hasEarlier && <ThreadPrimitive.LoadEarlier asChild><Button type="button" className="self-center" variant="outline" size="sm">
@@ -310,7 +322,9 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
                 }</ThreadPrimitive.Suggestions></div>}
             </div></ThreadPrimitive.Empty>
             <ReviewActionContext.Provider value={reviewAction}>
-              <ThreadPrimitive.Messages components={messageComponents} />
+              <EditActionContext.Provider value={saveEdit}>
+                <ThreadPrimitive.Messages components={messageComponents} />
+              </EditActionContext.Provider>
             </ReviewActionContext.Provider>
           </div>
         </ThreadPrimitive.Viewport>
@@ -323,7 +337,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
           {review && <>
             {activity && <div className="rounded-lg border bg-muted/45 px-2.5 py-1.5"><ComposerStatus label={activity} action={stopAction} /></div>}
             <ReviewComposer key={review.clientId} item={review.item} bots={bots} busy={Boolean(current)} pending={sendingReview}
-              onCancel={() => { if (!reviewInFlight.current) onCloseReview(false); }} onSend={sendReview} />
+              onCancel={() => { if (!reviewInFlight.current) onCloseReview?.(false); }} onSend={sendReview} />
           </>}
           {archived ? <p className="rounded-md border p-3 text-sm text-muted-foreground">线程已归档。恢复后可继续发送。</p> :
           <ComposerInput composer={composer} channel={channel} bots={bots} hidden={Boolean(review)} text={text} quote={quote}
@@ -331,8 +345,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
             pending={sending} paused={Boolean(current || sendingReview)} blocked={blocked}
             canQueue={Boolean(current && ["queued", "running", "waiting_tool"].includes(current.state))}
             onFiles={files => void attach(files)} onSend={sendDraft}
-            onEdit={(text, botId) => draft.edit(value => ({ ...value, text,
-              botIds: botId ? [...new Set([...value.botIds, botId])].slice(0, 8) : value.botIds }))}
+            onEdit={text => draft.edit(value => ({ ...value, text }))}
             status={<>
               <ComposerStatus label={activity ?? (uploading ? "正在上传素材…" : sending ? "正在发送消息…" : undefined)}
                 hint={activity && draft.saved ? "草稿会保留，任务结束后可手动发送。" : undefined} action={stopAction} />
@@ -421,15 +434,51 @@ function WelcomePrompt({ onChoose }: { onChoose: (prompt: string) => void }) {
 }
 
 function EditComposer() {
-  return <MessagePrimitive.Root className="grid w-full max-w-[37rem] justify-self-end gap-2 rounded-md border bg-muted/40 p-3">
-    <ComposerPrimitive.Root className="grid gap-2">
-      <ComposerPrimitive.Input asChild><Textarea aria-label="编辑消息" maxLength={16000} autoFocus /></ComposerPrimitive.Input>
-      <div className="flex items-center justify-end gap-2">
-        <ComposerPrimitive.Cancel asChild><Button type="button" variant="ghost" size="sm">取消</Button></ComposerPrimitive.Cancel>
-        <ComposerPrimitive.Send asChild><Button type="button" size="sm">保存并发送</Button></ComposerPrimitive.Send>
-      </div>
-    </ComposerPrimitive.Root>
-  </MessagePrimitive.Root>;
+  const aui = useAui();
+  const id = useAuiState(state => state.message.id);
+  const body = useAuiState(state => state.composer.text);
+  const save = useContext(EditActionContext);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const source = useRef<HTMLDivElement>(null);
+  return <div ref={source}>
+    <Dialog open onOpenChange={open => { if (!open && !pending.current) aui.composer().cancel(); }}>
+      <DialogContent showClose={!busy} onOpenAutoFocus={event => { event.preventDefault(); field.current?.focus(); }}
+        onEscapeKeyDown={event => { if (pending.current) event.preventDefault(); }}
+        onPointerDownOutside={event => { if (pending.current) event.preventDefault(); }}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const thread = source.current?.closest('[data-slot="botbot-thread"]');
+          requestAnimationFrame(() => {
+            (thread?.querySelector<HTMLElement>(`[data-message-id="${id}"] [aria-label="编辑消息"]`)
+              ?? thread?.querySelector<HTMLTextAreaElement>('textarea[aria-label="消息"]'))?.focus();
+          });
+        }}>
+        <DialogHeader><DialogTitle>编辑消息</DialogTitle><DialogDescription>保存后更新当前对话。</DialogDescription></DialogHeader>
+        <form className="grid gap-3" onSubmit={async event => {
+          event.preventDefault();
+          if (pending.current || !body.trim() || !save) return;
+          pending.current = true;
+          setBusy(true);
+          setError("");
+          const failure = await save(id, body.trim());
+          pending.current = false;
+          if (failure) { setError(failure); setBusy(false); }
+          else aui.composer().cancel();
+        }}>
+          <ComposerPrimitive.Input asChild submitMode="none"><Textarea ref={field} aria-label="编辑消息"
+            className="min-h-28" maxLength={16000} readOnly={busy} /></ComposerPrimitive.Input>
+          {error && <p role="alert" className="error">{error}</p>}
+          <div className="flex items-center justify-end gap-2">
+            <ComposerPrimitive.Cancel asChild><Button type="button" variant="ghost" disabled={busy}>取消</Button></ComposerPrimitive.Cancel>
+            <Button type="submit" disabled={busy || !body.trim()}>{busy ? "正在保存…" : "保存并发送"}</Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  </div>;
 }
 
 function BranchPicker({ disabled }: { disabled?: boolean }) {
@@ -468,10 +517,14 @@ function Author({ fallback }: { fallback: string }) {
   return <strong className="block text-sm font-semibold">{typeof name === "string" ? name : fallback}</strong>;
 }
 
-function UserMessage({ fallback, actorId, archived }: { fallback: string; actorId: string; archived?: boolean }) {
+function UserMessage({ fallback, actorId, archived, onOpenReply }: {
+  fallback: string; actorId: string; archived?: boolean; onOpenReply?: (id: string, trigger: HTMLButtonElement) => void;
+}) {
   const id = useAuiState(state => state.message.id);
   const authorId = useAuiState(state => state.message.metadata.custom?.authorId);
   const assets = useAuiState(state => state.message.metadata.custom?.attachments) as ChatAsset[] | undefined;
+  const reply = useAuiState(state => state.message.metadata.custom?.reply) as ReplyThread | undefined;
+  const editable = useAuiState(state => state.message.metadata.custom?.editable !== false);
   return <MessagePrimitive.Root data-message-id={id} data-own={!authorId || authorId === actorId}
       className="grid max-w-[min(100%,37rem)] gap-1 justify-self-start rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere data-[own=true]:justify-self-end data-[own=true]:border-transparent data-[own=true]:bg-muted">
       <Author fallback={fallback} /><div data-aui-quote-selectable><MessagePrimitive.Parts /></div>
@@ -480,12 +533,17 @@ function UserMessage({ fallback, actorId, archived }: { fallback: string; actorI
       </ul> : null}
       <ActionBarPrimitive.Root hideWhenRunning className="flex flex-wrap items-center gap-1">
         <CopyMessage />
-        {authorId === actorId && !archived && <AuiIf condition={state => !state.thread.isRunning}>
+        {authorId === actorId && editable && !archived && <AuiIf condition={state => !state.thread.isRunning}>
           <ActionBarPrimitive.Edit asChild><Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10"
             aria-label="编辑消息" title="编辑消息"><PencilIcon /></Button></ActionBarPrimitive.Edit>
         </AuiIf>}
         <BranchPicker disabled={archived} />
       </ActionBarPrimitive.Root>
+      {reply && onOpenReply && <Button type="button" size="sm" variant="outline"
+        data-reply-id={reply.id} className="mt-1 w-fit max-md:min-h-11"
+        onClick={event => onOpenReply(reply.id, event.currentTarget)}>
+        <MessageSquareIcon />{reply.replies ? `${reply.replies} 条回复` : "打开回复线程"}
+      </Button>}
   </MessagePrimitive.Root>;
 }
 

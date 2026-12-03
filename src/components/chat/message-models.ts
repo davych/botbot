@@ -1,5 +1,6 @@
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { ChannelBot } from "../channels";
+import { findBotMentions } from "@/shared/contracts/channels";
 
 const demoName = "确定性演示模型";
 const reasons: Record<UnavailableModel["reason"], string> = {
@@ -36,6 +37,6 @@ export function messageModels({ models, unavailable, preference, targets, demo }
 }
 
 export function mentionedBots(bots: ChannelBot[], ids: string[], text: string) {
-  return bots.filter(bot => ids.includes(bot.id) || text.split("@" + bot.name).slice(1).some(suffix =>
-    !suffix || /^[\s.,，。:：！!？?]/.test(suffix)));
+  const typed = new Set(findBotMentions(text, bots, ids).map(bot => bot.id));
+  return bots.filter(bot => ids.includes(bot.id) || typed.has(bot.id));
 }

@@ -41,6 +41,7 @@ export const threads = pgTable("threads", {
   id: id(), name: text("name").notNull(), ownerId: text("owner_id").references(() => user.id),
   kind: text("kind", { enum: ["private", "channel"] }).notNull().default("private"),
   channelId: uuid("channel_id").references((): AnyPgColumn => channels.id),
+  parentMessageId: uuid("parent_message_id").unique().references((): AnyPgColumn => messages.id),
   botId: uuid("bot_id").references((): AnyPgColumn => bots.id),
   createdBy: text("created_by").references(() => user.id),
   headMessageId: uuid("head_message_id"),
@@ -48,7 +49,8 @@ export const threads = pgTable("threads", {
   archivedAt: timestamp("archived_at", { withTimezone: true }),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
   createdAt: created(),
-}, t => [index("thread_owner").on(t.ownerId), index("thread_channel").on(t.channelId, t.createdAt), check("thread_scope",
+}, t => [index("thread_owner").on(t.ownerId), index("thread_channel").on(t.channelId, t.createdAt),
+  check("thread_reply_scope", sql`${t.parentMessageId} IS NULL OR ${t.kind} = 'channel'`), check("thread_scope",
   sql`(${t.kind} = 'private' AND ${t.ownerId} IS NOT NULL AND ${t.channelId} IS NULL)
     OR (${t.kind} = 'channel' AND ${t.channelId} IS NOT NULL AND ${t.ownerId} IS NULL AND ${t.botId} IS NULL)`)]);
 
@@ -298,6 +300,7 @@ export const channels = pgTable("channels", {
   id: id(), name: text("name").notNull(), description: text("description").notNull().default(""),
   ownerId: text("owner_id").notNull().references(() => user.id), createdAt: created(),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  mainThreadId: uuid("main_thread_id").references((): AnyPgColumn => threads.id),
 });
 
 export const channelMembers = pgTable("channel_members", {

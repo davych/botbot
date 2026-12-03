@@ -216,7 +216,8 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   const items = canCreate ? (await listArtifacts(task.actorId, task.threadId)).slice(0, 12) : [];
   const selected = task.options.baseVersionId
     ?? (demo && demoRevision(source.body) ? items[0]?.versionId : undefined);
-  const materials = await scopedAssets(task.actorId, task.threadId, task.options.assetIds ?? []);
+  const materials = await scopedAssets(task.actorId, task.threadId, task.options.assetIds ?? [], db,
+    { parent: true, versionId: task.options.baseVersionId });
   const images = materials.filter(asset => isImageAsset(asset.type));
   if (images.length && configured && !configured.capabilities.image) {
     throw new HttpError(409, "此任务固定的模型不支持图片输入。请切换支持图片的模型后重新发送。");

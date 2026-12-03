@@ -25,6 +25,7 @@ export const channelMessage = z.object({
   role: z.literal("user"), authorName: z.string().max(256), authorId: z.string().min(1).max(256),
   body: z.string().min(1).max(16000), createdAt: z.iso.datetime(),
   parentId: uuid.nullable(),
+  reply: z.object({ id: uuid, replies: z.number().int().nonnegative() }).optional(),
   attachments: z.array(z.object({ id: uuid, name: z.string(), type: z.string(), width: z.number(), height: z.number() })).max(8),
 });
 export type ChannelMessage = z.infer<typeof channelMessage>;

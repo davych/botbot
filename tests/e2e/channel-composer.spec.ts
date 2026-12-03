@@ -9,7 +9,7 @@ const actor = { id: "channel-owner", name: "频道创建者", role: "user" };
 async function openChannel(page: Page, name: string, setup?: (snapshot: ConversationSnapshot) => Promise<void>) {
   const channel = { id: channelId, threadId, name, ownerId: actor.id };
   const snapshot: ConversationSnapshot = {
-    thread: { id: threadId, name, kind: "channel", channelId },
+    thread: { id: threadId, name, kind: "channel", channelId, mainThreadId: threadId },
     history: [], active: [], recent: [], artifacts: [], channelCursor: 0, bots: [],
   };
   await page.route("**/api/workspace", route => route.fulfill({
@@ -66,8 +66,7 @@ test("the empty channel binds a Bot from its direct action without leaving the d
   await expect(add).toBeFocused();
   expect(bindings).toBe(0);
   await add.click();
-  await dialog.getByRole("combobox", { name: "选择 Bot" }).selectOption(bot.id);
-  await dialog.getByRole("button", { name: "加入 Bot" }).click();
+  await dialog.getByRole("article", { name: bot.name }).getByRole("button", { name: "加入 Bot" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("button", { name: "@活动助手", exact: true })).toBeVisible();
   await expect(add).toHaveCount(0);

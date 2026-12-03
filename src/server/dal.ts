@@ -18,7 +18,7 @@ export async function actor(headers: Headers) {
 export type Actor = Awaited<ReturnType<typeof actor>>;
 
 export async function requireChannel(actorId: string, channelId: string, database: typeof db | Transaction = db) {
-  const [channel] = await database.select({ id: channels.id, name: channels.name, ownerId: channels.ownerId })
+  const [channel] = await database.select({ id: channels.id, name: channels.name, ownerId: channels.ownerId, mainThreadId: channels.mainThreadId })
     .from(channels).innerJoin(channelMembers, and(eq(channelMembers.channelId, channels.id), eq(channelMembers.userId, actorId)))
     .innerJoin(user, and(eq(user.id, actorId), eq(user.enabled, true)))
     .where(and(eq(channels.id, channelId), isNull(channels.deletedAt)));
@@ -30,6 +30,7 @@ export async function requireThread(actorId: string, threadId: string, database:
   const [thread] = await database.select({
     id: threads.id, name: threads.name, ownerId: threads.ownerId, botId: threads.botId, kind: threads.kind, channelId: threads.channelId,
     createdBy: threads.createdBy, archivedAt: threads.archivedAt, headMessageId: threads.headMessageId, hasBranches: threads.hasBranches,
+    parentMessageId: threads.parentMessageId, mainThreadId: channels.mainThreadId,
   })
     .from(threads).innerJoin(user, and(eq(user.id, actorId), eq(user.enabled, true)))
     .leftJoin(channels, eq(channels.id, threads.channelId))

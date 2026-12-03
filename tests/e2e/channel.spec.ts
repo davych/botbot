@@ -26,11 +26,10 @@ test("two members share authors, messages and preview versions until removal", a
     }
     await page.goto("/?thread=" + channel.threadId);
     await expect(page.getByRole("heading", { name: "社区共创" })).toBeVisible();
-    await page.getByRole("button", { name: "频道设置" }).click();
+    await page.getByRole("button", { name: "邀请成员" }).click();
     await page.getByLabel("成员邮箱").fill(bob.email);
     await page.getByRole("button", { name: "发送邀请" }).click();
     await expect(page.getByText("邀请已发送。")).toBeVisible();
-    await page.getByRole("dialog", { name: "频道设置" }).getByRole("button", { name: "关闭", exact: true }).click();
     const guestPage = await guest.newPage();
     await guestPage.goto("/");
     await guestPage.getByRole("link", { name: /^频道(?:\s|$)/ }).click();
@@ -52,7 +51,18 @@ test("two members share authors, messages and preview versions until removal", a
     await secondMention.press("Space");
     await guestPage.getByRole("textbox", { name: "消息" }).fill("请把周六讨论整理成三项行动。");
     await guestPage.getByRole("button", { name: "发送", exact: true }).click();
-    const snapshotUrl = "/api/threads/" + channel.threadId;
+    const mainUrl = "/api/threads/" + channel.threadId;
+    const invented = await guest.request.post(mainUrl + "/messages", { data: {
+      clientId: randomUUID(), text: "普通消息会交给协作助手本人查看，邮箱 contact@协作助手.com", botIds: [privateBot.id],
+    } });
+    expect((await invented.json()).tasks).toEqual([]);
+    expect((await guest.request.post("/api/threads", { data: { channelId: channel.id } })).status()).toBe(409);
+    const firstParent = page.getByRole("region", { name: "会话消息" }).locator("[data-message-id]").filter({ hasText: "三项行动" });
+    const linkToReply = firstParent.locator("[data-reply-id]");
+    await expect(linkToReply).toBeVisible();
+    const firstChild = await linkToReply.getAttribute("data-reply-id");
+    expect(firstChild).toBeTruthy();
+    const snapshotUrl = "/api/threads/" + firstChild;
     await expect.poll(async () => {
       const snapshot = await (await context.request.get(snapshotUrl)).json();
       return snapshot.recent[0]?.state;
@@ -62,32 +72,49 @@ test("two members share authors, messages and preview versions until removal", a
     expect(a.history).toEqual(b.history);
     expect(a.recent).toEqual(b.recent);
     expect(a.history.map((message: { authorName: string }) => message.authorName)).toEqual(["余笙", "协作助手"]);
-    await expect(page.locator("[data-message-id='" + a.history[1].id + "']")).toBeVisible();
-    await expect(guestPage.locator("[data-message-id='" + a.history[1].id + "']")).toBeVisible();
+    expect((await (await context.request.get(mainUrl)).json()).history.map((message: { role: string }) => message.role)).toEqual(["user", "user"]);
+    await expect(page.locator("[data-message-id='" + a.history[1].id + "']")).toHaveCount(0);
+    await linkToReply.click();
+    const panel = page.getByRole("region", { name: "回复线程", exact: true });
+    await expect(panel.locator("[data-message-id='" + a.history[1].id + "']")).toBeVisible();
+    await page.reload();
+    await expect(panel.locator("[data-message-id='" + a.history[1].id + "']")).toBeVisible();
+    await expect(page).toHaveURL(new RegExp("reply=" + firstChild));
+    await panel.getByRole("button", { name: "关闭回复线程" }).click();
+    await expect(linkToReply).toBeFocused();
 
     await mention.click();
     await guestPage.getByRole("textbox", { name: "消息" }).fill("写一份周六 14:00 在社区教室集合的通知。");
     await guestPage.getByRole("button", { name: "发送", exact: true }).click();
-    const card = guestPage.getByTestId("artifact-card").getByRole("link", { name: /预览 活动通知/ });
+    await guestPage.getByRole("region", { name: "会话消息" }).locator("[data-message-id]").filter({ hasText: "社区教室集合" })
+      .locator("[data-reply-id]").click();
+    const guestReply = guestPage.getByRole("region", { name: "回复线程", exact: true });
+    const card = guestReply.getByTestId("artifact-card").getByRole("link", { name: /预览 活动通知/ });
     await expect(card).toBeVisible({ timeout: 35_000 });
     const link = (await card.getAttribute("href"))!;
-    const item = (await (await context.request.get(snapshotUrl)).json()).artifacts[0];
-    await expect(page.locator("a[href='" + link + "']")).toBeVisible();
+    const item = (await (await context.request.get(mainUrl)).json()).artifacts[0];
     await expect(guestPage.locator("a[href='" + link + "']")).toBeVisible();
     expect((await guest.request.get("/api/artifacts/" + item.id)).status()).toBe(200);
     const download = "/api/artifacts/" + item.id + "/download?version=" + item.versionId;
     expect((await guest.request.get(download)).status()).toBe(200);
 
-    const duplicateTargets = { clientId: randomUUID(), text: "核对目标去重。", botIds: [systemBot.id, systemBot.id, privateBot.id] };
-    const sendUrl = snapshotUrl + "/messages";
+    const duplicateTargets = { clientId: randomUUID(), text: "@公共资料助手 @协作助手 核对目标去重。",
+      botIds: [systemBot.id, systemBot.id, privateBot.id] };
+    const sendUrl = mainUrl + "/messages";
     const [first, again] = await Promise.all([
       guest.request.post(sendUrl, { data: duplicateTargets }), guest.request.post(sendUrl, { data: duplicateTargets }),
     ]);
     const one = await first.json();
     const two = await again.json();
     expect(one.tasks).toHaveLength(2);
+    expect(two.replyThreadId).toBe(one.replyThreadId);
+    expect(one.tasks.map((row: { threadId: string }) => row.threadId)).toEqual([one.replyThreadId, one.replyThreadId]);
     expect(two.tasks.map((row: { id: string }) => row.id).sort()).toEqual(one.tasks.map((row: { id: string }) => row.id).sort());
+    await guestReply.getByRole("textbox", { name: "消息" }).fill("收到，明天再跟进。");
+    await guestReply.getByRole("textbox", { name: "消息" }).press("Enter");
+    await expect(guestReply.getByText("收到，明天再跟进。", { exact: true })).toBeVisible();
     await guestPage.setViewportSize({ width: 390, height: 844 });
+    await expect(guestPage.getByRole("region", { name: "会话消息", exact: true })).toBeHidden();
     await card.click();
     await expect(guestPage.getByRole("dialog", { name: "活动通知" })).toBeVisible();
     expect((await context.request.post(path, { data: { action: "remove-member", userId: bob.user.id } })).status()).toBe(200);

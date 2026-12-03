@@ -31,11 +31,10 @@ test("authorized channel members exchange DataChannel messages, deduplicate pres
     const a = await owner.newPage();
     const b = await guest.newPage();
     await a.goto(url);
-    await a.getByRole("button", { name: "频道设置", exact: true }).click();
+    await a.getByRole("button", { name: "邀请成员", exact: true }).click();
     await a.getByLabel("成员邮箱").fill(invited.email);
     await a.getByRole("button", { name: "发送邀请" }).click();
     await expect(a.getByText("邀请已发送。")).toBeVisible();
-    await a.getByRole("dialog", { name: "频道设置" }).getByRole("button", { name: "关闭" }).click();
     await b.goto("/?view=channels");
     await b.getByRole("button", { name: "加入频道" }).click();
     await expect(a.locator("[data-rtc-open]")).toHaveAttribute("data-rtc-open", "1", { timeout: 20_000 });

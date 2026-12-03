@@ -42,8 +42,11 @@ test("Composer commands, IME, paste, editing, branches and feedback", async ({ p
   await page.reload();
   await expect(region.getByRole("button", { name: "回复有帮助" })).toHaveAttribute("aria-pressed", "true");
   await region.getByRole("button", { name: "编辑消息", exact: true }).click();
-  await region.getByRole("textbox", { name: "编辑消息" }).fill("替换后的中文消息");
-  await region.getByRole("button", { name: "保存并发送" }).click();
+  const editor = page.getByRole("dialog", { name: "编辑消息" });
+  await expect(editor.getByRole("textbox", { name: "编辑消息" })).toBeFocused();
+  await editor.getByRole("textbox", { name: "编辑消息" }).fill("替换后的中文消息");
+  await editor.getByRole("button", { name: "保存并发送" }).click();
+  await expect(editor).toHaveCount(0);
   await expect(region.getByText("替换后的中文消息", { exact: true })).toBeVisible();
   await expect(region.getByRole("img", { name: "粘贴样本.png" })).toBeVisible();
   await expect(region.getByRole("button", { name: "上一分支" }).first()).toBeEnabled();
