@@ -1,0 +1,30 @@
+{
+  "build": "aOgUIhNs9C5ha_Cs5jZhG",
+  "channel": "http://192.168.2.128:3000/?thread=5bdf61c2-df24-459f-8215-10f4ba85cdbf",
+  "bidirectional": {
+    "A": {
+      "open": 1,
+      "sent": 1,
+      "received": 1,
+      "appearances": 1
+    },
+    "B": {
+      "open": 1,
+      "sent": 1,
+      "received": 1,
+      "appearances": 1
+    }
+  },
+  "afterOffline": {
+    "open": 1,
+    "sent": 0,
+    "received": 0,
+    "appearances": 1
+  },
+  "newPeerTransfer": {
+    "open": 1,
+    "sent": 1,
+    "received": 2,
+    "appearances": 1
+  }
+}
