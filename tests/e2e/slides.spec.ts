@@ -21,13 +21,14 @@ test("slide subjob repairs overflowing content, then rejects a failed revision",
     await page.getByRole("textbox", { name: "消息" }).fill("/fixture-repair 制作四页社区共创活动幻灯片。");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     const previews = page.getByTestId("artifact-card");
-    await expect(previews.getByRole("link", { name: /社区共创活动/ })).toBeVisible({ timeout: 45_000 });
+    const preview = previews.getByRole("link", { name: /^预览 社区共创活动/ });
+    await expect(preview).toBeVisible({ timeout: 45_000 });
     const initial = await (await context.request.get(url)).json();
     const artifact = initial.artifacts[0];
     const drafts = await (await context.request.get("/api/tasks/" + initial.recent[0].id + "/drafts")).json();
     expect(drafts.map((row: { status: string }) => row.status)).toEqual(["invalid", "ready"]);
     expect(drafts[0].checks.some((check: { code: string }) => check.code === "overflow")).toBe(true);
-    await previews.getByRole("link").click();
+    await preview.click();
     await expect(page.getByRole("img", { name: "活动素材" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "社区共创活动" }).first()).toBeVisible();
     await expect(page.getByRole("link", { name: /下载 PowerPoint/ })).toBeVisible();
