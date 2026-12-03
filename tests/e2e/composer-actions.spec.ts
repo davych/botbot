@@ -77,8 +77,10 @@ test("Composer commands, IME, paste, editing, branches and feedback", async ({ p
   await page.reload();
   await expect(region.getByText("记住这段中文 第二行", { exact: true })).toBeVisible();
   await region.getByRole("button", { name: "重新生成回复" }).click();
-  await expect(region.getByText("重新生成", { exact: true })).toBeVisible();
-  await expect(region.getByRole("button", { name: "上一分支" }).last()).toBeEnabled();
+  const regenerated = region.locator("[data-task-id]").filter({ has: page.getByText("重新生成", { exact: true }) });
+  await expect(regenerated.getByText("已完成", { exact: true })).toBeVisible({ timeout: 45_000 });
+  await expect(regenerated.getByLabel("消息分支")).toHaveText(/2\s*\/\s*2/);
+  await expect(regenerated.getByRole("button", { name: "上一分支" })).toBeEnabled();
   const original = region.getByText("记住这段中文 第二行", { exact: true });
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await original.locator("xpath=ancestor::*[@data-own][1]").getByRole("button", { name: "复制消息" }).click();

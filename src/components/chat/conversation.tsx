@@ -82,6 +82,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   const online = realtime?.state.online ?? [];
   const Icon = channel ? HashIcon : BotIcon;
   const settingsLabel = channel ? "频道设置" : "个人记忆";
+  const compactHeader = Boolean(replyId || (panel && docked));
   const pendingApproval = active.find(task => task.state === "waiting_approval" && task.actorId === actor.id);
 
   useEffect(() => {
@@ -170,7 +171,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
 
   return <div ref={body} data-chat-draft={draftChat || undefined} className="flex min-h-0 min-w-0 flex-1">
     <div className={`${replyId ? "hidden lg:flex" : "flex"} min-h-0 min-w-0 flex-1 flex-col`}>
-    <header className={`grid min-h-16 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1 border-b px-2 py-2 sm:gap-x-2 sm:px-4 ${replyId ? "" : "lg:flex"}`}>
+    <header className={`grid min-h-16 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1 border-b px-2 py-2 sm:gap-x-2 sm:px-4 ${compactHeader ? "" : "lg:flex"}`}>
       <SidebarTrigger ref={sidebarTrigger} className="size-11 md:size-9" aria-label="切换会话侧栏" />
       <div className="mr-auto flex min-w-0 flex-1 items-center gap-2.5">
         {snapshot.chatBot ? <BotAvatar name={snapshot.chatBot.name} url={snapshot.chatBot.avatarUrl} compact />
@@ -200,7 +201,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
           </SheetHeader>
         </SheetContent>
       </Sheet>}
-      {!draftChat && <div className="col-span-full flex shrink-0 flex-wrap items-center justify-end gap-1 px-1 sm:gap-2 md:flex-nowrap md:px-0">
+      {!draftChat && <div className={`col-span-full flex shrink-0 flex-wrap items-center justify-end gap-1 px-1 sm:gap-2 md:px-0 ${compactHeader ? "" : "md:flex-nowrap"}`}>
         <MessageSearch actorId={actor.id} threadId={thread.id} title={title}
           onOpen={hit => onOpenMessage(hit.threadId, hit.id, main ? thread.id : undefined)} />
         {main && bots.length > 0 && <CreateCollaboration threadId={thread.id} bots={bots} onCreated={(id, packet) => {
