@@ -1,6 +1,6 @@
 # BotBot 竞品升级第三批
 
-固定验收站为 [BotBot LAN](http://192.168.2.128:3000/)，工作分支为 `typescript-web-agent-mvp`。第三批功能来自 `b9666ef7313a40930f1a2f2585cd6b024e386663`。首次发布的 Web 构建为 `LSbJ8VMYRhXS_akL46-D1`，提交 `f4072d0e327ac867eaf46f1515598fc03366e511`。减少动态效果的补充构建为 `jKAYMZdPF8-ldP47KX4If`，提交 `70616f77de86efc38aecbdabfeaea1f49736c67b`。当前发布的 Web 提交为 `1ffc26a6f52bd9dc68b817ec35b395477932cb39`，构建为 `wKiqmx1hoEAFWbZ6gBKTE`。Worker 为 `9d731ff6ec3201a823b15a9ff53edf1aef3dcb5c`，沿用已迁移的数据库。当前构建以固定地址 HTTP 响应和运行容器中的 Next.js 构建号交叉核对。
+固定验收站为 [BotBot LAN](http://192.168.2.128:3000/)，工作分支为 `typescript-web-agent-mvp`。第三批功能来自 `b9666ef7313a40930f1a2f2585cd6b024e386663`。首次发布的 Web 构建为 `LSbJ8VMYRhXS_akL46-D1`，提交 `f4072d0e327ac867eaf46f1515598fc03366e511`。减少动态效果的补充构建为 `jKAYMZdPF8-ldP47KX4If`，提交 `70616f77de86efc38aecbdabfeaea1f49736c67b`。第三批的独立复测基线为 Web 提交 `1ffc26a6f52bd9dc68b817ec35b395477932cb39`，构建 `wKiqmx1hoEAFWbZ6gBKTE`。Worker 为 `9d731ff6ec3201a823b15a9ff53edf1aef3dcb5c`，沿用已迁移的数据库。该构建已通过固定地址 HTTP 响应和运行容器中的 Next.js 构建号交叉核对。
 
 ## COMP-49–72
 
@@ -23,7 +23,7 @@
 | COMP-63 | Chromium 原生页面缩放 200%，1440 px 宽的标签回流到 720 CSS px。以键盘打开频道设置和编辑表单，名称、保存、发送均可触达。两次 Escape 将焦点逐层退回。 [原生缩放记录](screenshots/comp3/native-zoom.json) |
 | COMP-64 | 浏览器键盘路径覆盖导航、发送、历史搜索、预览与幻灯片换页。真实审批从会话消息区按两次 Shift+Tab 到待审批入口，再按两次 Tab 选择拒绝。 [审批焦点](screenshots/comp3/keyboard-tool-approval-desktop.png) |
 | COMP-65 | `workspace-sidebar.tsx`、`bot-chat-controls.tsx` 和 `composer-input.tsx` 提供 Bot、Chat 和提及候选的可访问名称。浏览器检查可访问性树、方向键确认、打开自动聚焦和 Escape 回触发位置。独立读屏器的语音输出仍待设备验证。 |
-| COMP-66 | `chat/details.tsx` 和 `thread-list.tsx` 使用排队、进行、完成、失败和未读文本。已看过的 Chat 收到新消息后显示未读，重新进入清除，同一 Bot 列表不会引入其他会话。用运行、失败、成功及不同账号列表做浏览器检查。 |
+| COMP-66 | `chat/details.tsx` 和 `thread-list.tsx` 使用排队、进行、完成、失败和未读文本。已看过的 Chat 收到新消息后显示未读，重新进入清除，同一 Bot 列表不会引入其他会话。用运行、失败、成功及不同账号列表做浏览器检查。 [ISSUE-036 送达状态对比度回归](delivery-contrast-qa.md) |
 | COMP-67 | 窄屏的常用发送、附件、Chat、预览与返回入口具命名和触控空间。测试对比弹框、工具审批及 390 px 两个同名长 Bot 的触控身份和独立点击目标。 [长名称修复](history-navigation-fixes.md) |
 | COMP-68 | 复测无历史、无筛选结果、未配置及无权页面。无权 Chat 保留当前地址，提示不可用和返回入口；有权限的 Chat 步骤保持原名称与草稿。 [路由修复](chat-navigation-fixes.md) |
 | COMP-69 | `bots.tsx` 当前配置显示可用模型、Skill 和同权限 MCP。390 px 实际保存失败时保留字段，改说明后成功关闭并回焦点。随后该 Bot 实际运行读取新指令，另一个 Bot 的配置保持原值。 [Bot 重试记录](screenshots/comp3/bot-config-retry.json) |
