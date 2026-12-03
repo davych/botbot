@@ -224,6 +224,11 @@ BOTBOT_TEST_URL=http://localhost:5300 pnpm test:e2e
 
 第 2 轮指南覆盖 Assistant UI 的推理和工具审批、会话草稿、实际模型路由，以及两张同名 PNG 的像素验收。也可在项目内复用官方 Assistant UI Skills 和文档 MCP。[第 2 轮 LAN 复测指南](docs/ai-lan-round-2.md)
 
+第 2 轮 LAN 实测截图来自 `pS5c4QFU46LAjigciz1or` 构建。新建隔离 Bot 私聊后选公开摘要模型，发送 `/ai-fixture summary`，可复测 390 px 的流式正文和可展开摘要。审批图来自同一构建的真实 HTTPS MCP。
+
+<img src="docs/screenshots/ai-r2-summary-390.png" width="300" alt="390 px 私聊中，公开推理摘要和正文首段正在输出">
+<img src="docs/screenshots/ai-r2-mcp-approval.png" width="760" alt="桌面工具审批卡显示 HTTPS MCP 连接、实际目标和 marked 字段变化">
+
 负载场景需要单独用 `BOTBOT_TEST_MODEL_DELAY=900 pnpm worker` 启动 Worker，然后运行：
 
 ```sh

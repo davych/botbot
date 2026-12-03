@@ -6,9 +6,6 @@ import { join } from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { adminContext, register } from "./fixtures";
 
-const gateway = { name: "演示兼容网关", path: "/gateway/v1", key: "fixture-gateway-key", model: "gateway-chat", label: "通用对话", answer: "演示兼容网关已收到消息。" };
-const deepseek = { name: "DeepSeek 示例", path: "/deepseek", key: "fixture-deepseek-key", model: "deepseek-flash", label: "DeepSeek Flash", answer: "DeepSeek 测试端已收到消息。" };
-
 async function create(request: APIRequestContext, path: string, data: object, status = 201) {
   const response = await request.post(path, { data });
   expect(response.status()).toBe(status);
@@ -28,6 +25,9 @@ test("administrators open two configured routes and members select a real route 
   if (directory) await mkdir(directory, { recursive: true });
   const url = new URL(origin!);
   expect(url.hostname).toBe("127.0.0.1");
+  const run = randomUUID().slice(0, 8);
+  const gateway = { name: "演示兼容网关 " + run, path: "/gateway/v1", key: "fixture-gateway-key", model: "gateway-chat", label: "通用对话 " + run, answer: "演示兼容网关已收到消息。" };
+  const deepseek = { name: "DeepSeek 示例 " + run, path: "/deepseek", key: "fixture-deepseek-key", model: "deepseek-flash", label: "DeepSeek Flash " + run, answer: "DeepSeek 测试端已收到消息。" };
   const seen: Array<{ path?: string; key?: string; model: string; thinking?: object; text?: string }> = [];
   const server = createServer(async (incoming, response) => {
     const route = [gateway, deepseek].find(item => incoming.url === item.path + "/chat/completions");
@@ -223,6 +223,7 @@ test("administrators open two configured routes and members select a real route 
     await expect(menu.getByText("暂无可选模型", { exact: true })).toBeVisible();
     await expect(defaultModel).toHaveAttribute("aria-checked", "true");
   } finally {
+    await page.unrouteAll({ behavior: "wait" });
     await admin.close();
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));

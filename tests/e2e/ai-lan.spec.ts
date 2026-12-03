@@ -309,6 +309,14 @@ test("ISSUE-014/017 real HTTPS MCP and Assistant UI approval, denial, cancellati
     await page.reload();
     await waiting(write, writeId);
     await picture(page, "mcp-waiting-approval");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await waiting(write, writeId);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await card(page, write).getByRole("button", { name: "批准执行" }).scrollIntoViewIfNeeded();
+    await expect(card(page, write).getByRole("button", { name: "批准执行" })).toBeInViewport();
+    await expect(card(page, write).getByRole("button", { name: "拒绝" })).toBeInViewport();
+    await picture(page, "mcp-approval-390");
+    await page.setViewportSize({ width: 1366, height: 900 });
     await resolve(write, true);
     expect((await settled(page, thread.id, write.id)).reply?.body).toContain("AI_R1_WRITE_OK_V1");
     expect((await remoteRecord(writeId)).marked).toBe(true);
@@ -751,6 +759,17 @@ test("ISSUE-016/018 same URL draft restoration, model recovery and two-tab idemp
   const executed = await settled(page, other.thread.id, fallback.id);
   expect(executed.execution.model).toMatchObject({ name: modelName, modelId: "botbot-round1-fixture-v1", used: true });
   await expect(card(page, fallback).getByText(/执行模型.*botbot-round1-fixture-v1/)).toBeVisible();
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith("botbot.draft.")) throw new DOMException("Fixture storage quota", "QuotaExceededError");
+      setItem.call(this, key, value);
+    };
+  });
+  await field.fill("浏览器拒绝写入时仍可手动发送的草稿");
+  await expect(page.getByText("浏览器未保存草稿。请在离开或刷新前复制草稿内容。", { exact: true })).toBeVisible();
+  await expect(page.getByText("可以手动发送草稿。", { exact: true })).toHaveCount(0);
+  await expect(button).toBeEnabled();
   console.info("ISSUE-016/018", { threadId: thread.id, other: other.thread.id, assetId: asset.id, stopped: slow.id, fallback: fallback.id, sameDraftPosts: 1 });
 });
 
@@ -856,15 +875,19 @@ test("ISSUE-019 sends two same-name PNGs to the image model and validates channe
     expect((await settled(memberPage, channel.threadId, channelTask.id)).reply?.body).toBe("BOTBOT_IMAGE_PIXELS_V1 " + sampleHashes.b);
     await page.goto(`/?thread=${channel.threadId}`);
     await page.getByRole("textbox", { name: "消息" }).fill("频道所有者保留的草稿 " + suffix());
+    await chooseModel(page, image.name);
+    await expect(trigger).toHaveAttribute("title", image.name);
+    await page.getByRole("button", { name: "切换会话侧栏" }).click();
     await page.getByRole("button", { name: "退出", exact: true }).click();
     await expect(page.getByRole("heading", { name: "登录工作区" })).toBeVisible();
     await page.getByLabel("邮箱").fill(email);
     await page.getByLabel("密码").fill(password);
     await page.getByRole("button", { name: "登录", exact: true }).click();
-    await expect(page.getByRole("button", { name: "退出", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "切换会话侧栏" })).toBeVisible();
     await page.goto(`/?thread=${channel.threadId}`);
     await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "消息" })).toHaveValue("");
+    await expect(trigger).toHaveAccessibleName("切换模型，当前为 Bot 默认");
     console.info("ISSUE-019", { threadId: thread.id, channelThreadId: channel.threadId, first: first.id, second: second.id,
       channelTask: channelTask.id, model: imageModelId, profileId: image.id, route: image.providerVersionId, checksums: sampleHashes });
   } finally { await member.close(); }

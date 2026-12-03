@@ -2,6 +2,8 @@
 
 使用现有 LAN 测试站和隔离账号。默认 Codex、受控公开摘要和像素夹具分别使用三个模型。用新建的 Bot、频道和合成记录复测，现有 tester 会话可以作为只读参考。 [LAN 测试站](http://192.168.2.128:3000/)
 
+实测发布 `3eadc9e3c7a1ede266bf87e4713a4b16ab51a907`，LAN Web 构建 `pS5c4QFU46LAjigciz1or`。分别通过桌面和 390 px Chromium 浏览器验证，Orca 浏览器也从同一入口打开了公开摘要历史和系统 MCP 管理。
+
 ## 聊天中的 Assistant UI
 
 原入口 `Thread` 用 `@assistant-ui/react@0.15.38` 的 Thread 和 Message primitives，加 `@assistant-ui/react-ag-ui@0.1.13` 的薄适配器提交消息。正文完成后的历史经过 Assistant UI，进行中的正文、推理摘要、工具进度和审批分别由 `ExecutionProgress` 和会话详情里的自有审批表单渲染。
@@ -22,7 +24,12 @@
 | A | [sample.png](fixtures/round2/a/sample.png) | `207ad5df91a2669fc1f32b16ea99b7f0f0cbf2188df3797afa1fe315fb2db9f2` |
 | B | [sample.png](fixtures/round2/b/sample.png) | `2feaf015a879f04c49db7f3e354ef0e370de3e858742e04815fbacfbaadc9b12` |
 
-两个样本均为 32×24、8-bit RGB PNG。图像模型 ID 为 `botbot-round2-image-pixels-v1`，文本、流式、图片输入能力已启用，工具调用和公开摘要能力关闭。Worker 从私有存储读取获准素材，将图片以内联 `image_url` 数据传给 `https://botbot-ai-image-fixture.test:8443/v1/chat/completions`。夹具解码为 sRGB 像素，用 RGB 字节计算 SHA-256，在流式正文回显 `BOTBOT_IMAGE_PIXELS_V1` 和校验值。素材原件继续由会话成员权限保护。本文样本提供普通 PNG 的复测基准。
+两个样本均为 32×24、8-bit RGB PNG。图像模型 `botbot-round2-image-pixels-v1` 的 LAN 配置 ID 是 `1e2328ef-3779-42c0-87d4-b368fb46d2d2`，文本、流式、图片输入能力已启用，工具调用和公开摘要能力关闭。Worker 从私有存储读取获准素材，将图片以内联 `image_url` 数据传给 `https://botbot-ai-image-fixture.test:8443/v1/chat/completions`。夹具解码为 sRGB 像素，用 RGB 字节计算 SHA-256，在流式正文回显 `BOTBOT_IMAGE_PIXELS_V1` 和校验值。素材原件继续由会话成员权限保护。本文样本提供普通 PNG 的复测基准。
+
+<img src="screenshots/ai-r2-draft-390.png" width="310" alt="运行中刷新后，文字草稿和选中的 sample.png 都已恢复">
+<img src="screenshots/ai-r2-image-history-390.png" width="310" alt="刷新历史后的两个同名 PNG 和不同的像素校验值">
+
+[390 px 审批卡实测](screenshots/ai-r2-mcp-approval-390.png)
 
 ## 在已存在的 LAN 环境运行
 
@@ -55,6 +62,8 @@ export BOTBOT_AI_EVIDENCE=/tmp/botbot-ai-r2-evidence
 # 从隔离测试环境载入 BOTBOT_AI_ADMIN_EMAIL 和 BOTBOT_AI_ADMIN_PASSWORD
 CHROMIUM_PATH=/usr/bin/chromium pnpm test:e2e tests/e2e/ai-lan.spec.ts
 ```
+
+Chromium 153.0.8010.12 与 Orca 浏览器验证了中文版本下载名。此环境的 Chrome for Testing 159.0.8154.6 在下载事件中给出通用名 `download`，同一响应的 `Content-Disposition`、链接文件名和下载内容均已核对。
 
 ## Assistant UI 开发资源
 
