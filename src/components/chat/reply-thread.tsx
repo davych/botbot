@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { XIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -16,17 +16,19 @@ import { submissionId, useConversationDraft } from "./conversation-inputs";
 import type { ReviewDraft } from "./review-composer";
 import { Thread } from "./thread";
 import { CollaborationDetails } from "./collaboration";
+import { MessageSearch } from "./message-search";
 
 type Props = {
   id: string; mainId: string; channelId: string; channelName: string; actor: { id: string; name: string };
   models: ChatModel[]; unavailableModels: UnavailableModel[]; demo: boolean;
-  focusMessage?: string; onViewLatest: () => void; onOpenMessage: (threadId: string, messageId: string) => void;
+  focusMessage?: string; focusRequest?: number; onViewLatest: () => void;
+  onOpenMessage: (threadId: string, messageId: string, mainThreadId?: string) => void;
   onClose: () => void; onRefresh: () => Promise<void>;
   onPreview: (item: Publication, trigger: HTMLAnchorElement | null, onReference: (item: Publication) => void, review: ReviewAction) => void;
   onReview: () => void;
 };
 
-export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose, focusMessage, onOpenMessage, ...props }: Props) {
+export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose, focusMessage, focusRequest, onOpenMessage, ...props }: Props) {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [error, setError] = useState("");
   const [live, setLive] = useState<ChannelMessage[]>([]);
@@ -34,8 +36,13 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose
   const cursor = useRef(0);
   const requestNumber = useRef(0);
   const lastRead = useRef(0);
+  const readingTarget = useRef({ message: focusMessage });
+  useLayoutEffect(() => { readingTarget.current = { message: focusMessage }; }, [focusMessage]);
   const refresh = useCallback(async (signal?: AbortSignal) => {
+    const target = readingTarget.current;
     const read = ++requestNumber.current;
+    const currentRoute = () => !signal?.aborted && target === readingTarget.current
+      && target.message === focusMessage && read > lastRead.current;
     try {
       const endpoint = "/api/threads/" + encodeURIComponent(id);
       let lostMessage = false;
@@ -47,7 +54,7 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose
         row = await request<ConversationSnapshot>(endpoint, { signal });
         lostMessage = true;
       }
-      if (signal?.aborted || read <= lastRead.current) return;
+      if (!currentRoute()) return;
       if (!row.thread.parentMessageId || row.thread.mainThreadId !== mainId || row.thread.channelId !== channelId) {
         throw new Error("找不到当前频道中的回复线程。");
       }
@@ -56,7 +63,7 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose
       setSnapshot(row);
       setError(lostMessage ? "这条消息已删除或无法查看。" : "");
     } catch (error) {
-      if (!signal?.aborted && read > lastRead.current) {
+      if (currentRoute()) {
         lastRead.current = read;
         setError(message(error));
         if (error instanceof ApiError && [401, 404].includes(error.status)) setSnapshot(undefined);
@@ -65,13 +72,15 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose
   }, [channelId, focusMessage, id, mainId]);
 
   useEffect(() => {
-    heading.current?.focus({ preventScroll: true });
     const controller = new AbortController();
     void Promise.resolve().then(() => refresh(controller.signal));
     return () => controller.abort();
   }, [refresh]);
 
   const ready = Boolean(snapshot);
+  useEffect(() => {
+    if (!ready && !focusMessage) heading.current?.focus({ preventScroll: true });
+  }, [focusMessage, ready]);
   const realtime = useChannelRtc(ready ? channelId : undefined, ready ? id : undefined, {
     onMessage(row) {
       setLive(rows => [...rows.filter(item => item.id !== row.id).slice(-249), row]);
@@ -115,22 +124,29 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose
         {participants?.size ? <p className="truncate text-xs text-muted-foreground"
           title={[...participants.values()].join("、")}>{[...participants.values()].join("、")}</p> : null}
       </div>
-      {snapshot?.collaboration && <CollaborationDetails threadId={id} mainId={mainId} version={snapshot.collaboration.version}
-        bots={snapshot.bots} onNavigate={onOpenMessage} onChanged={async () => { await Promise.all([refresh(), props.onRefresh()]); }} />}
-      <Button type="button" variant="ghost" size="icon" className="max-md:size-11"
-        aria-label="关闭回复线程" onClick={onClose}><XIcon /></Button>
+      <div className="flex shrink-0 items-center gap-1">
+        {ready && <MessageSearch actorId={actor.id} threadId={id} title={channelName + " · 回复线程"}
+          label="搜索回复历史" onOpen={hit => onOpenMessage(hit.threadId, hit.id, mainId)} />}
+        {snapshot?.collaboration && <CollaborationDetails threadId={id} mainId={mainId} version={snapshot.collaboration.version}
+          bots={snapshot.bots} onNavigate={onOpenMessage} onChanged={async () => { await Promise.all([refresh(), props.onRefresh()]); }} />}
+        <Button type="button" variant="ghost" size="icon" className="max-md:size-11"
+          aria-label="关闭回复线程" onClick={onClose}><XIcon /></Button>
+      </div>
     </header>
     {error && <Alert variant="destructive" className="m-3 w-auto">
       <AlertDescription>{error}<Button size="sm" variant="link" onClick={() => void refresh()}>重试</Button></AlertDescription>
     </Alert>}
     {complete ? <ReplyMessages snapshot={complete} actor={actor} channelName={channelName} {...props}
+      focusMessage={complete.focus === focusMessage ? focusMessage : undefined} focusRequest={focusRequest}
       onPacket={realtime.send} reload={refresh} /> : !error && <p role="status" className="p-4 text-sm text-muted-foreground">正在读取回复…</p>}
   </section>;
 }
 
-function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels, demo, onPreview, onReview, onRefresh, reload, onPacket, onViewLatest }: {
+function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels, demo, onPreview, onReview, onRefresh, reload, onPacket,
+  focusMessage, focusRequest, onViewLatest }: {
   snapshot: ConversationSnapshot; reload: () => Promise<void>; onPacket: ReturnType<typeof useChannelRtc>["send"];
-} & Pick<Props, "actor" | "channelName" | "models" | "unavailableModels" | "demo" | "onPreview" | "onReview" | "onRefresh" | "onViewLatest">) {
+} & Pick<Props, "actor" | "channelName" | "models" | "unavailableModels" | "demo" | "onPreview" | "onReview" | "onRefresh"
+  | "focusMessage" | "focusRequest" | "onViewLatest">) {
   const draft = useConversationDraft(actor.id, snapshot.thread.id);
   const composer = useRef<HTMLTextAreaElement>(null);
   const reviewOpener = useRef<HTMLButtonElement>(null);
@@ -150,7 +166,7 @@ function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels
   return <>
     {error && <Alert variant="destructive" className="m-3 w-auto"><AlertDescription>{error}</AlertDescription></Alert>}
     <Thread id={snapshot.thread.id} {...history} variants={snapshot.variants} active={snapshot.active} recent={snapshot.recent}
-      focusMessage={snapshot.focus} onViewLatest={onViewLatest}
+      focusMessage={focusMessage} focusRequest={focusRequest} onViewLatest={onViewLatest}
       actorId={actor.id} actorName={actor.name} botName={channelName} bots={snapshot.bots} channel
       models={models} unavailableModels={unavailableModels} demo={demo} draft={draft} composer={composer}
       messageLabel="回复线程消息" composerPlaceholder="回复线程…" onPacket={onPacket}

@@ -46,13 +46,15 @@ type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: n
   replyReference?: (item: Publication) => void; replyReview?: ReviewAction };
 
 export function Conversation({ snapshot, actor, canManageChannel, bindable, models, unavailableModels, demo, heading, sidebarTrigger, notice,
-  channelName, replyId, replyFocus, onOpenReply, onCloseReply, onOpenMessage, onViewLatest, realtime, syncLabel, draftChat, focusComposer, botChats, onStarted,
+  channelName, replyId, replyFocus, messageFocus, focusRequest, onOpenReply, onCloseReply, onOpenMessage, onViewLatest,
+  realtime, syncLabel, draftChat, focusComposer, botChats, onStarted,
   onRefresh, onRefreshBindable, onReloadError, onLeave }: {
   snapshot: ConversationSnapshot; actor: { id: string; name: string }; canManageChannel: boolean; bindable: BindableBot[];
   models: ChatModel[]; unavailableModels: UnavailableModel[]; demo: boolean;
   heading: Ref<HTMLHeadingElement>; sidebarTrigger: Ref<HTMLButtonElement>; notice?: ReactNode;
   channelName?: string; replyId?: string; onOpenReply: (id: string) => void; onCloseReply: () => void;
-  replyFocus?: string; onOpenMessage: (threadId: string, messageId: string) => void; onViewLatest: () => void;
+  replyFocus?: string; messageFocus?: string; focusRequest?: number;
+  onOpenMessage: (threadId: string, messageId: string, mainThreadId?: string) => void; onViewLatest: () => void;
   realtime?: ReturnType<typeof useChannelRtc>;
   syncLabel?: string;
   draftChat?: boolean; focusComposer?: boolean; botChats?: BotChats; onStarted?: () => Promise<void>;
@@ -173,7 +175,8 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
         </SheetContent>
       </Sheet>}
       {!draftChat && <div className="col-span-full flex shrink-0 flex-wrap items-center justify-end gap-1 px-1 sm:gap-2 md:flex-nowrap md:px-0">
-        <MessageSearch actorId={actor.id} threadId={thread.id} title={title} onOpen={hit => onOpenMessage(hit.threadId, hit.id)} />
+        <MessageSearch actorId={actor.id} threadId={thread.id} title={title}
+          onOpen={hit => onOpenMessage(hit.threadId, hit.id, main ? thread.id : undefined)} />
         {main && bots.length > 0 && <CreateCollaboration threadId={thread.id} bots={bots} onCreated={(id, packet) => {
           if (packet) realtime?.send(packet);
           onOpenReply(id);
@@ -240,7 +243,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     </div>}
     {notice}
       <Thread id={thread.id} {...history} variants={snapshot.variants} archived={Boolean(thread.archivedAt)}
-        focusMessage={snapshot.focus} onViewLatest={onViewLatest}
+        focusMessage={snapshot.focus === messageFocus ? messageFocus : undefined} focusRequest={focusRequest} onViewLatest={onViewLatest}
         active={active} recent={recent} actorId={actor.id} actorName={actor.name}
         botName={snapshot.botName ?? (channel ? title : "演示 Bot")} botId={thread.botId} bots={bots} channel={channel} models={models} unavailableModels={unavailableModels}
         defaultModelId={snapshot.defaultModelId} demo={demo} draft={draft} onPacket={realtime?.send}
@@ -254,7 +257,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
         }} onPreview={openPreview} onReference={reference} />
     </div>
     {thread.channelId && replyId && <ReplyThread key={replyId} id={replyId} channelId={thread.channelId} mainId={thread.id}
-      focusMessage={replyFocus} onViewLatest={onViewLatest} onOpenMessage={onOpenMessage}
+      focusMessage={replyFocus} focusRequest={focusRequest} onViewLatest={onViewLatest} onOpenMessage={onOpenMessage}
       channelName={title} actor={actor} models={models} unavailableModels={unavailableModels} demo={demo}
       onClose={() => {
         closingReply.current = replyId;

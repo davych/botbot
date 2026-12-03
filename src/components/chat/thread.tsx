@@ -65,14 +65,14 @@ function ComposerStatus({ id, label, hint, ready, action }: { id?: string; label
 
 export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarlier, executions, active, recent, actorId, actorName,
   botName, botId, bots, channel, onPacket, onOpenReply, messageLabel = "会话消息", composerPlaceholder,
-  startBotId, onStarted, unavailableBot, composerActions, focusMessage, onViewLatest,
+  startBotId, onStarted, unavailableBot, composerActions, focusMessage, focusRequest, onViewLatest,
   models, unavailableModels = [], defaultModelId, demo, reload, refreshModels, draft,
   composer, onPreview, onReference, review, reviewAction, onCloseReview }: {
   id: string; history: History[]; active: Active[]; recent: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
-  variants?: History[]; archived?: boolean; hasEarlier?: boolean; onLoadEarlier?: () => Promise<void>;
+  variants?: History[]; archived?: boolean; hasEarlier?: boolean; onLoadEarlier?: () => Promise<boolean>;
   executions?: Execution[];
   startBotId?: string; onStarted?: () => Promise<void>; unavailableBot?: boolean; composerActions?: ReactNode;
-  focusMessage?: string; onViewLatest?: () => void;
+  focusMessage?: string; focusRequest?: number; onViewLatest?: () => void;
   models: ChatModel[]; unavailableModels?: UnavailableModel[]; defaultModelId?: string | null; demo: boolean;
   actorName: string; botName: string; botId?: string; reload: () => Promise<void>; refreshModels: () => void;
   onPacket?: (packet: ChannelPacket) => void;
@@ -95,7 +95,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const [failedUploads, setFailedUploads] = useState<{ file: File; id: string; error: string; retry: boolean }[]>([]);
   const uploadInFlight = useRef(false);
   const { viewport, reading, loadingEarlier, loadEarlier, noteScroll, handleScroll, latest, newMessages } =
-    useThreadReading(readingPositionKey(actorId, id), history, focusMessage, hasEarlier, onLoadEarlier);
+    useThreadReading({ key: readingPositionKey(actorId, id), history, focus: focusMessage, focusRequest, hasEarlier, fetchEarlier: onLoadEarlier });
   const followLatest = !focusMessage && !reading;
   const reviewInFlight = useRef(false);
   const { value, sent } = draft;
@@ -210,7 +210,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   }
 
   const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, messageRepository: repository, setMessages: () => {},
-    isRunning: Boolean(current || sending || sendingReview), isDisabled: archived || unavailableBot, hasEarlier, onLoadEarlier, adapters,
+    isRunning: Boolean(current || sending || sendingReview), isDisabled: archived || unavailableBot, hasEarlier, onLoadEarlier: loadEarlier, adapters,
     suggestions: channel ? [] : chatPrompts,
     async onNew(input) {
       const submission = input.runConfig?.custom?.submission as ChatSubmission | undefined;

@@ -59,6 +59,7 @@ export function Workspace() {
   const [space, setSpace] = useState<Space>();
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [unavailableId, setUnavailableId] = useState<string>();
+  const [focusRequest, setFocusRequest] = useState(0);
   const [received, setReceived] = useState<ChannelMessage[]>([]);
   const [workState, setWorkState] = useState<{ actorId: string; items: WorkItem[]; error: string }>();
   const [sync, setSync] = useState<{ id: string; label: string }>();
@@ -66,6 +67,7 @@ export function Workspace() {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const selected = useRef<string | null>(null);
+  const readingTarget = useRef({ id: requestedId, message: focusedMessage });
   const readingReturns = useRef(new Map<string, string>());
   const cursor = useRef(0);
   const requestedRead = useRef(0);
@@ -128,17 +130,20 @@ export function Workspace() {
   }, [actorId, refreshSpace]);
 
   const refreshThread = useCallback(async (id: string, signal?: AbortSignal) => {
+    const target = readingTarget.current;
     const read = ++requestedRead.current;
     const endpoint = "/api/threads/" + id;
+    const currentRoute = () => !signal?.aborted && selected.current === id && target === readingTarget.current
+      && target.id === id && target.message === focusedMessage && read > appliedRead.current;
     let current: ConversationSnapshot;
     try {
       current = await request<ConversationSnapshot>(endpoint + (focusedMessage ? "?message=" + encodeURIComponent(focusedMessage) : ""), { signal });
     } catch (error) {
       if (!focusedMessage || !(error instanceof ApiError) || error.status !== 404) throw error;
       current = await request<ConversationSnapshot>(endpoint, { signal });
-      if (!signal?.aborted && selected.current === id) setError("这条消息已删除或无法查看。已返回当前会话。");
+      if (currentRoute()) setError("这条消息已删除或无法查看。已返回当前会话。");
     }
-    if (!signal?.aborted && selected.current === id && read > appliedRead.current) {
+    if (currentRoute()) {
       appliedRead.current = read;
       cursor.current = Math.max(cursor.current, current.channelCursor);
       setUnavailableId(previous => previous === id ? undefined : previous);
@@ -225,6 +230,10 @@ export function Workspace() {
     selected.current = requestedId;
     cursor.current = 0;
   }, [actorId, requestedId]);
+
+  useLayoutEffect(() => {
+    readingTarget.current = { id: requestedId, message: focusedMessage };
+  }, [actorId, focusedMessage, requestedId]);
 
   useEffect(() => {
     if (!authenticated || !requestedId) return;
@@ -360,9 +369,12 @@ export function Workspace() {
       else { navigate(); router.replace("/?view=bots", { scroll: false }); }
     } else await refreshThread(id);
   }
-  function openMessage(threadId: string, messageId: string) {
+  function openMessage(threadId: string, messageId: string, mainThreadId?: string) {
+    shouldFocus.current = false;
     setError("");
-    const primary = requested && requestedReply === threadId ? threadHref(requested) + "&reply=" + encodeURIComponent(threadId) : threadHref(threadId);
+    const parent = mainThreadId ?? (requestedReply === threadId ? requested : null);
+    const primary = parent && parent !== threadId ? threadHref(parent) + "&reply=" + encodeURIComponent(threadId) : threadHref(threadId);
+    if ((requestedReply ?? requested) === threadId && requestedMessage === messageId) setFocusRequest(current => current + 1);
     router.push(primary + "&message=" + encodeURIComponent(messageId), { scroll: false });
   }
   function viewLatest() {
@@ -435,6 +447,7 @@ export function Workspace() {
         channelName={space.channels.find(channel => channel.id === channelId)?.name}
         replyId={threadId === mainId ? requestedReply ?? undefined : undefined}
         replyFocus={requestedReply && requestedMessage ? requestedMessage : undefined}
+        messageFocus={focusedMessage ?? undefined} focusRequest={focusRequest}
         onOpenMessage={openMessage} onViewLatest={viewLatest}
         onOpenReply={openReply}
         onCloseReply={() => router.replace(threadHref(displayed.thread.id), { scroll: false })}

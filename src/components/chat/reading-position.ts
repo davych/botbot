@@ -31,9 +31,12 @@ function savePosition(key: string, position?: ReadingPosition) {
   } catch { /* The browser can restrict storage. */ }
 }
 
+function messageNode(view: HTMLElement, id?: string) {
+  return id ? view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`) : null;
+}
+
 function messageAtOffset(view: HTMLElement, position: ReadingPosition) {
-  if (!position.messageId) return false;
-  const node = view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(position.messageId)}"]`);
+  const node = messageNode(view, position.messageId);
   if (!node) return false;
   const offset = Math.max(-node.offsetHeight + 1, position.offset ?? 0);
   view.scrollTop += node.getBoundingClientRect().top - view.getBoundingClientRect().top - offset;
@@ -52,7 +55,31 @@ function visiblePosition(view: HTMLElement, history: History[], seenThrough: num
   return { top: view.scrollTop, seenThrough };
 }
 
-export function useThreadReading(key: string, history: History[], focus?: string, hasEarlier?: boolean, fetchEarlier?: () => Promise<void>) {
+function whenMessageMounted(view: HTMLElement, id: string, apply: (node: HTMLElement) => void) {
+  let frame: number | undefined;
+  const schedule = () => {
+    if (frame !== undefined || !messageNode(view, id)) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      const node = messageNode(view, id);
+      if (!node) return;
+      observer.disconnect();
+      apply(node);
+    });
+  };
+  const observer = new MutationObserver(schedule);
+  observer.observe(view, { childList: true, subtree: true });
+  schedule();
+  return () => {
+    observer.disconnect();
+    if (frame !== undefined) cancelAnimationFrame(frame);
+  };
+}
+
+export function useThreadReading({ key, history, focus, focusRequest, hasEarlier, fetchEarlier }: {
+  key: string; history: History[]; focus?: string; focusRequest?: number; hasEarlier?: boolean;
+  fetchEarlier?: () => Promise<boolean>;
+}) {
   const viewport = useRef<HTMLDivElement>(null);
   const [saved] = useState(() => readPosition(key));
   const [reading, setReading] = useState(Boolean(saved));
@@ -71,13 +98,9 @@ export function useThreadReading(key: string, history: History[], focus?: string
   useLayoutEffect(() => {
     const view = viewport.current;
     if (!view) return;
+    if (previousFocus.current !== focus) prepend.current = null;
     if (previousFocus.current && !focus) restore.current = reader.current;
     previousFocus.current = focus;
-    if (prepend.current && prepend.current.firstId !== first?.id) {
-      gestureUntil.current = 0;
-      messageAtOffset(view, prepend.current.position);
-      prepend.current = null;
-    }
     const position = restore.current;
     if (focus || !position) return;
     if (position.seq && first?.seq && position.seq < first.seq && hasEarlier && fetchEarlier) {
@@ -92,13 +115,24 @@ export function useThreadReading(key: string, history: History[], focus?: string
       if (!messageAtOffset(view, position)) view.scrollTop = position.top;
       restore.current = undefined;
     };
-    if (!position.messageId || view.querySelector(`[data-message-id="${CSS.escape(position.messageId)}"]`)) apply();
-    else {
-      // Assistant UI can mount its message nodes after the viewport's layout effect.
-      const frame = requestAnimationFrame(apply);
-      return () => cancelAnimationFrame(frame);
-    }
-  }, [fetchEarlier, first, focus, hasEarlier]);
+    if (!position.messageId || messageNode(view, position.messageId)) apply();
+    else if (history.some(row => row.id === position.messageId)) return whenMessageMounted(view, position.messageId, apply);
+    else apply();
+  }, [fetchEarlier, first, focus, hasEarlier, history]);
+
+  useLayoutEffect(() => {
+    const view = viewport.current;
+    const pending = prepend.current;
+    if (!view || !pending || !first || (pending.firstId === first.id && hasEarlier)) return;
+    // The message list mounts through Assistant UI. Wait for the new first
+    // message and the final layout, including removal of the history button.
+    return whenMessageMounted(view, first.id, () => {
+      if (prepend.current !== pending) return;
+      gestureUntil.current = 0;
+      messageAtOffset(view, pending.position);
+      prepend.current = null;
+    });
+  }, [first, hasEarlier]);
 
   useEffect(() => {
     const view = viewport.current;
@@ -109,17 +143,18 @@ export function useThreadReading(key: string, history: History[], focus?: string
       const frame = requestAnimationFrame(() => { view.scrollTop = view.scrollHeight; });
       return () => cancelAnimationFrame(frame);
     }
-    const node = view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(focus)}"]`);
-    if (!node) return;
-    const frame = requestAnimationFrame(() => {
+    let matched: HTMLElement | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancel = whenMessageMounted(view, focus, node => {
+      matched = node;
       gestureUntil.current = 0;
-      node.scrollIntoView({ block: "center" });
+      node.scrollIntoView({ block: "center", behavior: "instant" });
       node.focus({ preventScroll: true });
       node.dataset.searchHit = "true";
+      timer = setTimeout(() => { delete node.dataset.searchHit; }, 2500);
     });
-    const timer = setTimeout(() => { delete node.dataset.searchHit; }, 2500);
-    return () => { cancelAnimationFrame(frame); clearTimeout(timer); delete node.dataset.searchHit; };
-  }, [focus]);
+    return () => { cancel(); clearTimeout(timer); if (matched) delete matched.dataset.searchHit; };
+  }, [focus, focusRequest]);
 
   function noteScroll(duration = 350) {
     gestureUntil.current = performance.now() + duration;
@@ -128,24 +163,32 @@ export function useThreadReading(key: string, history: History[], focus?: string
   async function loadEarlier() {
     const view = viewport.current;
     if (!view || !hasEarlier || !fetchEarlier || loadingEarlier || prepend.current) return;
-    const position = visiblePosition(view, history, lastSeen);
-    prepend.current = { firstId: first?.id, position };
-    setLoadingEarlier(true);
-    try { await fetchEarlier(); }
-    finally {
-      setLoadingEarlier(false);
-      requestAnimationFrame(() => { prepend.current = null; });
+    const seenThrough = reading ? lastSeen : newest;
+    const position = visiblePosition(view, history, seenThrough);
+    if (!focus) {
+      setReading(true);
+      setLastSeen(seenThrough);
+      restore.current = undefined;
+      reader.current = position;
+      savePosition(key, position);
     }
+    const pending = { firstId: first?.id, position };
+    prepend.current = pending;
+    setLoadingEarlier(true);
+    try {
+      if (!await fetchEarlier() && prepend.current === pending) prepend.current = null;
+    } finally { setLoadingEarlier(false); }
   }
 
   function handleScroll(view: HTMLDivElement) {
-    if (!view.clientHeight || performance.now() > gestureUntil.current) return;
+    if (focus || !view.clientHeight || performance.now() > gestureUntil.current) return;
     const away = view.scrollHeight - view.scrollTop - view.clientHeight >= 40;
     setReading(away);
-    if (focus) return;
     const seenThrough = reading && away ? lastSeen : newest;
     setLastSeen(seenThrough);
     reader.current = away ? visiblePosition(view, history, seenThrough) : undefined;
+    if (prepend.current && reader.current) prepend.current.position = reader.current;
+    else if (!away) prepend.current = null;
     restore.current = undefined;
     savePosition(key, reader.current);
     if (away && view.scrollTop < 20) void loadEarlier();
@@ -153,6 +196,7 @@ export function useThreadReading(key: string, history: History[], focus?: string
 
   function latest(onViewLatest?: () => void) {
     reader.current = restore.current = undefined;
+    prepend.current = null;
     gestureUntil.current = 0;
     savePosition(key);
     setReading(false);

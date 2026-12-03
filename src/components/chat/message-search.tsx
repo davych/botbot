@@ -20,8 +20,8 @@ function useSearchTerm(key: string) {
   } };
 }
 
-export function MessageSearch({ actorId, threadId, title, onOpen }: {
-  actorId: string; threadId: string; title: string; onOpen: (hit: MessageSearchHit) => void;
+export function MessageSearch({ actorId, threadId, title, label = "搜索历史", onOpen }: {
+  actorId: string; threadId: string; title: string; label?: string; onOpen: (hit: MessageSearchHit) => void;
 }) {
   const { query, update } = useSearchTerm(`botbot.search.${actorId}.${threadId}`);
   const [open, setOpen] = useState(false);
@@ -47,12 +47,12 @@ export function MessageSearch({ actorId, threadId, title, onOpen }: {
 
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild>
-      <Button type="button" size="icon" variant="ghost" className="max-md:size-11" aria-label="搜索历史" title="搜索历史"><SearchIcon /></Button>
+      <Button type="button" size="icon" variant="ghost" className="max-md:size-11" aria-label={label} title={label}><SearchIcon /></Button>
     </DialogTrigger>
     <DialogContent onOpenAutoFocus={event => { event.preventDefault(); input.current?.focus(); }}
       onCloseAutoFocus={event => { if (selecting.current) event.preventDefault(); selecting.current = false; }}
       className="grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden">
-      <DialogHeader><DialogTitle>搜索历史</DialogTitle><DialogDescription>{title}</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{label}</DialogTitle><DialogDescription>{title}</DialogDescription></DialogHeader>
       <div className="grid gap-2">
         <Label htmlFor={`message-search-${threadId}`}>消息或会话标题</Label>
         <Input id={`message-search-${threadId}`} type="search" value={query} maxLength={120} ref={input}
