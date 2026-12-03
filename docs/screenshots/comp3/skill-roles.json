@@ -1,0 +1,10 @@
+{
+  "publicVisibleToTwoAccounts": true,
+  "adminRemoved": true,
+  "customScope": true,
+  "unauthorized": [
+    404,
+    403
+  ],
+  "runtimeMarker": "BOTBOT_AI_SKILL_V2"
+}

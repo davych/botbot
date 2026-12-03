@@ -1,0 +1,15 @@
+{
+  "reported": [
+    35,
+    8
+  ],
+  "estimated": [
+    8,
+    5
+  ],
+  "missing": [
+    "missing",
+    "missing"
+  ],
+  "authLogOnlyApprovedCategory": true
+}

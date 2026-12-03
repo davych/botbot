@@ -1,0 +1,34 @@
+[
+  {
+    "versionId": "69957b41-8f86-4169-95cf-0ce3d2db000d",
+    "title": "15 人读书会执行方案",
+    "storedContentType": "application/json",
+    "instance": "MinIO",
+    "bytes": 921,
+    "sha256": "226511b14c37e312fca6b23e5f9430ad5e047931ef6313ef793df41d55023d50"
+  },
+  {
+    "versionId": "c426ac8d-a736-4593-a0eb-04c79f4eb201",
+    "title": "15 人读书会执行方案",
+    "storedContentType": "application/json",
+    "instance": "MinIO",
+    "bytes": 1148,
+    "sha256": "4c8f7e772de147edadc32264bff85c9861c2fefc9048e5de35a644e700a75a20"
+  },
+  {
+    "versionId": "bc7dbf59-32b0-474b-b6bd-964f00e0528b",
+    "title": "15 人读书会名单与预算",
+    "storedContentType": "application/json",
+    "instance": "MinIO",
+    "bytes": 1042,
+    "sha256": "a718f4695433153287502c65b4c59ba3876c56a70f5fc1085d226f8a8f988147"
+  },
+  {
+    "versionId": "1dc39ece-6d78-4e2e-a5ae-48312a815416",
+    "title": "15 人读书会现场简报",
+    "storedContentType": "application/json",
+    "instance": "MinIO",
+    "bytes": 588,
+    "sha256": "1fb2bf85dd0f2015f217b4a8bf9d8e5a048e67b18b454dfc38bca731b53ad886"
+  }
+]

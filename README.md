@@ -231,6 +231,10 @@ BOTBOT_TEST_URL=http://localhost:5300 pnpm test:e2e
 
 竞品升级第二批发布了频道历史搜索、发送回执和 Bot 协作任务。[第二批验收、对照案例与实拍](docs/competitive-round-2.md)
 
+私聊读位与失效链接、历史搜索与分页、窄屏 Bot 身份和四 Bot 文件交付分别有固定 LAN 回归记录。[私聊导航与受控审批](docs/chat-navigation-fixes.md) · [频道历史与窄屏 Bot](docs/history-navigation-fixes.md) · [四 Bot 回执与文件恢复](docs/collaboration-receipts-qa.md)
+
+竞品升级第三批覆盖产物列表、版本比较、原请求定位和按权限取回文件。用 15 人读书会案例核对实际下载、金额和权限。[第三批验收、实拍与复测步骤](docs/competitive-round-3.md)
+
 第 2 轮 LAN 实测截图来自 `pS5c4QFU46LAjigciz1or` 构建。新建隔离 Bot 私聊后选公开摘要模型，发送 `/ai-fixture summary`，可复测 390 px 的流式正文和可展开摘要。审批图来自同一构建的真实 HTTPS MCP。
 
 <img src="docs/screenshots/ai-r2-summary-390.png" width="300" alt="390 px 私聊中，公开推理摘要和正文首段正在输出">

@@ -1,0 +1,49 @@
+{
+  "verifiedAt": "2026-12-03T18:45:11+00:00",
+  "lan": {
+    "address": "http://192.168.2.128:3000/",
+    "nextBuild": "wKiqmx1hoEAFWbZ6gBKTE",
+    "webRevision": "1ffc26a6f52bd9dc68b817ec35b395477932cb39",
+    "workerRevision": "9d731ff6ec3201a823b15a9ff53edf1aef3dcb5c"
+  },
+  "toolchain": {
+    "node": "24.23.0",
+    "chromium": "155.0.8059.84",
+    "build": "passed",
+    "typecheck": "passed",
+    "eslint": "passed",
+    "impeccableFindings": 0
+  },
+  "vitest": {
+    "passed": 20,
+    "optInSkipped": 5
+  },
+  "playwright": {
+    "passed": 14,
+    "caseGroups": {
+      "AG-UI approval, cancellation and replay": 1,
+      "Bot Chat and channel Composer": 3,
+      "DataChannel and channel deletion": 1,
+      "Composer interaction and branches": 1,
+      "Channel history and pagination": 1,
+      "MCP discovery and reconnect": 1,
+      "Private routing and reading position": 2,
+      "Artifact preview and downloads": 1,
+      "Slide overflow repair": 1,
+      "Bot Skill management and Chat archiving": 2
+    },
+    "groupedEnvironment": "Isolated production builds and loopback allowlisted fixtures"
+  },
+  "independentlyPassedEarlier": [
+    "ISSUE-028",
+    "ISSUE-030",
+    "ISSUE-031"
+  ],
+  "latestDeveloperChecks": [
+    "DataChannel",
+    "dual-account artifact retrieval",
+    "390px",
+    "desktop title",
+    "authorized deletion"
+  ]
+}

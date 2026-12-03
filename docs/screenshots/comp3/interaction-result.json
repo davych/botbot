@@ -1,0 +1,36 @@
+{
+  "dock": {
+    "before": -362,
+    "docked": -362,
+    "restored": -362
+  },
+  "screens": [
+    {
+      "width": 390,
+      "height": 545,
+      "documentWidth": 390,
+      "ratio": 1,
+      "reducedMotion": true
+    },
+    {
+      "width": 320,
+      "height": 545,
+      "documentWidth": 320,
+      "ratio": 1,
+      "reducedMotion": true
+    },
+    {
+      "width": 720,
+      "height": 450,
+      "documentWidth": 720,
+      "ratio": 2,
+      "reducedMotion": true
+    }
+  ],
+  "keyboard": {
+    "tabsToApproval": 2,
+    "tabsToDecline": 2
+  },
+  "used": "输入\n实际 34,607\n输出\n实际 582",
+  "reducedMotion": true
+}
