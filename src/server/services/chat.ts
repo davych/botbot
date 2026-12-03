@@ -41,7 +41,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     const selected = channelId ? await Promise.all([...new Set(input.botIds ?? [])].map(id => channelBot(tx, channelId, id)))
       : [thread.botId ? await privateBot(tx, who.id, thread.botId) : null];
     const choice = input.providerSelection;
-    if (choice && !selected.length) throw new HttpError(400, "请先 @ 要使用此 Provider 的 Bot。");
+    if (choice && !selected.length) throw new HttpError(400, "请先 @ 要使用该模型的 Bot。");
     const override = choice && await resolveModel(choice.modelProfileId, tx, choice.providerId);
     const [message] = await tx.insert(messages).values({
       threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
@@ -73,6 +73,10 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
 export async function snapshot(actorId: string, threadId: string) {
   return db.transaction(async tx => {
     const thread = await requireThread(actorId, threadId, tx);
+    const defaultBot = thread.botId ? await privateBot(tx, actorId, thread.botId).catch(error => {
+      if (error instanceof HttpError && error.status === 404) return undefined;
+      throw error;
+    }) : undefined;
     const history = (await tx.select().from(messages).where(eq(messages.threadId, threadId)).orderBy(desc(messages.seq)).limit(250)).reverse();
     const active = await tx.select({
       id: tasks.id, state: tasks.state, actorId: tasks.actorId, detail: tasks.detail,
@@ -97,7 +101,7 @@ export async function snapshot(actorId: string, threadId: string) {
     const tools = replies.length ? await tx.select({ taskId: toolCalls.taskId, id: toolCalls.id, name: toolCalls.name })
       .from(toolCalls).where(and(inArray(toolCalls.taskId, replies), eq(toolCalls.state, "succeeded"))) : [];
     const items = await listArtifacts(actorId, threadId, tx);
-    return { thread, history: history.map(row => ({
+    return { thread, defaultModelId: defaultBot?.version.modelId, history: history.map(row => ({
       ...row, publication: published.find(item => item.taskId === row.replyTaskId),
       toolSummaries: tools.filter(tool => tool.taskId === row.replyTaskId && !isArtifactTool(tool.name)).map(tool => ({
         id: tool.id, name: tool.name === "record_task_note" ? "整理需求" : tool.name.split("_").slice(2).join("_") || tool.name,

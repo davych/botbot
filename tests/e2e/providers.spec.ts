@@ -7,7 +7,7 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 import { adminContext, register } from "./fixtures";
 
 const gateway = { name: "演示兼容网关", path: "/gateway/v1", key: "fixture-gateway-key", model: "gateway-chat", label: "通用对话", answer: "演示兼容网关已收到消息。" };
-const deepseek = { name: "DeepSeek 示例", path: "/deepseek", key: "fixture-deepseek-key", model: "deepseek-flash", label: "Flash", answer: "DeepSeek 测试端已收到消息。" };
+const deepseek = { name: "DeepSeek 示例", path: "/deepseek", key: "fixture-deepseek-key", model: "deepseek-flash", label: "DeepSeek Flash", answer: "DeepSeek 测试端已收到消息。" };
 
 async function create(request: APIRequestContext, path: string, data: object, status = 201) {
   const response = await request.post(path, { data });
@@ -101,6 +101,9 @@ test("administrators open two configured routes and members select a real route 
       name: "未开放连接", kind: "openai", endpoint: "https://disabled.example.test/v1", apiKey: "fixture-hidden-key", enabled: false,
     });
     const hiddenModel = await create(admin.request, "/api/admin/models", { name: "未开放模型", providerId: hidden.id, modelId: "hidden-chat", capabilities: {} });
+    const sameNamed = await create(admin.request, "/api/admin/models", {
+      name: deepseek.label, providerId: routeA.providerId, modelId: gateway.model, capabilities: { tools: true },
+    });
     const workspace = await (await context.request.get("/api/workspace")).json();
     expect(workspace.models.find((item: { id: string }) => item.id === routeA.modelProfileId)).toEqual({
       id: routeA.modelProfileId, providerId: routeA.providerId, name: gateway.label, provider: gateway.name,
@@ -127,30 +130,64 @@ test("administrators open two configured routes and members select a real route 
     }
     expect((await (await context.request.get(sendPath)).json()).history).toHaveLength(0);
 
+    // Render just this run's fixtures so older demo records do not affect the menu or capture.
+    const fixtureIds = new Set([routeA.modelProfileId, routeB.modelProfileId, sameNamed.id]);
+    let showModels = true;
+    await page.route("**/api/workspace", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      await route.fulfill({ response, json: {
+        ...data, models: showModels ? data.models.filter((item: { id: string }) => fixtureIds.has(item.id)) : [],
+      } });
+    });
     await page.goto(threadPath);
-    const select = page.getByRole("combobox", { name: "Provider", exact: true });
-    await expect(select).toHaveValue("");
+    const switchModel = page.getByRole("button", { name: /^切换模型/ });
+    const menu = page.getByRole("menu");
+    const defaultModel = menu.getByRole("menuitemradio", { name: "Bot 默认", exact: true });
+    const deepseekModel = menu.getByRole("menuitemradio", { name: `${deepseek.label} ${deepseek.name}`, exact: true });
+    await expect(switchModel).toHaveText(gateway.label);
+    await switchModel.press("ArrowDown");
+    await expect(defaultModel).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemradio", { name: gateway.label, exact: true })).toBeVisible();
+    await expect(menu.getByRole("menuitemradio", { name: `${deepseek.label} ${gateway.name}`, exact: true })).toBeVisible();
+    await expect(deepseekModel).toBeVisible();
+    await expect(menu).not.toContainText(/Provider|未开放模型/);
+    await page.keyboard.press("Escape");
+    await expect(switchModel).toBeFocused();
     await send(page, "请确认场地安排。");
     await expect(page.getByText(gateway.answer, { exact: true })).toBeVisible();
     expect(seen.at(-1)?.path).toBe(gateway.path + "/chat/completions");
-    await select.selectOption(routeB.modelProfileId);
+    await switchModel.click();
+    await deepseekModel.click();
+    await expect(switchModel).toHaveText(deepseek.label);
     await send(page, "再确认宣传计划。");
     await expect(page.getByText(deepseek.answer, { exact: true })).toBeVisible();
     expect(seen.at(-1)).toMatchObject({ path: deepseek.path + "/chat/completions", model: "deepseek-flash", thinking: { type: "disabled" } });
     await page.setViewportSize({ width: 390, height: 844 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    await expect(select).toBeInViewport();
+    await expect(switchModel).toBeInViewport();
     await expect(page.getByRole("button", { name: "发送", exact: true })).toBeInViewport();
+    await switchModel.click();
+    await expect(deepseekModel).toHaveAttribute("aria-checked", "true");
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     if (directory) await page.screenshot({ path: join(directory, "providers-chat-mobile.png"), animations: "disabled" });
+    await defaultModel.click();
+    await expect(switchModel).toHaveText(gateway.label);
+    await send(page, "确认活动通知已准备好。");
+    await expect(page.getByText(gateway.answer, { exact: true })).toHaveCount(2);
+    expect(seen.at(-1)?.path).toBe(gateway.path + "/chat/completions");
+    await switchModel.click();
+    await deepseekModel.click();
     await page.reload();
-    await expect(select).toHaveValue("");
+    await expect(switchModel).toHaveText(gateway.label);
     await expect(page.getByText(deepseek.answer, { exact: true })).toBeVisible();
-    await select.selectOption(routeB.modelProfileId);
+    await switchModel.click();
+    await deepseekModel.click();
     await create(admin.request, "/api/admin/models", {
       id: routeB.modelProfileId, providerId: routeB.providerId, name: deepseek.label, modelId: deepseek.model, enabled: false, capabilities: { tools: true },
     });
     await send(page, "保留这段待发文字。");
-    await expect(page.getByRole("alert").filter({ hasText: "请选择其他 Provider 或 Bot 默认" })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "请选择其他模型或切回 Bot 默认" })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "消息", exact: true })).toHaveValue("保留这段待发文字。");
     await create(admin.request, "/api/admin/models", {
       id: routeB.modelProfileId, providerId: routeB.providerId, name: deepseek.label, modelId: deepseek.model, capabilities: { tools: true },
@@ -159,8 +196,10 @@ test("administrators open two configured routes and members select a real route 
     const channel = await create(context.request, "/api/channels", { name: "演示筹备频道" });
     await create(context.request, "/api/channels/" + channel.id, { action: "bind", botId: bot.id }, 200);
     await page.goto("/?thread=" + channel.threadId);
-    await expect(select).toHaveValue("");
-    await select.selectOption(routeB.modelProfileId);
+    await expect(switchModel).toHaveText("Bot 默认");
+    await switchModel.click();
+    await expect(menu.getByText("仅在 @Bot 时生效", { exact: true })).toBeVisible();
+    await deepseekModel.click();
     const before = seen.length;
     await send(page, "这是给频道成员的消息。");
     await expect(page.getByText("这是给频道成员的消息。", { exact: true })).toHaveCount(1);
@@ -172,8 +211,15 @@ test("administrators open two configured routes and members select a real route 
     await expect(page.getByText(deepseek.answer, { exact: true })).toBeVisible();
     expect(seen.at(-1)).toMatchObject({ path: deepseek.path + "/chat/completions", text: expect.stringContaining("@演示助手") });
     await page.goto(threadPath);
-    await expect(select).toHaveValue("");
-    await expect(page.getByText(gateway.answer, { exact: true })).toBeVisible();
+    await expect(switchModel).toHaveText(gateway.label);
+    await expect(page.getByText(gateway.answer, { exact: true })).toHaveCount(2);
+
+    showModels = false;
+    await page.reload();
+    await expect(switchModel).toHaveText("Bot 默认");
+    await switchModel.click();
+    await expect(menu.getByText("暂无可选模型", { exact: true })).toBeVisible();
+    await expect(defaultModel).toHaveAttribute("aria-checked", "true");
   } finally {
     await admin.close();
     server.closeAllConnections();

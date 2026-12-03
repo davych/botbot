@@ -7,13 +7,13 @@ import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
 import { ActivityIcon, BotIcon, CornerDownLeftIcon, SquareIcon, WrenchIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { Toggle } from "@/components/ui/toggle";
 import type { ChannelBot } from "../channels";
 import type { TaskOptions } from "@/shared/contracts/chat";
 import type { ModelChoice } from "@/shared/contracts/config";
+import { chatErrorText } from "./chat-error";
+import { ModelSwitcher } from "./model-switcher";
 import { PlatformAgUiAgent } from "./platform-agent";
 import { PreviewLink, type Publication } from "./details";
 export type History = {
@@ -55,10 +55,10 @@ function SyncHistory({ runtime, initial, history }: { runtime: AssistantRuntime;
   return null;
 }
 
-export function Thread({ id, history, active, actorId, actorName, botName, bots, channel, models, modelChoice, onModelChoice, reload, options,
+export function Thread({ id, history, active, actorId, actorName, botName, bots, channel, models, defaultModelName, modelChoice, onModelChoice, reload, options,
   onSubmitted, extras, composer, onPreview, onReference }: {
   id: string; history: History[]; active: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
-  models: ModelChoice[]; modelChoice?: ModelChoice; onModelChoice: (choice?: ModelChoice) => void;
+  models: ModelChoice[]; defaultModelName?: string; modelChoice?: ModelChoice; onModelChoice: (choice?: ModelChoice) => void;
   actorName: string; botName: string; reload: () => void; options?: TaskOptions; onSubmitted: () => void; extras?: ReactNode;
   composer: Ref<HTMLTextAreaElement>; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void;
   onReference: (item: Publication) => void;
@@ -133,7 +133,7 @@ export function Thread({ id, history, active, actorId, actorName, botName, bots,
           </div>
         </ThreadPrimitive.Viewport>
         <footer className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 pt-2 pb-4 sm:px-6 sm:pb-5">
-          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+          {error && <Alert variant="destructive"><AlertDescription>{chatErrorText(error)}</AlertDescription></Alert>}
           {current && (activity || reconnecting) && <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/45 px-2.5 py-1.5 text-sm">
             <span role="status" className="flex items-center gap-2">
               <ActivityIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -146,20 +146,11 @@ export function Thread({ id, history, active, actorId, actorName, botName, bots,
           <ComposerPrimitive.Root className="grid min-w-0 gap-2 rounded-lg border bg-background p-2.5 focus-within:border-ring">
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
               {extras}
-              {(models.length > 0 || modelChoice) && (!channel || bots.length > 0) &&
-                <Label className="ml-auto min-w-0 flex-1 justify-end text-xs text-muted-foreground [&>span]:min-w-0"
-                  title={channel ? "此选择用于本频道发送的 @Bot 消息" : "为当前会话选择 Provider 和模型"}>
-                  Provider
-                  <NativeSelect size="sm" value={modelChoice?.id ?? ""} className="max-w-[min(16rem,61vw)] truncate max-md:h-11!"
-                    onChange={event => {
-                      setError("");
-                      onModelChoice(models.find(model => model.id === event.target.value));
-                    }}>
-                    <option value="">Bot 默认</option>
-                    {modelChoice && !models.some(model => model.id === modelChoice.id) && <option value={modelChoice.id} disabled>所选 Provider 已不可用</option>}
-                    {models.map(model => <option key={model.id} value={model.id}>{model.provider} · {model.name}</option>)}
-                  </NativeSelect>
-                </Label>}
+              {(!channel || bots.length > 0) && <ModelSwitcher models={models} defaultModelName={defaultModelName}
+                choice={modelChoice} channel={channel} onChange={choice => {
+                  setError("");
+                  onModelChoice(choice);
+                }} />}
             </div>
             {channel && bots.length > 0 && <div className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto p-1" role="group" aria-label="选择要调用的 Bot">
               {bots.map(bot => <Toggle type="button" variant="outline" size="sm" className="max-w-full max-md:min-h-10"

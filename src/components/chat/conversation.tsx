@@ -17,16 +17,17 @@ import type { ModelChoice } from "@/shared/contracts/config";
 
 export type ConversationSnapshot = {
   thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string };
+  defaultModelId?: string | null;
   history: History[]; active: Active[]; recent: Active[]; artifacts: (Publication & { kind: ArtifactKind })[];
   channelCursor: number; bots: ChannelBot[];
 };
 
 type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: number };
 
-export function Conversation({ snapshot, actor, bindable, models, heading, sidebarTrigger, notice, options, extras,
+export function Conversation({ snapshot, actor, bindable, models, demo, heading, sidebarTrigger, notice, options, extras,
   onReference, onSubmitted, onRefresh, onReloadError, onLeave }: {
   snapshot: ConversationSnapshot; actor: { id: string; name: string }; bindable: { id: string; name: string }[];
-  models: ModelChoice[];
+  models: ModelChoice[]; demo: boolean;
   heading: Ref<HTMLHeadingElement>; sidebarTrigger: Ref<HTMLButtonElement>; notice?: ReactNode;
   options?: TaskOptions; extras: ReactNode; onReference: (item: Publication) => void; onSubmitted: () => void;
   onRefresh: () => Promise<void>; onReloadError: (error: unknown) => void; onLeave: () => void;
@@ -42,6 +43,8 @@ export function Conversation({ snapshot, actor, bindable, models, heading, sideb
   const opener = useRef<HTMLElement | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const channel = thread.kind === "channel";
+  const defaultModelName = snapshot.defaultModelId === null && demo ? "确定性演示模型"
+    : models.find(model => model.id === snapshot.defaultModelId)?.name;
   const Icon = channel ? HashIcon : BotIcon;
   const SettingsIcon = channel ? Settings2Icon : UserRoundIcon;
   const settingsLabel = channel ? "频道设置" : "个人记忆";
@@ -129,7 +132,7 @@ export function Conversation({ snapshot, actor, bindable, models, heading, sideb
     {notice}
     <div ref={body} className="flex min-h-0 min-w-0 flex-1">
       <Thread key={generation} id={thread.id} history={history} active={active} actorId={actor.id} actorName={actor.name}
-        botName={thread.name} bots={bots} channel={channel} models={models} modelChoice={modelChoice} onModelChoice={setModelChoice}
+        botName={thread.name} bots={bots} channel={channel} models={models} defaultModelName={defaultModelName} modelChoice={modelChoice} onModelChoice={setModelChoice}
         options={options} onSubmitted={onSubmitted} composer={composer}
         reload={() => void onRefresh().catch(onReloadError)} onPreview={openPreview} onReference={reference} extras={extras} />
       {panel?.kind === "list" && <ArtifactPane docked={docked} title="产物" subtitle={thread.name}

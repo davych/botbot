@@ -4,6 +4,7 @@ import { useRef } from "react";
 import { artifactHref, artifactTypes } from "@/components/artifacts/links";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { chatErrorText } from "./chat-error";
 import type { Active } from "./thread";
 import { Approvals } from "./approvals";
 import { DraftChecks } from "./draft-checks";
@@ -59,7 +60,7 @@ export function ThreadDetails({ active, recent, actorId, onResolved }: {
     <section className="grid gap-2">
       <h3 className="font-semibold">近期任务</h3>
       {recent.length > 0 ? <ul className="divide-y">{recent.slice(0, 5).map(task => <li key={task.id} className="grid gap-2 py-2">
-        <TaskBadge state={task.state} />{task.detail && <p className="muted wrap-anywhere">{task.detail}</p>}
+        <TaskBadge state={task.state} />{task.detail && <p className="muted wrap-anywhere">{chatErrorText(task.detail)}</p>}
         {task.state === "needs_attention" && task.actorId === actorId && <DraftChecks taskId={task.id} />}
       </li>)}</ul> : <p className="muted">暂无任务。</p>}
     </section>

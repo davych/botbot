@@ -87,7 +87,7 @@ export async function resolveModel(profileId: string, database: typeof db | Tran
     .innerJoin(providerConnections, eq(providerConnections.id, modelProfiles.providerId))
     .innerJoin(providerVersions, eq(providerVersions.id, providerConnections.currentId))
     .where(and(eq(modelProfiles.id, profileId), enabledModels, providerId ? and(eq(providerConnections.id, providerId), chatCapabilities) : undefined));
-  if (!result) throw new HttpError(409, providerId ? "所选 Provider 或模型已不可用。请选择其他 Provider 或 Bot 默认。" : "所选模型已停用。");
+  if (!result) throw new HttpError(409, providerId ? "所选模型已不可用。请选择其他模型或切回 Bot 默认。" : "所选模型已停用。");
   return result;
 }
 
