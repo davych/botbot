@@ -16,9 +16,19 @@ if (httpsPreview && (httpsOrigin?.protocol !== "https:" || httpsOrigin.origin !=
   throw new Error("BOTBOT_CODEX_HTTPS_ORIGIN must be an exact HTTPS origin.");
 }
 
+const authStatusCodes = new Set(["BAD_REQUEST", "UNAUTHORIZED", "FORBIDDEN", "TOO_MANY_REQUESTS", "INTERNAL_SERVER_ERROR"]);
 const options = {
   database: drizzleAdapter(db, { provider: "pg", schema: { user, session, account, verification } }),
   secret: process.env.BETTER_AUTH_SECRET,
+  logger: {
+    level: "warn",
+    log(level, code) {
+      // Database exceptions can include the bound session token.
+      const description = authStatusCodes.has(code) ? code : "Authentication service";
+      if (level === "error") console.error("Better Auth", description);
+      else if (level === "warn") console.warn("Better Auth", description);
+    },
+  },
   advanced: cookiePrefix ? { cookiePrefix } : undefined,
   emailAndPassword: { enabled: true, minPasswordLength: 12 },
   user: { additionalFields: {
