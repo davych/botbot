@@ -32,7 +32,7 @@ export type TaskProgress = {
 };
 export type Execution = {
   id: string; messageId: string; actorId: string; botId?: string | null; botName?: string | null;
-  replyId?: string; retryOf?: string | null; canRetry: boolean; detail?: string | null;
+  replyId?: string; retryOf?: string | null; canRetry: boolean; canRegenerate?: boolean; regenerated?: boolean; detail?: string | null;
   model?: { name: string; modelId: string; provider: string; modelVersion: number; providerVersion: number; used: boolean };
   progress: TaskProgress;
 };
@@ -59,7 +59,8 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
       next.model = false;
       break;
     case EventType.RUN_FINISHED:
-      next.state = event.outcome?.type === "interrupt" ? "waiting_approval" : "succeeded";
+      next.state = event.outcome?.type === "interrupt" ? "waiting_approval"
+        : event.outcome?.type === "cancelled" ? "cancelled" : "succeeded";
       break;
     case EventType.RUN_ERROR:
       next.state = event.code === "cancelled" ? "cancelled"
@@ -73,6 +74,9 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
       break;
     case EventType.TEXT_MESSAGE_CONTENT:
       if (next.text && next.text.id === event.messageId && event.delta) next.text = { ...next.text, body: next.text.body + event.delta };
+      break;
+    case EventType.REASONING_MESSAGE_CONTENT:
+      if (event.messageId && event.delta) next.summaries = appendSummary(next.summaries, event.messageId, event.delta);
       break;
     case EventType.TOOL_CALL_START:
       if (event.toolCallId && event.toolCallName && !next.tools.some(tool => tool.id === event.toolCallId)) {
@@ -99,15 +103,7 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
         } : tool); break;
         case "approval_preview": next.tools = next.tools.map(tool => tool.id === item.id ? { ...tool, preview: item.preview } : tool); break;
         case "public_tool_result": next.tools = next.tools.map(tool => tool.id === item.id ? { ...tool, result: item.result } : tool); break;
-        case "summary": {
-          const remaining = 2000 - next.summaries.reduce((size, row) => size + row.text.length, 0);
-          const delta = item.delta.slice(0, remaining > 0 ? remaining : 0);
-          if (!delta) break;
-          next.summaries = next.summaries.some(row => row.id === item.id)
-            ? next.summaries.map(row => row.id === item.id ? { ...row, text: row.text + delta } : row)
-            : [...next.summaries, { id: item.id, text: delta }];
-          break;
-        }
+        case "summary": next.summaries = appendSummary(next.summaries, item.id, item.delta); break;
       }
       break;
     }
@@ -115,7 +111,16 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
   return next;
 }
 
-export function publicToolEvent(event: BaseEvent) {
+function appendSummary(summaries: TaskProgress["summaries"], id: string, text: string) {
+  const remaining = 2000 - summaries.reduce((size, row) => size + row.text.length, 0);
+  const delta = text.slice(0, Math.max(0, remaining));
+  if (!delta) return summaries;
+  return summaries.some(row => row.id === id)
+    ? summaries.map(row => row.id === id ? { ...row, text: row.text + delta } : row)
+    : [...summaries, { id, text: delta }];
+}
+
+export function publicToolEvent(event: BaseEvent): BaseEvent {
   if (event.type === EventType.TOOL_CALL_ARGS) {
     const { toolCallId } = event as BaseEvent & { toolCallId: string };
     return { type: event.type, toolCallId, delta: "{}" };

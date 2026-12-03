@@ -83,7 +83,7 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
   let partial = false;
   const calls: ModelCall[] = [];
   const openTexts = new Set<string>();
-  const summaries = new Map<string, { id: string; text: string; sent: number }>();
+  const summaries = new Map<string, { id: string; text: string; sent: number; closed?: boolean }>();
   let summarySize = 0;
 
   async function flush(end = false) {
@@ -100,12 +100,23 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
     lastFlush = Date.now();
   }
 
-  async function flushSummary(summary: { id: string; text: string; sent: number }, end = false) {
+  async function flushSummary(summary: { id: string; text: string; sent: number; closed?: boolean }, end = false) {
+    if (summary.closed) return;
     const delta = safePrefix(summary.text, secret, end).slice(summary.sent, summary.sent + 2000 - summarySize);
-    if (!delta) return;
-    await emit(task, activityEvent({ kind: "summary", id: summary.id, delta }));
+    const events: BaseEvent[] = [];
+    const messageId = summary.id;
+    if (delta && !summary.sent) events.push(
+      { type: EventType.REASONING_START, messageId },
+      { type: EventType.REASONING_MESSAGE_START, messageId, role: "reasoning" },
+    );
+    if (delta) events.push({ type: EventType.REASONING_MESSAGE_CONTENT, messageId, delta });
     summary.sent += delta.length;
     summarySize += delta.length;
+    if (end && summary.sent) {
+      events.push({ type: EventType.REASONING_MESSAGE_END, messageId }, { type: EventType.REASONING_END, messageId });
+      summary.closed = true;
+    }
+    if (events.length) await emit(task, ...events);
   }
 
   try {
@@ -153,6 +164,7 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
       throw new Error("Incomplete model stream");
     }
     await flush(true);
+    for (const summary of summaries.values()) await flushSummary(summary, true);
     const usage = await response.totalUsage;
     return db.transaction(async tx => {
       await checkRun(tx, task);
@@ -238,7 +250,8 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
     const fixtureCall = fixtureTool ? { name: fixtureTool.alias, input: {} }
       : demo && !review && step === 0 && !source.body.startsWith("/fixture-interrupt")
         ? demoArtifact(source.body, materials.map(item => item.id), base)
-          ?? { name: "record_task_note", input: { note: source.body.slice(0, 1200) } } : undefined;
+          ?? (Object.hasOwn(available, "record_task_note")
+            ? { name: "record_task_note", input: { note: source.body.slice(0, 1200) } } : undefined) : undefined;
     const model = configured?.model ?? demoModel(fixtureCall ? [] : fixtureSections(source.body), {
       call: fixtureCall, delay: process.env.BOTBOT_TEST_MODEL_DELAY ? Number(process.env.BOTBOT_TEST_MODEL_DELAY) : undefined,
       interrupt: source.body.startsWith("/fixture-interrupt"),

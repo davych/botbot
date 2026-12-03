@@ -20,7 +20,7 @@ const readArtifactInput = z.object({ versionId: z.uuid() }).strict();
 export async function toolsFor(task: RunningTask, demo: boolean, remote: ScopedTool[], canCreate: boolean): Promise<ToolSet> {
   const ids = task.botVersionId ? await db.select({ id: botTools.toolId }).from(botTools).where(eq(botTools.botVersionId, task.botVersionId)) : [];
   const allow = new Set(ids.map(row => row.id));
-  if (demo) allow.add("record_task_note");
+  if (demo && !task.botId) allow.add("record_task_note");
   const declared: ToolSet = {};
   for (const [id, definition] of Object.entries(builtInTools)) {
     if (allow.has(id)) declared[id] = tool({ description: definition.description, inputSchema: definition.inputSchema });

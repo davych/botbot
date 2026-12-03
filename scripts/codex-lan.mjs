@@ -2,7 +2,7 @@ import { createServer, request } from "node:http";
 import { BlockList, isIPv4 } from "node:net";
 
 const address = process.env.BOTBOT_CODEX_LAN_IP;
-const port = 3000;
+const port = Number(process.env.BOTBOT_LAN_PORT ?? 3000);
 const webPort = Number(process.env.BOTBOT_WEB_PORT ?? 5387);
 const privateAddresses = new BlockList();
 privateAddresses.addSubnet("10.0.0.0", 8);
@@ -11,8 +11,8 @@ privateAddresses.addSubnet("192.168.0.0", 16);
 if (!address || !isIPv4(address) || !privateAddresses.check(address)) {
   throw new Error("Set BOTBOT_CODEX_LAN_IP to the host's private IPv4 address.");
 }
-if (!Number.isInteger(webPort) || webPort < 1 || webPort > 65535) {
-  throw new Error("Set BOTBOT_WEB_PORT to the local botbot Web port.");
+if ([port, webPort].some(value => !Number.isInteger(value) || value < 1 || value > 65535)) {
+  throw new Error("Set BOTBOT_LAN_PORT and BOTBOT_WEB_PORT to valid ports.");
 }
 
 const host = address + ":" + port;

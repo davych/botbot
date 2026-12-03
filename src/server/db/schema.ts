@@ -40,10 +40,15 @@ export const verification = pgTable("verification", {
 export const threads = pgTable("threads", {
   id: id(), name: text("name").notNull(), ownerId: text("owner_id").references(() => user.id),
   kind: text("kind", { enum: ["private", "channel"] }).notNull().default("private"),
-  channelId: uuid("channel_id").unique().references((): AnyPgColumn => channels.id),
+  channelId: uuid("channel_id").references((): AnyPgColumn => channels.id),
   botId: uuid("bot_id").references((): AnyPgColumn => bots.id),
+  createdBy: text("created_by").references(() => user.id),
+  headMessageId: uuid("head_message_id"),
+  hasBranches: boolean("has_branches").notNull().default(false),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
   createdAt: created(),
-}, t => [index("thread_owner").on(t.ownerId), check("thread_scope",
+}, t => [index("thread_owner").on(t.ownerId), index("thread_channel").on(t.channelId, t.createdAt), check("thread_scope",
   sql`(${t.kind} = 'private' AND ${t.ownerId} IS NOT NULL AND ${t.channelId} IS NULL)
     OR (${t.kind} = 'channel' AND ${t.channelId} IS NOT NULL AND ${t.ownerId} IS NULL AND ${t.botId} IS NULL)`)]);
 
@@ -52,6 +57,7 @@ export const messages = pgTable("messages", {
   authorId: text("author_id").references(() => user.id), authorName: text("author_name").notNull(),
   role: text("role", { enum: ["user", "assistant"] }).notNull(), body: text("body").notNull(),
   clientId: text("client_id"), createdAt: created(),
+  parentId: uuid("parent_id").references((): AnyPgColumn => messages.id),
   authorBotId: uuid("author_bot_id").references((): AnyPgColumn => bots.id),
   replyTaskId: uuid("reply_task_id").unique().references((): AnyPgColumn => tasks.id),
 }, t => [
@@ -59,7 +65,14 @@ export const messages = pgTable("messages", {
   unique("message_idempotency").on(t.threadId, t.authorId, t.clientId),
   check("message_author", sql`(${t.role} = 'user' and ${t.authorId} is not null and ${t.authorBotId} is null and ${t.replyTaskId} is null) or (${t.role} = 'assistant' and ${t.authorId} is null)`),
   index("message_order").on(t.threadId, t.seq),
+  index("message_parent").on(t.threadId, t.parentId),
 ]);
+
+export const messageFeedback = pgTable("message_feedback", {
+  messageId: uuid("message_id").notNull().references(() => messages.id),
+  actorId: text("actor_id").notNull().references(() => user.id),
+  rating: text("rating", { enum: ["positive", "negative"] }).notNull(), updatedAt: updated(),
+}, t => [unique("message_feedback_actor").on(t.messageId, t.actorId)]);
 
 export const tasks = pgTable("agent_tasks", {
   id: id(), threadId: uuid("thread_id").notNull().references(() => threads.id),
@@ -197,6 +210,7 @@ export const modelVersions = pgTable("model_profile_versions", {
 
 export const bots = pgTable("bots", {
   id: id(), ownerId: text("owner_id").notNull().references(() => user.id), name: text("name").notNull(),
+  avatarUrl: text("avatar_url"),
   kind: text("kind", { enum: ["private", "system"] }).notNull().default("private"),
   published: boolean("published").notNull().default(false), enabled: boolean("enabled").notNull().default(true),
   currentId: uuid("current_id"), createdAt: created(),
@@ -209,11 +223,19 @@ export const botVersions = pgTable("bot_versions", {
   createdAt: created(),
 }, t => [unique("bot_version_number").on(t.botId, t.version), unique("bot_version_scope").on(t.botId, t.id)]);
 
+export const skills = pgTable("skills", {
+  id: id(), kind: text("kind", { enum: ["custom", "platform"] }).notNull(),
+  ownerId: text("owner_id").references(() => user.id),
+  published: boolean("published").notNull().default(false), createdAt: created(),
+}, t => [index("skill_owner").on(t.ownerId), check("skill_owner_scope",
+  sql`(${t.kind} = 'custom' AND ${t.ownerId} IS NOT NULL AND NOT ${t.published}) OR (${t.kind} = 'platform' AND ${t.ownerId} IS NULL)`)]);
+
 export const skillVersions = pgTable("skill_versions", {
-  id: id(), name: text("name").notNull(), version: integer("version").notNull(),
+  id: id(), skillId: uuid("catalog_id").notNull().references(() => skills.id),
+  name: text("name").notNull(), version: integer("version").notNull(),
   description: text("description").notNull(), instructions: text("instructions").notNull(),
   createdAt: created(),
-}, t => [unique("skill_version_number").on(t.name, t.version)]);
+}, t => [unique("skill_catalog_version_number").on(t.skillId, t.version)]);
 
 export const toolDefinitions = pgTable("tool_definitions", {
   id: text("id").primaryKey(), name: text("name").notNull(), description: text("description").notNull(),
@@ -223,6 +245,7 @@ export const toolDefinitions = pgTable("tool_definitions", {
 export const botSkills = pgTable("bot_skill_bindings", {
   botVersionId: uuid("bot_version_id").notNull().references(() => botVersions.id),
   skillId: uuid("skill_id").notNull().references(() => skillVersions.id),
+  trackLatest: boolean("track_latest").notNull().default(false),
 }, t => [unique("bot_skill_binding").on(t.botVersionId, t.skillId)]);
 
 export const botTools = pgTable("bot_tool_bindings", {
@@ -274,6 +297,7 @@ export const taskNotes = pgTable("task_notes", {
 export const channels = pgTable("channels", {
   id: id(), name: text("name").notNull(), description: text("description").notNull().default(""),
   ownerId: text("owner_id").notNull().references(() => user.id), createdAt: created(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
 });
 
 export const channelMembers = pgTable("channel_members", {
@@ -295,9 +319,26 @@ export const channelInvitations = pgTable("channel_invitations", {
 
 export const channelEvents = pgTable("channel_events", {
   seq: seq().primaryKey(), channelId: uuid("channel_id").notNull().references(() => channels.id),
-  kind: text("kind", { enum: ["member", "bot", "message", "task", "artifact"] }).notNull(),
+  kind: text("kind", { enum: ["member", "bot", "message", "task", "artifact", "thread"] }).notNull(),
+  threadId: uuid("thread_id").references(() => threads.id),
   subjectId: text("subject_id"), state: text("state"), version: integer("version").notNull().default(1), createdAt: created(),
 }, t => [index("channel_event_cursor").on(t.channelId, t.seq)]);
+
+export const channelPeers = pgTable("channel_live_peers", {
+  id: uuid("id").primaryKey(), channelId: uuid("channel_id").notNull().references(() => channels.id),
+  threadId: uuid("thread_id").notNull().references(() => threads.id),
+  actorId: text("actor_id").notNull().references(() => user.id),
+  sessionId: text("session_id").notNull().references(() => session.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, t => [index("channel_peer_lease").on(t.channelId, t.expiresAt)]);
+
+export const channelSignals = pgTable("channel_live_signals", {
+  seq: seq().primaryKey(), from: uuid("sender").notNull().references(() => channelPeers.id, { onDelete: "cascade" }),
+  to: uuid("recipient").notNull().references(() => channelPeers.id, { onDelete: "cascade" }),
+  negotiationId: uuid("negotiation_id").notNull(),
+  signal: jsonb("signal").$type<import("@/shared/contracts/channel-rtc").RtcSignal>().notNull(),
+  createdAt: created(),
+}, t => [index("channel_signal_recipient").on(t.to, t.seq)]);
 
 export const mcpConnections = pgTable("mcp_connections", {
   id: id(), name: text("name").notNull(),
@@ -314,6 +355,7 @@ export const mcpVersions = pgTable("mcp_connection_versions", {
   secretId: uuid("secret_id").references(() => secretRefs.id),
   authKind: text("auth_kind", { enum: ["none", "bearer", "api-key"] }).notNull(),
   tools: jsonb("tools").$type<import("@/shared/contracts/mcp").RemoteTool[]>().notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: created(),
 }, t => [unique("mcp_version_number").on(t.connectionId, t.version), unique("mcp_version_scope").on(t.connectionId, t.id)]);
 

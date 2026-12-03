@@ -1,9 +1,6 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { message, post, request } from "../api";
@@ -18,7 +15,6 @@ type Data = {
 export function Overview() {
   const [data, setData] = useState<Data>();
   const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
   const load = useCallback(async () => { setData(await request<Data>("/api/admin/overview")); }, []);
   useEffect(() => { void Promise.resolve().then(load).catch(error => setError(message(error))); }, [load]);
 
@@ -28,7 +24,6 @@ export function Overview() {
       <Link href="/?view=bots">管理系统 Bot</Link>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
-    {status && <p role="status">{status}</p>}
     {data && <>
       <ul className="row-actions meta-tasks" aria-label="任务状态">{data.counts.map(item => <li key={item.state}>
         <span>{item.state} · {item.count}</span></li>)}</ul>
@@ -44,23 +39,5 @@ export function Overview() {
       <details className="disclosure"><summary>近期平台操作</summary><ul className="settings-list">{data.audit.map((item, index) =>
         <li key={index}><span>{item.action}</span><time className="muted" dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString("zh-CN")}</time></li>)}</ul></details>
     </>}
-    <details className="disclosure"><summary>发布 Skill 版本</summary>
-      <form className="settings-form" onSubmit={async event => {
-        event.preventDefault();
-        const form = event.currentTarget;
-        const fields = new FormData(form);
-        setError("");
-        try {
-          await post("/api/admin/skills", { name: fields.get("name"), description: fields.get("description"), instructions: fields.get("instructions") });
-          setStatus("Skill 已发布。");
-          form.reset();
-        } catch (error) { setError(message(error)); }
-      }}>
-        <Label className="field">Skill 名称<Input name="name" required /></Label>
-        <Label className="field">描述<Input name="description" /></Label>
-        <Label className="field">指令<Textarea name="instructions" required rows={3} /></Label>
-        <div className="row-actions"><Button variant="default">发布 Skill</Button></div>
-      </form>
-    </details>
   </section>;
 }

@@ -1,5 +1,5 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { and, asc, count, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 import type { PgBoss } from "pg-boss";
 import { db, type Transaction } from "../db";
 import { agentRuns, bots, messages, providerConnections, providerVersions, taskEvents, tasks, threads } from "../db/schema";
@@ -83,7 +83,7 @@ export async function claim(boss: PgBoss, data: JobData, jobId: string): Promise
       state, runId: run.id, fence, startedAt: current.startedAt ?? new Date(), updatedAt: new Date(), detail: null,
     }).where(eq(tasks.id, taskId)).returning();
     await saveEvents(tx, task.id, [
-      { type: EventType.RUN_STARTED, threadId: task.threadId, runId: run.id },
+      { type: EventType.RUN_STARTED, threadId: task.threadId, runId: run.id, parentRunId: current.runId ?? undefined },
       { type: EventType.STATE_SNAPSHOT, snapshot: { taskId, state, attempt: fence } },
     ]);
     await channelEvent(tx, task.threadId, { kind: "task", id: task.id, state });
@@ -132,11 +132,14 @@ export async function finishInTransaction(tx: Transaction, boss: PgBoss, task: R
   }
   if (state === "succeeded" && message) {
     const bot = task.botId ? await tx.query.bots.findFirst({ where: eq(bots.id, task.botId) }) : undefined;
+    const thread = await tx.query.threads.findFirst({ columns: { headMessageId: true }, where: eq(threads.id, task.threadId) });
     await tx.insert(messages).values({
       id: message.id, threadId: task.threadId, role: "assistant", authorName: bot?.name ?? "演示 Bot",
       body: message.text, authorBotId: task.botId, replyTaskId: task.id,
+      parentId: task.options.regenerateParent !== undefined ? task.options.regenerateParent : thread?.headMessageId,
     });
-    await channelEvent(tx, task.threadId, { kind: "message", id: message.id });
+    await tx.update(threads).set({ headMessageId: message.id }).where(eq(threads.id, task.threadId));
+    await channelEvent(tx, task.threadId, { kind: "message", id: message.id, state: "assistant" });
   }
   const safeDetail = state === "cancelled" ? "任务已停止。" : detail;
   await saveEvents(tx, task.id, [
@@ -173,4 +176,15 @@ export async function cancelTask(boss: PgBoss, actorId: string, id: string) {
     }
     return { state: current.state };
   });
+}
+
+export async function revokeThreadTasks(tx: Transaction, threadId: string, detail: string, filter?: SQL) {
+  const affected = await tx.select({ id: tasks.id, state: tasks.state }).from(tasks)
+    .where(and(eq(tasks.threadId, threadId), inArray(tasks.state, openStates), filter)).for("update");
+  for (const task of affected) {
+    const state = task.state === "running" || task.state === "cancel_requested" ? "cancel_requested" : "cancelled";
+    await tx.update(tasks).set({ state, detail, updatedAt: new Date() }).where(eq(tasks.id, task.id));
+    if (state === "cancelled") await saveEvents(tx, task.id, [{ type: EventType.RUN_ERROR, code: "cancelled", message: detail }]);
+    await channelEvent(tx, threadId, { kind: "task", id: task.id, state });
+  }
 }

@@ -26,10 +26,19 @@ export const modelInput = z.object({
   enabled: z.boolean().default(true), capabilities,
 });
 export const botInput = z.object({
-  id: z.uuid().optional(), name, description: z.string().trim().min(1).max(8000), soul: z.string().trim().max(8000).default(""),
+  id: z.uuid().optional(), name, description: z.string().trim().max(8000).default(""), soul: z.string().trim().max(8000).default(""),
+  avatarUrl: z.url({ protocol: /^https$/ }).max(2048).nullable().optional(),
   modelId: z.uuid().nullable().default(null), kind: z.enum(["private", "system"]).default("private"),
   published: z.boolean().default(false), enabled: z.boolean().default(true),
-  skills: z.array(z.uuid()).max(10).default([]), tools: z.array(z.string().max(60)).max(10).default([]),
+  skills: z.array(z.uuid()).max(10).default([]), skillIds: z.array(z.uuid()).max(10).optional(),
+  tools: z.array(z.string().max(60)).max(10).optional(),
   mcpIds: z.array(z.uuid()).max(8).default([]),
 });
-export const botSkillInput = z.object({ name, description: z.string().max(200), instructions: z.string().min(1).max(8000) });
+export const botSkillInput = z.object({
+  id: z.uuid().optional(), name, description: z.string().trim().max(200),
+  instructions: z.string().trim().min(1).max(8000), published: z.boolean().optional(),
+});
+export type Skill = {
+  id: string; versionId: string; version: number; name: string; description: string;
+  instructions: string; kind: "custom" | "platform"; published: boolean;
+};

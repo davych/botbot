@@ -12,6 +12,12 @@ import { message, request } from "../api";
 
 type MaterialsStatus = { assets: ChatAsset[]; referenceAvailable: boolean };
 type Results = { url: string; status?: MaterialsStatus; failed?: boolean };
+export const acceptsImage = (file: File) => ["image/png", "image/jpeg", "image/webp"].includes(file.type);
+export function uploadMaterial(threadId: string, file: File) {
+  const body = new FormData();
+  body.set("file", file);
+  return request<ChatAsset>(`/api/threads/${threadId}/assets`, { method: "POST", body });
+}
 
 export function useDraftMaterials(threadId: string, ids: string[], reference?: string) {
   const params = new URLSearchParams();
@@ -109,11 +115,17 @@ export function Attachments({ threadId, ids, reference, canSelectImages, imageHi
     </div>
     {(ids.length > 0 || reference) && <div className="order-last col-span-full flex max-h-20 basis-full flex-wrap items-center gap-1.5 overflow-y-auto" aria-label="已选素材">
       {ids.map((id, index) => {
-        const name = status.assets.find(asset => asset.id === id)?.name;
+        const asset = status.assets.find(asset => asset.id === id);
+        const name = asset?.name;
         const missing = status.unavailable.includes(id);
         const label = name ?? (missing ? `素材 ${index + 1} 不可用` : `素材 ${index + 1}`);
         return <span key={id} className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-muted pl-2 text-xs">
-          <span title={label} className="truncate">{label}</span>
+          {asset && isImageAsset(asset.type) ? <a href={`/api/assets/${id}/content`} target="_blank" rel="noreferrer"
+            className="flex min-w-0 items-center gap-1.5 hover:underline" aria-label={"预览 " + asset.name}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={`/api/assets/${id}/content`} alt="" className="size-7 shrink-0 rounded object-cover" />
+            <span className="truncate">{label}</span>
+          </a> : <span title={label} className="truncate">{label}</span>}
           <Button variant="ghost" size="icon-xs" type="button" className="shrink-0 max-md:size-9" aria-label={`移除 ${label}`}
             onClick={() => toggle(id, false)}><XIcon aria-hidden="true" /></Button>
         </span>;

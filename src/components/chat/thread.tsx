@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { ActionBarPrimitive, AssistantRuntimeProvider, AuiIf, ComposerPrimitive, groupPartByType, MessagePrimitive,
-  ThreadPrimitive, useAuiState, useExternalStoreRuntime } from "@assistant-ui/react";
-import { ActivityIcon, BotIcon, CornerDownLeftIcon, RotateCcwIcon, SquareIcon } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { ActionBarPrimitive, AssistantRuntimeProvider, AuiIf, BranchPickerPrimitive, ComposerPrimitive, groupPartByType, MessagePrimitive,
+  SelectionToolbarPrimitive, SuggestionPrimitive, ThreadPrimitive, WebSpeechDictationAdapter, WebSpeechSynthesisAdapter,
+  useAuiState, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
+import { ActivityIcon, BotIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, PencilIcon, QuoteIcon, RotateCcwIcon, SquareIcon,
+  ThumbsDownIcon, ThumbsUpIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import { Markdown } from "@/components/markdown";
 import { ReasoningContent, ReasoningRoot, ReasoningText, ReasoningTrigger } from "@/components/assistant-ui/elements/reasoning";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
@@ -15,6 +17,7 @@ import { Toggle } from "@/components/ui/toggle";
 import type { ReviewAction } from "@/components/artifacts/review-button";
 import type { ChannelBot } from "../channels";
 import { isImageAsset, type ChatAsset } from "@/shared/contracts/chat";
+import type { ChannelPacket } from "@/shared/contracts/channel-rtc";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { Execution, TaskState } from "@/shared/contracts/activity";
 import { ApiError, message, post } from "../api";
@@ -25,9 +28,10 @@ import { PreviewLink, TaskBadge, type Publication } from "./details";
 import { ReviewComposer, type ReviewDraft } from "./review-composer";
 import { assistantMessages, toolStatus, type History } from "./assistant-messages";
 import { useLiveTask } from "./live-task";
-import { Attachments, MessageAsset, useDraftMaterials } from "./attachments";
+import { acceptsImage, Attachments, MessageAsset, uploadMaterial, useDraftMaterials } from "./attachments";
 import { useModelPreference, type useConversationDraft } from "./conversation-inputs";
 import { mentionedBots, messageModels } from "./message-models";
+import { chatPrompts, ComposerInput } from "./composer-input";
 export type { History } from "./assistant-messages";
 export type Active = { id: string; state: string; actorId: string; detail?: string };
 
@@ -77,49 +81,17 @@ function ComposerStatus({ id, label, hint, action }: { id?: string; label?: stri
   </div>;
 }
 
-function MessageComposer({ children, composer, channel, hidden, activity, stopAction, text, stored, hasDraft, pending, blocked, onEdit, onSend }: {
-  children: ReactNode; composer: Ref<HTMLTextAreaElement>; channel: boolean; hidden: boolean;
-  activity?: string; stopAction?: ReactNode; text: string; stored: boolean; hasDraft: boolean; pending: boolean; blocked: boolean;
-  onEdit: (text: string) => void; onSend: () => void;
-}) {
-  const statusId = useId();
-  const runtimeBusy = useAuiState(state => state.thread.isRunning || state.thread.isLoading || state.thread.isSendDisabled || state.thread.isDisabled);
-  const busy = Boolean(activity) || pending || runtimeBusy;
-  const canSend = Boolean(text.trim()) && !blocked;
-  const label = activity ?? (pending ? "正在发送消息…" : runtimeBusy ? "正在处理消息…" : hasDraft && stored ? "可以手动发送草稿。" : undefined);
-  const describedBy = label ? statusId : undefined;
-
-  return <form hidden={hidden} className={hidden ? "hidden" : "grid min-w-0 gap-2 rounded-lg border bg-background p-2.5 focus-within:border-ring"}
-    onSubmit={event => {
-      event.preventDefault();
-      if (!hidden && !busy && canSend) onSend();
-    }}>
-    <ComposerStatus id={statusId} label={label} hint={activity && stored ? "草稿会保留，任务结束后可手动发送。" : undefined} action={stopAction} />
-    {!stored && hasDraft && <p className="text-xs text-destructive" role="status">浏览器未保存草稿。请在离开或刷新前复制草稿内容。</p>}
-    {children}
-    <div className="flex min-w-0 items-end gap-2">
-      <Textarea ref={composer} aria-label="消息" aria-describedby={describedBy} className="max-h-[min(10rem,30dvh)] min-h-12 min-w-0 resize-none overflow-y-auto border-0 shadow-none focus-visible:ring-1"
-        placeholder={channel ? "发送消息给频道…" : "输入消息…"} rows={2} maxLength={16000} value={text} onChange={event => onEdit(event.target.value)}
-        onKeyDown={event => {
-          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-          event.preventDefault();
-          if (!busy && canSend && !event.repeat) event.currentTarget.form?.requestSubmit();
-        }} />
-      <Button type="submit" className="min-h-11 min-w-16 shrink-0" disabled={busy || !canSend} aria-describedby={describedBy}>
-        <CornerDownLeftIcon className="hidden sm:block" />发送
-      </Button>
-    </div>
-  </form>;
-}
-
-export function Thread({ id, history, executions, active, recent, actorId, actorName, botName, botId, bots, channel, canManageBots, onAddBot,
+export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarlier, executions, active, recent, actorId, actorName,
+  botName, botId, bots, channel, canManageBots, onAddBot, onPacket,
   models, unavailableModels = [], defaultModelId, demo, reload, refreshModels, draft,
   composer, onPreview, onReference, review, reviewAction, onCloseReview }: {
   id: string; history: History[]; active: Active[]; recent: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
+  variants?: History[]; archived?: boolean; hasEarlier?: boolean; onLoadEarlier?: () => Promise<void>;
   executions?: Execution[];
   canManageBots: boolean; onAddBot?: (trigger: HTMLButtonElement) => void;
   models: ChatModel[]; unavailableModels?: UnavailableModel[]; defaultModelId?: string | null; demo: boolean;
   actorName: string; botName: string; botId?: string; reload: () => Promise<void>; refreshModels: () => void;
+  onPacket?: (packet: ChannelPacket) => void;
   draft: ReturnType<typeof useConversationDraft>;
   composer: Ref<HTMLTextAreaElement>; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void;
   onReference: (item: Publication) => void;
@@ -131,9 +103,10 @@ export function Thread({ id, history, executions, active, recent, actorId, actor
   const [sending, setSending] = useState(false);
   const sendInFlight = useRef(false);
   const [sendingReview, setSendingReview] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const reviewInFlight = useRef(false);
   const { value, sent } = draft;
-  const { assetIds, botIds, reference, text } = value;
+  const { assetIds, botIds, quote, reference, text } = value;
   const materials = useDraftMaterials(id, assetIds, reference?.versionId);
   const preference = useModelPreference(actorId, id);
   const selectedBots = channel ? mentionedBots(bots, botIds, text) : [];
@@ -143,7 +116,7 @@ export function Thread({ id, history, executions, active, recent, actorId, actor
   const invalidBot = botIds.some(id => !bots.some(bot => bot.id === id));
   const blockedImage = !routing.canSelectImages && materials.assets.some(asset => isImageAsset(asset.type));
   const blockedMaterial = materials.failed || materials.unavailable.length > 0 || materials.referenceAvailable === false;
-  const blocked = Boolean(routing.blocker || invalidBot || blockedImage || blockedMaterial || materials.checking || selectedBots.length > 8);
+  const blocked = Boolean(archived || uploading || routing.blocker || invalidBot || blockedImage || blockedMaterial || materials.checking || selectedBots.length > 8);
   const details = useRef({ reload, onPreview, onReference });
   useEffect(() => {
     details.current = { reload, onPreview, onReference };
@@ -157,46 +130,91 @@ export function Thread({ id, history, executions, active, recent, actorId, actor
   const refreshed = useCallback(() => details.current.reload(), []);
   const changed = useCallback(() => { void refreshed().catch(() => {}); }, [refreshed]);
   const runningExecution = executions?.find(execution => execution.id === activeTask?.id);
-  const live = useLiveTask(runningExecution, changed);
+  const live = useLiveTask(id, runningExecution, changed);
   const visibleExecutions = useMemo(() => (executions ?? []).map(execution => execution === runningExecution && live.progress
     ? { ...execution, progress: live.progress } : execution), [executions, runningExecution, live.progress]);
   const messages = useMemo(() => assistantMessages(history, visibleExecutions), [history, visibleExecutions]);
+  const repository = useMemo(() => variants?.length ? makeRepository(messages, variants, visibleExecutions) : undefined,
+    [messages, variants, visibleExecutions]);
   const current = activeTask ?? (submittedTask && !executions?.some(task => task.id === submittedTask.id)
     && !recent.some(task => task.id === submittedTask.id) ? submittedTask : undefined);
   const activity = current && (activityLabels[current.state] ?? "当前任务尚未结束");
   const owner = activeTask ? activeTask.actorId : actorId;
-  const runtime = useExternalStoreRuntime({ messages, isRunning: Boolean(current || sending || sendingReview),
+  const voice = typeof window !== "undefined" && window.isSecureContext && WebSpeechDictationAdapter.isSupported();
+  const speech = typeof window !== "undefined" && "speechSynthesis" in window;
+  const adapters = useMemo(() => ({
+    speech: speech ? new WebSpeechSynthesisAdapter() : undefined,
+    dictation: voice ? new WebSpeechDictationAdapter({
+      language: navigator.languages.find(language => /^zh|^en/i.test(language)) ?? "zh-CN", interimResults: true,
+    }) : undefined,
+    feedback: { submit: ({ message: row, type }: { message: ThreadMessage; type: "positive" | "negative" }) => {
+      void post(`/api/threads/${id}/messages/actions`, { action: "feedback", messageId: row.id, rating: type })
+        .then(refreshed).catch(error => setError(message(error)));
+    } },
+  }), [id, refreshed, speech, voice]);
+
+  async function dispatch(body: string, submission: ChatSubmission, review = false) {
+    try {
+      const { tasks, packet } = await sendMessage(id, body, submission);
+      if (packet) onPacket?.(packet);
+      setSubmittedTask(tasks[0]);
+      if (review) onCloseReview(true);
+      else if (!submission.editMessageId) sent(submission.clientId);
+    } catch (error) {
+      setError(message(error));
+      if (error instanceof ApiError) { refreshModels(); materials.refresh(); }
+    } finally {
+      await refreshed().catch(() => {});
+      sendInFlight.current = false;
+      reviewInFlight.current = false;
+      setSending(false);
+      setSendingReview(false);
+    }
+  }
+
+  const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, messageRepository: repository, setMessages: () => {},
+    isRunning: Boolean(current || sending || sendingReview), isDisabled: archived, hasEarlier, onLoadEarlier, adapters,
+    suggestions: channel && !bots.length ? [] : chatPrompts.map(({ title, prompt }) => ({
+      title, prompt: channel && bots[0] ? `@${bots[0].name} ${prompt}` : prompt,
+    })),
     async onNew(input) {
       const submission = input.runConfig?.custom?.submission as ChatSubmission | undefined;
       const review = input.runConfig?.custom?.review === true;
       const body = input.content.find(part => part.type === "text")?.text;
-      try {
-        if (!submission || !body) throw new Error("请输入消息。");
-        const { tasks } = await sendMessage(id, body, submission);
-        setSubmittedTask(tasks[0]);
-        if (review) onCloseReview(true);
-        else sent(submission.clientId);
-      } catch (error) {
-        setError(message(error));
-        if (error instanceof ApiError) { refreshModels(); materials.refresh(); }
-      } finally {
-        await refreshed();
-        sendInFlight.current = false;
-        reviewInFlight.current = false;
-        setSending(false);
-        setSendingReview(false);
-      }
+      if (submission && body) await dispatch(body, submission, review);
+    },
+    async onEdit(input) {
+      const body = input.content.find(part => part.type === "text")?.text.trim();
+      if (!body || !input.sourceId) return;
+      const targets = channel ? mentionedBots(bots, [], body) : [];
+      setError("");
+      setSending(true);
+      await dispatch(body, { clientId: submissionId(), editMessageId: input.sourceId, botIds: targets.map(bot => bot.id),
+        providerSelection: routing.selected && (!channel || targets.length) ? {
+          providerId: routing.selected.providerId, modelProfileId: routing.selected.id,
+        } : undefined });
+    },
+    unstable_onBranchChange({ headId }) {
+      if (!headId) return;
+      void post(`/api/threads/${id}/messages/actions`, { action: "branch", headId })
+        .then(refreshed).catch(error => { setError(message(error)); void refreshed(); });
     },
     onCancel: current && owner === actorId ? async () => {
       if (current.state === "cancel_requested") return;
-      try { await post(`/api/tasks/${current.id}/cancel`, {}); await refreshed(); }
+      try {
+        await post("/api/ag-ui", { threadId: id, runId: current.id, state: {}, tools: [], messages: [], context: [],
+          forwardedProps: { operation: "cancel", taskId: current.id } });
+        await refreshed();
+      }
       catch (error) { setError(message(error)); }
     } : undefined,
     async onReload(_parentId, config) {
-      const execution = visibleExecutions.find(item => item.id === config.sourceId && item.canRetry);
+      const execution = visibleExecutions.find(item => item.id === config.sourceId && item.canRetry
+        || item.replyId === config.sourceId && item.canRegenerate);
       if (!execution) return;
       try {
-        const task = await post<{ id: string; state: TaskState }>(`/api/tasks/${execution.id}/retry`, {});
+        const task = await post<{ id: string; state: TaskState }>(
+          `/api/tasks/${execution.id}/retry${execution.canRegenerate ? "?mode=regenerate" : ""}`, {});
         setSubmittedTask(task);
         await refreshed();
       } catch (error) { setError(message(error)); }
@@ -205,7 +223,10 @@ export function Thread({ id, history, executions, active, recent, actorId, actor
       const task = visibleExecutions.find(item => item.actorId === actorId && item.progress.state === "waiting_approval"
         && item.progress.tools.some(tool => tool.state === "waiting_approval" && tool.decision?.id === approvalId));
       if (!task) throw new Error("该审批已处理。");
-      try { await post(`/api/tasks/${task.id}/approvals`, { id: approvalId, approved }); }
+      try {
+        await post("/api/ag-ui", { threadId: id, runId: submissionId(), state: {}, tools: [], messages: [], context: [],
+          resume: [{ interruptId: approvalId, status: "resolved", payload: { approved } }] });
+      }
       finally { await refreshed(); }
     },
   });
@@ -215,19 +236,21 @@ export function Thread({ id, history, executions, active, recent, actorId, actor
     </Button>
   </ComposerPrimitive.Cancel>;
   const messageComponents = useMemo(() => ({
-    UserMessage: () => <UserMessage fallback={actorName} actorId={actorId} />,
+    UserMessage: () => <UserMessage fallback={actorName} actorId={actorId} archived={archived} />,
+    EditComposer,
     AssistantMessage: () => <AssistantMessage fallback={channel ? "Bot" : botName}
+      speech={speech} archived={archived}
       onPreview={(item, trigger) => details.current.onPreview(item, trigger)} onReference={item => details.current.onReference(item)} />,
-  }), [actorId, actorName, botName, channel]);
+  }), [actorId, actorName, botName, channel, archived, speech]);
 
-  function sendDraft() {
+  function sendDraft(queue: boolean) {
     const { isRunning, isLoading, isSendDisabled, isDisabled } = runtime.thread.getState();
-    if (review || current || blocked || isRunning || isLoading || isSendDisabled || isDisabled || sendInFlight.current) return;
+    if (review || blocked || (current || isRunning) && !queue || isLoading || isSendDisabled || isDisabled || sendInFlight.current) return;
     const submitted = draft.forSend();
     if (!submitted?.text.trim() || submitted.id !== value.id) return;
     const choice = routing.selected;
     const chat: ChatSubmission = {
-      clientId: submitted.id, options: { assetIds: submitted.assetIds, baseVersionId: submitted.reference?.versionId },
+      clientId: submitted.id, options: { assetIds: submitted.assetIds, baseVersionId: submitted.reference?.versionId, quote: submitted.quote },
       botIds: selectedBots.map(bot => bot.id), mentions: selectedBots.map(bot => "@" + bot.name),
       providerSelection: choice && routing.routes.length ? { providerId: choice.providerId, modelProfileId: choice.id } : undefined,
       modelRoutes: routing.routes.map(({ target, model }) => ({
@@ -237,7 +260,25 @@ export function Thread({ id, history, executions, active, recent, actorId, actor
     setError("");
     sendInFlight.current = true;
     setSending(true);
-    runtime.thread.append({ content: [{ type: "text", text: submitted.text }], runConfig: { custom: { submission: chat } } });
+    if (queue) void dispatch(submitted.text, chat);
+    else runtime.thread.append({ content: [{ type: "text", text: submitted.text }], runConfig: { custom: { submission: chat } } });
+  }
+
+  async function attach(files: File[]) {
+    if (uploading || archived) return;
+    if (!routing.canSelectImages) { setError(routing.imageHint); return; }
+    const remaining = 8 - assetIds.length;
+    const supported = files.filter(acceptsImage).slice(0, remaining);
+    if (!supported.length) { setError(remaining ? "请选择 PNG、JPEG 或 WebP 图片。" : "每条消息最多可添加 8 项素材。"); return; }
+    setUploading(true);
+    setError("");
+    try {
+      for (const file of supported) {
+        const asset = await uploadMaterial(id, file);
+        draft.edit(value => ({ ...value, assetIds: [...new Set([...value.assetIds, asset.id])].slice(0, 8) }));
+      }
+    } catch (error) { setError(message(error)); }
+    finally { setUploading(false); }
   }
 
   function sendReview(bot: ChannelBot, instruction: string) {
@@ -258,16 +299,24 @@ export function Thread({ id, history, executions, active, recent, actorId, actor
         <ThreadPrimitive.Viewport role="region" aria-label="会话消息" tabIndex={0}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2">
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7">
+            {hasEarlier && <ThreadPrimitive.LoadEarlier asChild><Button type="button" className="self-center" variant="outline" size="sm">
+              加载更早的消息
+            </Button></ThreadPrimitive.LoadEarlier>}
             <ThreadPrimitive.Empty><div className="my-auto grid gap-2 py-8 text-center">
               <h2 className="text-xl font-semibold tracking-tight">{channel ? "开始频道讨论" : "开始对话"}</h2>
               {channel && !bots.length ? <ChannelBotSetup empty canManage={canManageBots} onAdd={onAddBot} />
-                : <p className="text-sm text-muted-foreground">{channel ? "发消息给成员，或在输入区选择 @Bot。" : "写下你的需求，Bot 会在这里回复。"}</p>}
+                : !archived && <div className="flex flex-wrap justify-center gap-2"><ThreadPrimitive.Suggestions>{() =>
+                  <WelcomePrompt onChoose={prompt => draft.edit(value => ({ ...value, text: prompt }))} />
+                }</ThreadPrimitive.Suggestions></div>}
             </div></ThreadPrimitive.Empty>
             <ReviewActionContext.Provider value={reviewAction}>
               <ThreadPrimitive.Messages components={messageComponents} />
             </ReviewActionContext.Provider>
           </div>
         </ThreadPrimitive.Viewport>
+        {!archived && <SelectionToolbarPrimitive.Root className="z-50 rounded-md border bg-popover p-1 shadow-md">
+          <SelectionToolbarPrimitive.Quote asChild><Button type="button" size="sm" variant="ghost"><QuoteIcon />引用选中内容</Button></SelectionToolbarPrimitive.Quote>
+        </SelectionToolbarPrimitive.Root>}
         <footer className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 pt-2 pb-4 sm:px-6 sm:pb-5">
           {live.reconnecting && <p className="text-xs text-muted-foreground" role="status">正在重新连接…</p>}
           {error && <Alert variant="destructive"><AlertDescription>{chatErrorText(error)}</AlertDescription></Alert>}
@@ -276,9 +325,22 @@ export function Thread({ id, history, executions, active, recent, actorId, actor
             <ReviewComposer key={review.clientId} item={review.item} bots={bots} busy={Boolean(current)} pending={sendingReview}
               onCancel={() => { if (!reviewInFlight.current) onCloseReview(false); }} onSend={sendReview} />
           </>}
-          <MessageComposer composer={composer} channel={channel} hidden={Boolean(review)} activity={activity} stopAction={stopAction}
-            stored={draft.saved} hasDraft={!!(text || assetIds.length || reference)} pending={sending} blocked={blocked} text={text}
-            onEdit={text => draft.edit(value => ({ ...value, text }))} onSend={sendDraft}>
+          {archived ? <p className="rounded-md border p-3 text-sm text-muted-foreground">线程已归档。恢复后可继续发送。</p> :
+          <ComposerInput composer={composer} channel={channel} bots={bots} hidden={Boolean(review)} text={text} quote={quote}
+            onQuote={quote => draft.edit(value => ({ ...value, quote }))} dictation={voice}
+            pending={sending} paused={Boolean(current || sendingReview)} blocked={blocked}
+            canQueue={Boolean(current && ["queued", "running", "waiting_tool"].includes(current.state))}
+            onFiles={files => void attach(files)} onSend={sendDraft}
+            onEdit={(text, botId) => draft.edit(value => ({ ...value, text,
+              botIds: botId ? [...new Set([...value.botIds, botId])].slice(0, 8) : value.botIds }))}
+            status={<>
+              <ComposerStatus label={activity ?? (uploading ? "正在上传素材…" : sending ? "正在发送消息…" : undefined)}
+                hint={activity && draft.saved ? "草稿会保留，任务结束后可手动发送。" : undefined} action={stopAction} />
+              {!draft.saved && (text || assetIds.length || reference) && <p className="text-xs text-destructive" role="status">浏览器未保存草稿。</p>}
+              {active.filter(item => item.state === "queued").length > 0 && <p className="text-xs text-muted-foreground">
+                {active.filter(item => item.state === "queued").length} 项任务排队中
+              </p>}
+            </>}>
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
               <Attachments threadId={id} ids={assetIds} reference={reference} canSelectImages={routing.canSelectImages}
                 imageHint={routing.imageHint} status={materials} toggle={(id, checked) => draft.edit(value => ({ ...value,
@@ -321,11 +383,84 @@ export function Thread({ id, history, executions, active, recent, actorId, actor
               {materials.failed ? "暂时无法核对草稿素材。" : "部分草稿素材不存在或已失去访问权限。可以移除后重新选择。"}
               <Button type="button" variant="ghost" size="xs" onClick={materials.refresh}>重新检查</Button>
             </div>}
-          </MessageComposer>
+          </ComposerInput>}
         </footer>
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>
   );
+}
+
+function submissionId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function makeRepository(active: ThreadMessage[], variants: History[], executions: Execution[]) {
+  const listed = new Set(active.map(row => row.id));
+  const alternatives = variants.filter(row => !listed.has(row.id)).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const rendered = new Map(assistantMessages(alternatives, executions.filter(row => row.replyId)).map(row => [row.id, row]));
+  const messages: { message: ThreadMessage; parentId: string | null }[] =
+    active.map((message, index) => ({ message, parentId: index ? active[index - 1].id : null }));
+  for (const row of alternatives) {
+    if (row.parentId && !listed.has(row.parentId)) continue;
+    const message = rendered.get(row.id);
+    if (message) {
+      messages.push({ message, parentId: row.parentId ?? null });
+      listed.add(row.id);
+    }
+  }
+  return { headId: active.at(-1)?.id ?? null, messages };
+}
+
+function WelcomePrompt({ onChoose }: { onChoose: (prompt: string) => void }) {
+  const prompt = useAuiState(state => state.suggestion.prompt);
+  return <SuggestionPrimitive.Trigger asChild onClick={() => onChoose(prompt)}>
+    <Button type="button" size="sm" variant="outline" className="max-md:min-h-11">
+      <SuggestionPrimitive.Title />
+    </Button>
+  </SuggestionPrimitive.Trigger>;
+}
+
+function EditComposer() {
+  return <MessagePrimitive.Root className="grid w-full max-w-[37rem] justify-self-end gap-2 rounded-md border bg-muted/40 p-3">
+    <ComposerPrimitive.Root className="grid gap-2">
+      <ComposerPrimitive.Input asChild><Textarea aria-label="编辑消息" maxLength={16000} autoFocus /></ComposerPrimitive.Input>
+      <div className="flex items-center justify-end gap-2">
+        <ComposerPrimitive.Cancel asChild><Button type="button" variant="ghost" size="sm">取消</Button></ComposerPrimitive.Cancel>
+        <ComposerPrimitive.Send asChild><Button type="button" size="sm">保存并发送</Button></ComposerPrimitive.Send>
+      </div>
+    </ComposerPrimitive.Root>
+  </MessagePrimitive.Root>;
+}
+
+function BranchPicker({ disabled }: { disabled?: boolean }) {
+  return <BranchPickerPrimitive.Root hideWhenSingleBranch aria-label="消息分支" className="flex items-center gap-1 text-xs tabular-nums">
+    <BranchPickerPrimitive.Previous asChild><Button disabled={disabled} type="button" variant="ghost" size="icon-sm"
+      className="max-md:size-10" aria-label="上一分支"><ChevronLeftIcon /></Button></BranchPickerPrimitive.Previous>
+    <BranchPickerPrimitive.Number /> / <BranchPickerPrimitive.Count />
+    <BranchPickerPrimitive.Next asChild><Button disabled={disabled} type="button" variant="ghost" size="icon-sm"
+      className="max-md:size-10" aria-label="下一分支"><ChevronRightIcon /></Button></BranchPickerPrimitive.Next>
+  </BranchPickerPrimitive.Root>;
+}
+
+function CopyMessage() {
+  const content = useAuiState(state => state.message.content);
+  const [copied, setCopied] = useState(false);
+  const text = content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
+  const control = <Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10"
+    aria-label={copied ? "已复制消息" : "复制消息"} title={copied ? "已复制" : "复制消息"} disabled={!text}><CopyIcon /></Button>;
+  if (typeof navigator !== "undefined" && navigator.clipboard) return <ActionBarPrimitive.Copy asChild>{control}</ActionBarPrimitive.Copy>;
+  return <Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10"
+    aria-label={copied ? "已复制消息" : "复制消息"} disabled={!text} onClick={event => {
+      const button = event.currentTarget;
+      const field = document.createElement("textarea");
+      field.value = text;
+      field.className = "sr-only";
+      document.body.append(field);
+      field.select();
+      setCopied(document.execCommand("copy"));
+      field.remove();
+      button.focus();
+    }}><CopyIcon /></Button>;
 }
 
 function Author({ fallback }: { fallback: string }) {
@@ -333,21 +468,29 @@ function Author({ fallback }: { fallback: string }) {
   return <strong className="block text-sm font-semibold">{typeof name === "string" ? name : fallback}</strong>;
 }
 
-function UserMessage({ fallback, actorId }: { fallback: string; actorId: string }) {
+function UserMessage({ fallback, actorId, archived }: { fallback: string; actorId: string; archived?: boolean }) {
   const id = useAuiState(state => state.message.id);
   const authorId = useAuiState(state => state.message.metadata.custom?.authorId);
   const assets = useAuiState(state => state.message.metadata.custom?.attachments) as ChatAsset[] | undefined;
   return <MessagePrimitive.Root data-message-id={id} data-own={!authorId || authorId === actorId}
       className="grid max-w-[min(100%,37rem)] gap-1 justify-self-start rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere data-[own=true]:justify-self-end data-[own=true]:border-transparent data-[own=true]:bg-muted">
-      <Author fallback={fallback} /><MessagePrimitive.Parts />
+      <Author fallback={fallback} /><div data-aui-quote-selectable><MessagePrimitive.Parts /></div>
       {assets?.length ? <ul className="grid min-w-0 gap-2 pt-1" aria-label="消息素材">
         {assets.map(asset => <li key={asset.id} className="min-w-0"><MessageAsset asset={asset} /></li>)}
       </ul> : null}
+      <ActionBarPrimitive.Root hideWhenRunning className="flex flex-wrap items-center gap-1">
+        <CopyMessage />
+        {authorId === actorId && !archived && <AuiIf condition={state => !state.thread.isRunning}>
+          <ActionBarPrimitive.Edit asChild><Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10"
+            aria-label="编辑消息" title="编辑消息"><PencilIcon /></Button></ActionBarPrimitive.Edit>
+        </AuiIf>}
+        <BranchPicker disabled={archived} />
+      </ActionBarPrimitive.Root>
   </MessagePrimitive.Root>;
 }
 
 function MessageMarkdown({ text, streaming }: { text: string; streaming?: boolean }) {
-  return <div data-streamed-reply={streaming || undefined} className="message-markdown min-w-0 max-w-full whitespace-normal wrap-anywhere">
+  return <div data-aui-quote-selectable data-streamed-reply={streaming || undefined} className="message-markdown min-w-0 max-w-full whitespace-normal wrap-anywhere">
     <Markdown text={text} />
   </div>;
 }
@@ -356,8 +499,9 @@ function BotAvatar() {
   return <span className="grid size-7 place-items-center rounded-md bg-muted text-muted-foreground" aria-hidden="true"><BotIcon className="size-4" /></span>;
 }
 
-function AssistantMessage({ fallback, onPreview, onReference }: {
+function AssistantMessage({ fallback, archived, speech, onPreview, onReference }: {
   fallback: string; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void; onReference: (item: Publication) => void;
+  archived?: boolean; speech: boolean;
 }) {
   const id = useAuiState(state => state.message.id);
   const review = useContext(ReviewActionContext);
@@ -370,7 +514,7 @@ function AssistantMessage({ fallback, onPreview, onReference }: {
       <div className="flex flex-wrap items-center gap-2"><Author fallback={fallback} />
         {execution && execution.progress.state !== "succeeded" && <TaskBadge state={execution.progress.state} />}
       </div>
-      {execution?.retryOf && <p className="text-xs text-muted-foreground">重试同一请求</p>}
+      {execution?.retryOf && <p className="text-xs text-muted-foreground">{execution.regenerated ? "重新生成" : "重试同一请求"}</p>}
       <MessagePrimitive.GroupedParts groupBy={groupBy}>
         {({ part, children }) => {
           switch (part.type) {
@@ -399,7 +543,7 @@ function AssistantMessage({ fallback, onPreview, onReference }: {
                 const skills = part.data as NonNullable<Execution["progress"]["skills"]>;
                 if (!skills.length) return <p className="text-xs text-muted-foreground">本次未加载 Skill</p>;
                 return <p className="text-xs text-muted-foreground">已加载 Skill{skills.map(skill =>
-                  <span key={skill.id} className="ml-2 inline-block">{skill.name} · v{skill.version}</span>)}</p>;
+                  <span key={skill.id} className="ml-2 inline-block">{skill.name}</span>)}</p>;
               }
               if (part.name === "botbot-model") {
                 const { model, entered } = part.data as { model?: Execution["model"]; entered: boolean };
@@ -420,11 +564,27 @@ function AssistantMessage({ fallback, onPreview, onReference }: {
       {execution?.detail && execution.progress.state !== "cancelled" && <p role="status" className="text-xs text-muted-foreground">
         {chatErrorText(execution.detail)}
       </p>}
-      {execution?.canRetry && <ActionBarPrimitive.Root className="flex">
-        <ActionBarPrimitive.Reload asChild><Button type="button" variant="outline" size="sm" className="max-md:min-h-11">
+      <ActionBarPrimitive.Root hideWhenRunning className="flex flex-wrap items-center gap-1">
+        {execution?.replyId && <><CopyMessage />
+          {speech && <>
+            <ActionBarPrimitive.Speak asChild><Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10" aria-label="朗读回复" title="朗读回复"><Volume2Icon /></Button></ActionBarPrimitive.Speak>
+            <AuiIf condition={state => state.message.speech != null}><ActionBarPrimitive.StopSpeaking asChild>
+              <Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10" aria-label="停止朗读"><VolumeXIcon /></Button>
+            </ActionBarPrimitive.StopSpeaking></AuiIf>
+          </>}
+          <ActionBarPrimitive.FeedbackPositive asChild><Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10 aria-pressed:bg-muted"
+            aria-label="回复有帮助" title="回复有帮助"><ThumbsUpIcon /></Button></ActionBarPrimitive.FeedbackPositive>
+          <ActionBarPrimitive.FeedbackNegative asChild><Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10 aria-pressed:bg-muted"
+            aria-label="回复没有帮助" title="回复没有帮助"><ThumbsDownIcon /></Button></ActionBarPrimitive.FeedbackNegative>
+        </>}
+        {!archived && execution?.canRegenerate && <ActionBarPrimitive.Reload asChild>
+          <Button type="button" variant="ghost" size="icon-sm" className="max-md:size-10" aria-label="重新生成回复" title="重新生成回复"><RotateCcwIcon /></Button>
+        </ActionBarPrimitive.Reload>}
+        {!archived && execution?.canRetry && <ActionBarPrimitive.Reload asChild><Button type="button" variant="outline" size="sm" className="max-md:min-h-11">
           <RotateCcwIcon aria-hidden="true" />重试同一请求
-        </Button></ActionBarPrimitive.Reload>
-      </ActionBarPrimitive.Root>}
+        </Button></ActionBarPrimitive.Reload>}
+        <BranchPicker disabled={archived} />
+      </ActionBarPrimitive.Root>
     </div>
   </MessagePrimitive.Root>;
 }

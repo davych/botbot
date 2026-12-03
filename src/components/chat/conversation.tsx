@@ -1,14 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { BotIcon, FilesIcon, HashIcon, ListTodoIcon, Settings2Icon, UserRoundIcon } from "lucide-react";
+import { BotIcon, FilesIcon, HashIcon, ListTodoIcon, MessagesSquareIcon, Settings2Icon, UserRoundIcon, UsersIcon } from "lucide-react";
 import { ArtifactPane } from "@/components/artifacts/pane";
 import { Preview } from "@/components/artifacts/preview";
 import type { ReviewAction } from "@/components/artifacts/review-button";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { ChannelBotBinding, ChannelSettings, type BindableBot, type ChannelBot } from "../channels";
+import { ChannelBotBinding, ChannelSettings, type BindableBot, type ChannelBot, type ChannelMember } from "../channels";
 import { Memories } from "./memories";
 import { PreviewLink, ThreadDetails } from "./details";
 import type { ReviewDraft } from "./review-composer";
@@ -17,22 +17,32 @@ import type { ArtifactKind, Publication } from "@/shared/contracts/artifacts";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { Execution } from "@/shared/contracts/activity";
 import { useConversationDraft } from "./conversation-inputs";
+import type { ThreadListRow } from "@/shared/contracts/channels";
+import { ThreadHistoryList, type ThreadChange } from "./thread-list";
+import type { useChannelRtc } from "./channel-rtc";
+import { request } from "../api";
 
 export type ConversationSnapshot = {
-  thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string };
+  thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string; archivedAt?: string | null };
+  botName?: string;
+  variants?: History[];
+  hasEarlier?: boolean;
   defaultModelId?: string | null;
   history: History[]; active: Active[]; recent: Active[]; artifacts: (Publication & { kind: ArtifactKind })[];
   executions?: Execution[];
-  channelCursor: number; bots: ChannelBot[];
+  channelCursor: number; bots: ChannelBot[]; members?: ChannelMember[];
 };
 
 type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: number };
 
 export function Conversation({ snapshot, actor, canManageChannel, bindable, models, unavailableModels, demo, heading, sidebarTrigger, notice,
-  onRefresh, onRefreshBindable, onReloadError, onLeave }: {
+  channelName, channelThreads, onThreadOpen, onThreadNew, onThreadChange, realtime, onRefresh, onRefreshBindable, onReloadError, onLeave }: {
   snapshot: ConversationSnapshot; actor: { id: string; name: string }; canManageChannel: boolean; bindable: BindableBot[];
   models: ChatModel[]; unavailableModels: UnavailableModel[]; demo: boolean;
   heading: Ref<HTMLHeadingElement>; sidebarTrigger: Ref<HTMLButtonElement>; notice?: ReactNode;
+  channelName?: string; channelThreads: ThreadListRow[]; onThreadOpen: (id: string) => void;
+  onThreadNew: () => void; onThreadChange: (id: string, change: ThreadChange) => Promise<void>;
+  realtime?: ReturnType<typeof useChannelRtc>;
   onRefresh: () => Promise<void>; onRefreshBindable: () => Promise<void>; onReloadError: (error: unknown) => void; onLeave: () => void;
 }) {
   const { thread, history, active, recent, artifacts, bots } = snapshot;
@@ -41,6 +51,8 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   const [review, setReview] = useState<ReviewDraft>();
   const [docked, setDocked] = useState(false);
   const [bindingOpen, setBindingOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [older, setOlder] = useState<{ anchor: string; history: History[]; executions: Execution[]; hasEarlier: boolean }>();
   const previewOpenings = useRef(0);
   const body = useRef<HTMLDivElement>(null);
   const catalogButton = useRef<HTMLButtonElement>(null);
@@ -49,6 +61,14 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   const bindingOpener = useRef<HTMLButtonElement | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const channel = thread.kind === "channel";
+  const title = channelName ?? thread.name;
+  const online = realtime?.state.online ?? [];
+  const anchor = history[0]?.id;
+  const earlier = older && older.anchor === anchor ? older : undefined;
+  const completeHistory = earlier ? [...earlier.history, ...history] : history;
+  const completeExecutions = earlier ? [...new Map([...earlier.executions, ...(snapshot.executions ?? [])].map(row => [row.id, row])).values()]
+    : snapshot.executions;
+  const hasEarlier = earlier?.hasEarlier ?? snapshot.hasEarlier;
   const availableBots = bindable.filter(bot => !bots.some(bound => bound.id === bot.id));
   const Icon = channel ? HashIcon : BotIcon;
   const SettingsIcon = channel ? Settings2Icon : UserRoundIcon;
@@ -103,10 +123,12 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
       <div className="mr-auto flex min-w-0 flex-1 items-center gap-2.5">
         <span className="hidden size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground sm:grid" aria-hidden="true"><Icon className="size-[1.125rem]" /></span>
         <div className="min-w-0">
-          <h1 ref={heading} tabIndex={-1} title={thread.name}
-            className="line-clamp-2 rounded-sm text-base leading-tight font-semibold wrap-anywhere focus-visible:outline-2 sm:text-lg md:block md:truncate">{thread.name}</h1>
+          <h1 ref={heading} tabIndex={-1} title={title}
+            className="line-clamp-2 rounded-sm text-base leading-tight font-semibold wrap-anywhere focus-visible:outline-2 sm:text-lg md:block md:truncate">{title}</h1>
           <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-            <Icon className="size-3 sm:hidden" aria-hidden="true" />{channel ? "协作频道" : "私人会话"}
+            <Icon className="size-3 sm:hidden" aria-hidden="true" />
+            {channel ? <span className="truncate">{thread.name === title ? "协作频道" : thread.name}</span>
+              : <span className="truncate">{actor.name} ↔ {snapshot.botName ?? "演示 Bot"}</span>}
           </p>
         </div>
       </div>
@@ -116,11 +138,24 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
         <SheetContent side="top" className="max-h-dvh gap-0">
           <SheetHeader className="min-h-0 pr-14">
             <SheetTitle>{channel ? "频道全名" : "会话全名"}</SheetTitle>
-            <SheetDescription className="overflow-y-auto text-base text-foreground wrap-anywhere">{thread.name}</SheetDescription>
+            <SheetDescription className="overflow-y-auto text-base text-foreground wrap-anywhere">{title}</SheetDescription>
           </SheetHeader>
         </SheetContent>
       </Sheet>
       <div className="col-span-full flex shrink-0 flex-wrap items-center justify-end gap-1 px-1 sm:gap-2 md:flex-nowrap md:px-0">
+        {channel && <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+          <SheetTrigger asChild><Button type="button" variant="ghost" size="sm" className="max-md:min-h-11 xl:hidden">
+            <MessagesSquareIcon />线程
+          </Button></SheetTrigger>
+          <SheetContent side="left" className="w-full gap-0 sm:max-w-sm">
+            <SheetHeader><SheetTitle>频道线程</SheetTitle><SheetDescription>{title}</SheetDescription></SheetHeader>
+            <div className="min-h-0 overflow-y-auto px-3 pb-4">
+              <ThreadHistoryList rows={channelThreads} active={thread.id} title="历史" onChange={onThreadChange}
+                onOpen={id => { setHistoryOpen(false); onThreadOpen(id); }}
+                onNew={() => { setHistoryOpen(false); onThreadNew(); }} />
+            </div>
+          </SheetContent>
+        </Sheet>}
         <Button ref={catalogButton} type="button" variant={panel?.kind === "list" ? "secondary" : "outline"} size="sm"
           className="max-md:min-h-11 max-sm:gap-1" aria-expanded={panel?.kind === "list"}
           aria-haspopup={docked ? undefined : "dialog"} aria-controls={panel ? "thread-artifacts" : undefined}
@@ -137,13 +172,18 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
           if (open && channel && canManageChannel) void onRefreshBindable().catch(onReloadError);
         }}>
           <SheetTrigger asChild><Button variant="ghost" size="sm" className={channel ? "max-md:min-h-11" : "max-md:size-11 max-md:p-0"} aria-label={settingsLabel} title={settingsLabel}>
-            <SettingsIcon />{channel && <span className="md:hidden">设置</span>}<span className="hidden md:inline">{settingsLabel}</span>
+            {channel ? <UsersIcon /> : <SettingsIcon />}
+            {channel ? <span className="text-xs tabular-nums">
+              {snapshot.members?.length ?? 0} 人 · {bots.length} 智能体 · {online.length} 在线
+              {canManageChannel && <span className="ml-1.5 font-medium text-foreground">邀请</span>}
+            </span>
+              : <span className="hidden md:inline">{settingsLabel}</span>}
           </Button></SheetTrigger>
           <SheetContent className="w-full gap-0 sm:max-w-md">
             <SheetHeader><SheetTitle>{settingsLabel}</SheetTitle>
               <SheetDescription>{channel ? canManageChannel ? "管理成员、Bot 和频道连接。" : "查看本频道的成员和 Bot。" : "管理这个 Bot 在你的私聊中可用的偏好。"}</SheetDescription></SheetHeader>
             <div className="min-h-0 overflow-y-auto px-4 pb-5">
-              {thread.channelId ? <ChannelSettings channelId={thread.channelId} bindable={bindable} onChanged={onRefresh} onLeave={onLeave} /> : <Memories threadId={thread.id} />}
+              {thread.channelId ? <ChannelSettings channelId={thread.channelId} bindable={bindable} online={online} onChanged={onRefresh} onLeave={onLeave} /> : <Memories threadId={thread.id} />}
             </div>
           </SheetContent>
         </Sheet>}
@@ -168,6 +208,11 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
         </Sheet>
       </div>
     </header>
+    {channel && realtime && <div className="flex shrink-0 items-center gap-1.5 border-b bg-muted/30 px-4 py-1 text-xs text-muted-foreground"
+      data-rtc-open={realtime.state.open} data-rtc-sent={realtime.state.sent} data-rtc-received={realtime.state.received}>
+      <span className={`size-1.5 rounded-full ${realtime.state.open ? "bg-emerald-600" : "bg-muted-foreground"}`} aria-hidden="true" />
+      {realtime.state.open ? "WebRTC 已连接" : realtime.state.status === "joining" ? "正在加入频道" : "服务器同步"}
+    </div>}
     {thread.channelId && canManageChannel && <Sheet open={bindingOpen} onOpenChange={setBindingOpen}>
       <SheetContent side="bottom" className="mx-auto max-h-dvh max-w-lg gap-0 sm:rounded-t-lg" onCloseAutoFocus={event => {
         event.preventDefault();
@@ -186,9 +231,23 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     </Sheet>}
     {notice}
     <div ref={body} className="flex min-h-0 min-w-0 flex-1">
-      <Thread id={thread.id} history={history} executions={snapshot.executions} active={active} recent={recent} actorId={actor.id} actorName={actor.name}
-        botName={thread.name} botId={thread.botId} bots={bots} channel={channel} models={models} unavailableModels={unavailableModels}
-        defaultModelId={snapshot.defaultModelId} demo={demo} draft={draft}
+      {channel && <aside className="hidden w-56 shrink-0 overflow-y-auto border-r bg-muted/25 p-3 xl:block 2xl:w-64"
+        aria-label="频道线程">
+        <ThreadHistoryList rows={channelThreads} active={thread.id} title="频道线程" onOpen={onThreadOpen} onNew={onThreadNew} onChange={onThreadChange} />
+      </aside>}
+      <Thread id={thread.id} history={completeHistory} variants={snapshot.variants} archived={Boolean(thread.archivedAt)}
+        hasEarlier={hasEarlier} onLoadEarlier={async () => {
+          const first = completeHistory[0]?.seq;
+          if (!first || !anchor) return;
+          try {
+            const page = await request<ConversationSnapshot>(`/api/threads/${thread.id}?before=${first}`);
+            setOlder({ anchor, history: [...page.history, ...(earlier?.history ?? [])],
+              executions: [...(page.executions ?? []), ...(earlier?.executions ?? [])], hasEarlier: Boolean(page.hasEarlier) });
+          } catch (error) { onReloadError(error); }
+        }}
+        executions={completeExecutions} active={active} recent={recent} actorId={actor.id} actorName={actor.name}
+        botName={snapshot.botName ?? (channel ? title : "演示 Bot")} botId={thread.botId} bots={bots} channel={channel} models={models} unavailableModels={unavailableModels}
+        defaultModelId={snapshot.defaultModelId} demo={demo} draft={draft} onPacket={realtime?.send}
         canManageBots={canManageChannel} onAddBot={canManageChannel && availableBots.length > 0 ? trigger => {
           bindingOpener.current = trigger;
           setBindingOpen(true);

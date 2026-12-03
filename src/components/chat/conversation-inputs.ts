@@ -6,6 +6,7 @@ const draftSchema = z.object({
   id: z.string().regex(/^[0-9a-f]{32}$/), text: z.string().max(16000),
   assetIds: z.array(z.uuid()).max(8), botIds: z.array(z.uuid()).max(8),
   reference: z.object({ versionId: z.uuid(), title: z.string() }).optional(),
+  quote: z.object({ messageId: z.uuid(), text: z.string().max(2000) }).optional(),
 });
 type Draft = z.infer<typeof draftSchema>;
 const empty: Draft = { id: "", text: "", assetIds: [], botIds: [] };

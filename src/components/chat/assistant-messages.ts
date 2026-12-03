@@ -5,7 +5,8 @@ import type { Publication } from "@/shared/contracts/artifacts";
 
 export type History = {
   id: string; role: "assistant" | "user"; body: string; authorName: string; authorId?: string | null; createdAt?: string;
-  publication?: Publication; clientId?: string | null; attachments?: ChatAsset[];
+  publication?: Publication; clientId?: string | null; attachments?: ChatAsset[]; seq?: number;
+  parentId?: string | null; feedback?: "positive" | "negative";
 };
 
 export function toolStatus(tool: ProgressTool, state: TaskProgress["state"]): ToolCallMessagePartStatus {
@@ -22,7 +23,7 @@ type AssistantPart = Exclude<ThreadMessageLike["content"], string>[number];
 function toolPart(tool: ProgressTool, progress: TaskProgress): AssistantPart {
   const preview = tool.preview;
   const target = preview && preview.kind !== "unavailable" ? `目标  合成记录 ${preview.target.recordId}` : undefined;
-  const connection = preview?.connection && `连接  ${preview.connection.name} · v${preview.connection.version}`;
+  const connection = preview?.connection && `连接  ${preview.connection.name}`;
   const fieldChange = preview?.kind === "round1_mark_checked" ? "字段变化  marked → true（标为已核对）" : undefined;
   const unavailable = preview?.kind === "unavailable" ? "此操作没有可展示的目标和字段变化。"
     : tool.approval && !preview ? "此任务未记录可展示的连接、目标和字段变化。" : undefined;
@@ -60,7 +61,8 @@ function assistant(execution: Execution, showEmptySkills: boolean, row?: History
   if (body) content.push({ type: "text", text: body });
   if (row?.publication) content.push({ type: "data", name: "botbot-artifact", data: row.publication });
   return fromThreadMessageLike({ role: "assistant", id, status, content, createdAt: row?.createdAt ? new Date(row.createdAt) : undefined,
-    metadata: { custom: { authorName: row?.authorName ?? execution.botName, execution } },
+    metadata: { custom: { authorName: row?.authorName ?? execution.botName, execution },
+      submittedFeedback: row?.feedback ? { type: row.feedback } : undefined },
   }, id, status);
 }
 
@@ -82,7 +84,9 @@ export function assistantMessages(history: History[], executions: Execution[]) {
     if (execution) output.push(assistant(execution, botsWithSkills.has(execution.botId), row));
     else output.push(fromThreadMessageLike({ id: row.id, role: row.role, createdAt: row.createdAt ? new Date(row.createdAt) : undefined,
       content: [{ type: "text", text: row.body }, ...(row.publication ? [{ type: "data" as const, name: "botbot-artifact", data: row.publication }] : [])],
-      metadata: { custom: { authorName: row.authorName, authorId: row.authorId, attachments: row.attachments } },
+      metadata: { custom: { authorName: row.authorName, authorId: row.authorId, attachments: row.attachments },
+        ...(row.role === "assistant" && row.feedback ? { submittedFeedback: { type: row.feedback } } : {}),
+      },
     }, row.id, { type: "complete", reason: "stop" }));
     for (const execution of byMessage.get(row.id) ?? []) output.push(assistant(execution, botsWithSkills.has(execution.botId)));
   }

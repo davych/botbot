@@ -24,7 +24,7 @@ test("mobile sidebar restores focus and keeps conversation URLs in browser histo
   expect(page.url()).not.toBe(first);
   await trigger.click();
   await expect(sidebar.getByRole("link", { name: "手机端讨论" })).toHaveAttribute("aria-current", "page");
-  await sidebar.getByRole("link", { name: "演示会话", exact: true }).click();
+  await sidebar.getByRole("button", { name: "演示会话", exact: true }).click();
   await expect(page).toHaveURL(first);
   await page.goBack();
   await expect(page.getByRole("heading", { name: "手机端讨论" })).toBeVisible();

@@ -12,6 +12,7 @@ export type Channel = { id: string; threadId: string; name: string; description:
 export type Invite = { id: string; channelId: string; name: string; from: string };
 export type ChannelBot = { id: string; name: string; kind: "private" | "system"; modelId?: string | null };
 export type BindableBot = Pick<ChannelBot, "id" | "name">;
+export type ChannelMember = { id: string; name: string; enabled: boolean };
 
 export function ChannelsPanel({ channels, invites, open, refresh, focusForm }: {
   channels: Channel[]; invites: Invite[]; open: (threadId: string) => Promise<void>; refresh: () => Promise<void>; focusForm?: boolean;
@@ -68,7 +69,7 @@ export function ChannelsPanel({ channels, invites, open, refresh, focusForm }: {
   </div>;
 }
 
-type Details = { channel: Channel; members: { id: string; name: string; enabled: boolean }[]; bots: ChannelBot[]; canManage: boolean };
+type Details = { channel: Channel; members: ChannelMember[]; bots: ChannelBot[]; canManage: boolean };
 
 function BotBindingForm({ bots, busy, onBind, onCancel }: {
   bots: BindableBot[]; busy: boolean; onBind: (botId: string) => void; onCancel?: () => void;
@@ -110,13 +111,14 @@ export function ChannelBotBinding({ channelId, bots, onBound, onCancel }: {
   </div>;
 }
 
-export function ChannelSettings({ channelId, bindable, onChanged, onLeave }: {
-  channelId: string; bindable: BindableBot[]; onChanged: () => Promise<void>; onLeave: () => void;
+export function ChannelSettings({ channelId, bindable, online, onChanged, onLeave }: {
+  channelId: string; bindable: BindableBot[]; online: string[]; onChanged: () => Promise<void>; onLeave: () => void;
 }) {
   const [details, setDetails] = useState<Details>();
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const url = "/api/channels/" + channelId;
   useEffect(() => {
     const controller = new AbortController();
@@ -156,18 +158,30 @@ export function ChannelSettings({ channelId, bindable, onChanged, onLeave }: {
         <Label className="field">成员邮箱<Input name="email" type="email" required placeholder="已注册账号的邮箱" /></Label>
         <Button variant="default" disabled={busy}>发送邀请</Button>
       </form> : <Button variant="outline" disabled={busy} onClick={() => void send({ action: "leave" }, "", true)}>退出频道</Button>}
+      <h3>真人成员</h3>
       <ul className="settings-list" aria-label="频道成员">{details.members.map(member => <li key={member.id}>
-        <span>{member.name}{member.id === details.channel.ownerId ? " · 创建者" : member.enabled ? "" : " · 停用"}</span>
+        <div className="min-w-0">
+          <span>{member.name}{member.id === details.channel.ownerId ? " · 创建者" : ""}</span>
+          <p className="text-xs text-muted-foreground">{member.enabled ? online.includes(member.id) ? "在线" : "离线" : "停用"}</p>
+        </div>
         {details.canManage && member.id !== details.channel.ownerId &&
           <Button variant="outline" disabled={busy} onClick={() => void send({ action: "remove-member", userId: member.id }, "成员已移除。")}>移除成员</Button>}
       </li>)}</ul>
+      <h3>智能体</h3>
       {details.canManage && <BotBindingForm bots={bindable.filter(bot => !details.bots.some(bound => bound.id === bot.id))}
         busy={busy} onBind={botId => void send({ action: "bind", botId }, "Bot 已加入频道。")} />}
       <ul className="settings-list" aria-label="已绑定的 Bot">{details.bots.map(bot => <li key={bot.id}>
         <span>@{bot.name}</span>
         {details.canManage && <Button variant="outline" disabled={busy} onClick={() => void send({ action: "unbind", botId: bot.id }, "Bot 已移除。")}>移除 Bot</Button>}
       </li>)}</ul>
-      {details.canManage && <ConnectionsPanel scope="channel" channelId={channelId} onSaved={onChanged} />}
+      {details.canManage && <div className="flex flex-wrap items-start gap-2 border-t pt-4">
+        <ConnectionsPanel scope="channel" channelId={channelId} onSaved={onChanged} />
+        {confirmDelete ? <div className="w-full space-y-2" role="group" aria-label="确认删除频道">
+          <p className="text-sm">删除「{details.channel.name}」后，所有成员都将失去对频道及其线程的访问。</p>
+          <Button type="button" variant="destructive" disabled={busy} onClick={() => void send({ action: "delete" }, "", true)}>确认删除频道</Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => setConfirmDelete(false)}>取消</Button>
+        </div> : <Button type="button" variant="outline" onClick={() => setConfirmDelete(true)}>删除频道</Button>}
+      </div>}
     </>}
   </section>;
 }

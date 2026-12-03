@@ -1,0 +1,38 @@
+"use client";
+
+import { useState, type ReactNode } from "react";
+import { BotIcon } from "lucide-react";
+import { Card } from "@/components/ui/card";
+
+export type BotCardData = { id: string; name: string; description?: string; avatarUrl?: string | null };
+
+export function BotAvatar({ name, url }: { name: string; url?: string | null }) {
+  const [failedUrl, setFailedUrl] = useState<string>();
+  return <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-lg bg-muted text-muted-foreground" aria-hidden="true">
+    {url && failedUrl !== url ? (
+      /* eslint-disable-next-line @next/next/no-img-element */
+      <img src={url} alt="" referrerPolicy="no-referrer" title={name} className="size-full object-cover" loading="lazy" onError={() => setFailedUrl(url)} />
+    ) : <BotIcon className="size-6" />}
+  </span>;
+}
+
+export function BotGrid<T extends BotCardData>({ bots, action, menu, detail, label }: {
+  bots: readonly T[]; action: (bot: T) => ReactNode; menu?: (bot: T) => ReactNode; detail?: (bot: T) => ReactNode; label: string;
+}) {
+  return <div aria-label={label} className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-3">
+    {bots.map(bot => <Card key={bot.id} className="grid content-start gap-3 p-4 shadow-none" role="article" aria-label={bot.name}>
+      <div className="flex min-w-0 items-start gap-3">
+        <BotAvatar name={bot.name} url={bot.avatarUrl} />
+        <div className="min-w-0 flex-1">
+          <h3 className="line-clamp-2 text-base font-semibold leading-snug wrap-anywhere" title={bot.name}>{bot.name}</h3>
+          {detail?.(bot)}
+        </div>
+        {menu?.(bot)}
+      </div>
+      {bot.description && <p className="line-clamp-3 min-h-10 text-sm leading-relaxed text-muted-foreground wrap-anywhere" title={bot.description}>
+        {bot.description}
+      </p>}
+      <div className="flex flex-wrap gap-2 self-end">{action(bot)}</div>
+    </Card>)}
+  </div>;
+}

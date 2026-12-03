@@ -1,12 +1,13 @@
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
-import { EventType } from "@ag-ui/core";
+import { and, asc, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
+import { EventType, type BaseEvent } from "@ag-ui/core";
+import { RunFinishedEventSchema } from "@ag-ui/core/schemas";
 import { db } from "../db";
-import { artifacts, artifactVersions, assets, botTools, channelEvents, messageAssets, messages, taskEvents, tasks } from "../db/schema";
+import { artifacts, artifactVersions, assets, botTools, channelEvents, messageAssets, messageFeedback, messages, taskEvents, tasks, threads } from "../db/schema";
 import { type Actor, HttpError, requireThread } from "../dal";
 import { webQueue } from "../queue";
 import { finalStates, lockThread, nextTask, openStates } from "../agent/state";
 import { privateBot } from "./bots";
-import { channelBot, channelDirectory } from "./channels";
+import { channelBot, channelDirectory, channelPeople } from "./channels";
 import { channelEvent } from "./channel-events";
 import { resolveModel } from "../providers/config";
 import { pinConnections } from "../mcp/config";
@@ -14,6 +15,8 @@ import { assetInfo, listArtifacts, referenceForThread, scopedAssets } from "./ar
 import { conversationExecutions } from "../agent/executions";
 import { isImageAsset, type ChatAsset, type SendMessage } from "@/shared/contracts/chat";
 import { publicToolEvent } from "@/shared/contracts/activity";
+import { signChannelMessage } from "./channel-rtc";
+import { branchIds, idleBranch, moveBranch } from "./message-branches";
 
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
   if (input.options?.artifact && process.env.BOTBOT_DEMO !== "true") {
@@ -28,10 +31,20 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     ));
     if (previous) {
       const previousTasks = await tx.select().from(tasks).where(and(eq(tasks.messageId, previous.id), sql`${tasks.retryOf} is null`));
-      return { message: previous, tasks: previousTasks };
+      const attached = thread.channelId ? await tx.select(assetInfo).from(messageAssets)
+        .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(eq(messageAssets.messageId, previous.id))
+        .orderBy(asc(messageAssets.position)) : [];
+      const packet = thread.channelId ? makePacket(previous, thread.channelId, attached) : undefined;
+      return { message: previous, tasks: previousTasks, packet };
     }
+    if (thread.archivedAt) throw new HttpError(409, "请先恢复这个线程，再发送消息。");
+    const original = input.editMessageId ? await tx.query.messages.findFirst({ where: and(
+      eq(messages.id, input.editMessageId), eq(messages.threadId, input.threadId), eq(messages.authorId, who.id), eq(messages.role, "user"),
+    ) }) : undefined;
+    if (input.editMessageId && !original) throw new HttpError(404, "找不到可编辑的消息。");
+    if (original) await idleBranch(tx, input.threadId);
     const channelId = thread.channelId;
-    const { baseVersionId, reviewVersionId, artifact, requirements, assetIds } = input.options ?? {};
+    const { baseVersionId, reviewVersionId, artifact, requirements, assetIds, quote } = input.options ?? {};
     if (reviewVersionId && (!channelId || input.botIds?.length !== 1 || baseVersionId || artifact || requirements || assetIds?.length)) {
       throw new HttpError(400, "请选择一个频道 Bot 审阅指定的产物版本。");
     }
@@ -39,6 +52,13 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       .where(and(eq(tasks.threadId, input.threadId), inArray(tasks.state, openStates))).limit(20);
     if (reviewVersionId && queued.length) throw new HttpError(409, "请等待当前任务结束后再发送审阅。");
     if (queued.length === 20) throw new HttpError(429, "会话排队任务已满，请等待已有任务完成。");
+    if (queued.length && (await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.threadId, input.threadId),
+      inArray(tasks.state, openStates), sql`${tasks.options} ? 'regenerateParent'`)).limit(1)).length) {
+      throw new HttpError(409, "请等回复重新生成后继续发送。");
+    }
+    if (quote && !await tx.query.messages.findFirst({ columns: { id: true }, where: and(
+      eq(messages.id, quote.messageId), eq(messages.threadId, input.threadId),
+    ) })) throw new HttpError(404, "找不到引用的消息。");
     const referenceId = reviewVersionId ?? baseVersionId;
     const reference = referenceId ? await referenceForThread(tx, input.threadId, referenceId) : undefined;
     if (baseVersionId && !reference?.currentId) throw new HttpError(404, "找不到当前会话的基准版本。");
@@ -48,7 +68,9 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     const choice = input.providerSelection;
     if (choice && !selected.length) throw new HttpError(400, "请先 @ 要使用该模型的 Bot。");
     const override = choice && await resolveModel(choice.modelProfileId, tx, choice.providerId);
-    const materials = await scopedAssets(who.id, input.threadId, [...new Set(assetIds ?? [])], tx);
+    const originalAssets = original && !assetIds ? await tx.select({ id: messageAssets.assetId }).from(messageAssets)
+      .where(eq(messageAssets.messageId, original.id)).orderBy(asc(messageAssets.position)) : [];
+    const materials = await scopedAssets(who.id, input.threadId, [...new Set(assetIds ?? originalAssets.map(row => row.id))], tx);
     const hasImages = materials.some(asset => isImageAsset(asset.type));
     const routes = await Promise.all(selected.map(async target => ({ target,
       model: override || (target?.version.modelId ? await resolveModel(target.version.modelId, tx) : null),
@@ -69,7 +91,10 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     }
     const [message] = await tx.insert(messages).values({
       threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
+      parentId: original ? original.parentId : thread.headMessageId,
     }).returning();
+    if (original) await moveBranch(tx, thread.id, message.id, true);
+    else await tx.update(threads).set({ headMessageId: message.id }).where(eq(threads.id, thread.id));
     if (materials.length) await tx.insert(messageAssets).values(materials.map((asset, position) => ({
       messageId: message.id, threadId: input.threadId, assetId: asset.id, position,
     })));
@@ -83,7 +108,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
         threadId: input.threadId, messageId: message.id, actorId: who.id,
         botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,
         providerVersionId: model?.providerVersion.id, modelName: model?.modelName, providerName: model?.providerName,
-        options: { ...input.options, ...(assetIds ? { assetIds: materials.map(asset => asset.id) } : {}),
+        options: { ...input.options, ...(materials.length ? { assetIds: materials.map(asset => asset.id) } : {}),
           ...(baseVersionId && reference?.currentId ? { baseCurrentId: reference.currentId } : {}) },
       }).returning();
       const remote = await pinConnections(tx, task, channelId);
@@ -91,21 +116,42 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       planned.push(task);
     }
     if (planned.length) await nextTask(boss, tx, input.threadId);
-    await channelEvent(tx, input.threadId, { kind: "message", id: message.id });
+    await channelEvent(tx, input.threadId, { kind: "message", id: message.id, state: original ? "branch" : "user" });
     for (const task of planned) await channelEvent(tx, input.threadId, { kind: "task", id: task.id, state: "queued" });
     rollback?.();
-    return { message, tasks: planned };
+    const packet = channelId ? makePacket(message, channelId, materials.map(({ id, name, width, height, type }) => ({
+      id, name, type, width, height,
+    }))) : undefined;
+    return { message, tasks: planned, packet };
   });
 }
 
-export async function snapshot(actorId: string, threadId: string) {
+function makePacket(row: typeof messages.$inferSelect, channelId: string, attachments: ChatAsset[]) {
+  if (!row.authorId || row.role !== "user") return;
+  return signChannelMessage({
+    channelId, threadId: row.threadId, id: row.id, seq: row.seq, authorId: row.authorId, authorName: row.authorName,
+    role: row.role, body: row.body, createdAt: row.createdAt.toISOString(), attachments, parentId: row.parentId,
+  });
+}
+
+export async function snapshot(actorId: string, threadId: string, before?: number) {
   return db.transaction(async tx => {
     const thread = await requireThread(actorId, threadId, tx);
     const defaultBot = thread.botId ? await privateBot(tx, actorId, thread.botId).catch(error => {
       if (error instanceof HttpError && error.status === 404) return undefined;
       throw error;
     }) : undefined;
-    const history = (await tx.select().from(messages).where(eq(messages.threadId, threadId)).orderBy(desc(messages.seq)).limit(250)).reverse();
+    const limit = 250;
+    const ids = thread.hasBranches && thread.headMessageId ? await branchIds(tx, threadId, thread.headMessageId, before, limit + 1) : undefined;
+    const history = (await tx.select().from(messages).where(and(eq(messages.threadId, threadId), before ? lt(messages.seq, before) : undefined,
+      ids ? inArray(messages.id, ids) : undefined)).orderBy(desc(messages.seq)).limit(limit + 1));
+    const hasEarlier = history.length > limit;
+    if (hasEarlier) history.pop();
+    history.reverse();
+    const variants = thread.hasBranches && before === undefined
+      ? await tx.select().from(messages).where(eq(messages.threadId, threadId)).orderBy(desc(messages.seq)).limit(750) : [];
+    const unique = new Map([...variants, ...history].map(row => [row.id, row]));
+    const available = [...unique.values()];
     const active = await tx.select({
       id: tasks.id, state: tasks.state, actorId: tasks.actorId, detail: tasks.detail,
     }).from(tasks).where(and(
@@ -117,16 +163,16 @@ export async function snapshot(actorId: string, threadId: string) {
     const channelId = thread.channelId;
     const [cursor] = channelId ? await tx.select({ seq: channelEvents.seq }).from(channelEvents)
       .where(eq(channelEvents.channelId, channelId)).orderBy(desc(channelEvents.seq)).limit(1) : [];
-    const bots = channelId ? await channelDirectory(channelId, tx) : [];
-    const replies = history.flatMap(row => row.replyTaskId ? [row.replyTaskId] : []);
+    const [bots, members] = channelId ? await Promise.all([channelDirectory(channelId, tx), channelPeople(channelId, tx)]) : [[], []];
+    const replies = available.flatMap(row => row.replyTaskId ? [row.replyTaskId] : []);
     const published = replies.length ? await tx.select({
       taskId: artifactVersions.taskId, id: artifacts.id, title: sql<string>`coalesce(${artifactVersions.title}, ${artifacts.title})`,
       version: artifactVersions.version, versionId: artifactVersions.id,
     }).from(artifactVersions).innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
       .where(inArray(artifactVersions.taskId, replies)) : [];
-    const executions = await conversationExecutions(tx, actorId, threadId, history);
+    const executions = await conversationExecutions(tx, actorId, threadId, available);
     const items = await listArtifacts(actorId, threadId, tx);
-    const userMessages = history.filter(row => row.role === "user").map(row => row.id);
+    const userMessages = available.filter(row => row.role === "user").map(row => row.id);
     const attachments = userMessages.length ? await tx.select({ messageId: messageAssets.messageId, asset: assetInfo }).from(messageAssets)
       .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(and(eq(messageAssets.threadId, threadId), inArray(messageAssets.messageId, userMessages)))
       .orderBy(asc(messageAssets.position)) : [];
@@ -136,13 +182,32 @@ export async function snapshot(actorId: string, threadId: string) {
       if (group) group.push(row.asset);
       else byMessage.set(row.messageId, [row.asset]);
     }
-    return { thread, defaultModelId: thread.botId ? defaultBot?.version.modelId : null, history: history.map(row => ({
-      ...row, publication: published.find(item => item.taskId === row.replyTaskId), attachments: byMessage.get(row.id),
-    })), executions, active, recent, channelCursor: cursor?.seq ?? 0, bots, artifacts: items };
+    const ratings = replies.length ? await tx.select({ id: messageFeedback.messageId, rating: messageFeedback.rating }).from(messageFeedback)
+      .where(and(eq(messageFeedback.actorId, actorId), inArray(messageFeedback.messageId,
+        available.filter(row => row.role === "assistant").map(row => row.id)))) : [];
+    const feedback = new Map(ratings.map(row => [row.id, row.rating]));
+    const render = (row: typeof messages.$inferSelect) => ({
+      ...row, publication: published.find(item => item.taskId === row.replyTaskId), attachments: byMessage.get(row.id), feedback: feedback.get(row.id),
+    });
+    return { thread, botName: defaultBot?.bot.name, defaultModelId: thread.botId ? defaultBot?.version.modelId : null, history: history.map(row => ({
+      ...render(row),
+    })), variants: variants.map(render), hasEarlier, executions, active, recent, channelCursor: cursor?.seq ?? 0, bots, members, artifacts: items };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-export function taskStream(task: typeof tasks.$inferSelect, actorId: string, after: number, protocol: boolean, signal: AbortSignal, follow = false) {
+const streamHeaders = { "Content-Type": "text/event-stream", "Cache-Control": "private, no-store, no-transform", "X-Accel-Buffering": "no" };
+type ProtocolStream = { runId?: string; parentRunId?: string; stopAtInterrupt?: boolean };
+
+export function emptyRun(threadId: string, runId: string) {
+  const frames: BaseEvent[] = [
+    { type: EventType.RUN_STARTED, threadId, runId },
+    { type: EventType.RUN_FINISHED, threadId, runId, outcome: { type: "success" } },
+  ];
+  return new Response(frames.map(event => "data: " + JSON.stringify(event) + "\n\n").join(""), { headers: streamHeaders });
+}
+
+export function taskStream(task: typeof tasks.$inferSelect, actorId: string, after: number, protocol: false | ProtocolStream,
+  signal: AbortSignal, follow = false) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let wake: (() => void) | undefined;
   let stopped = false;
@@ -159,6 +224,11 @@ export function taskStream(task: typeof tasks.$inferSelect, actorId: string, aft
       try {
         write(": connected\n\n");
         let heartbeat = Date.now();
+        let started = false;
+        let interrupted = false;
+        const emitProtocol = (event: BaseEvent, seq?: number) => write(
+          (seq === undefined ? "" : "id: " + seq + "\n") + "data: " + JSON.stringify(event) + "\n\n",
+        );
         while (!stopped && !signal.aborted) {
           await requireThread(actorId, task.threadId);
           const result = await db.transaction(async tx => ({
@@ -170,9 +240,39 @@ export function taskStream(task: typeof tasks.$inferSelect, actorId: string, aft
           for (const row of result.rows) {
             const previousSeq = after;
             after = row.seq;
-            const event = publicToolEvent(row.event);
-            write("id: " + row.seq + "\ndata: " + JSON.stringify(protocol ? event : { seq: row.seq, previousSeq, version: row.version, event }) + "\n\n");
+            let event = publicToolEvent(row.event);
+            if (!protocol) {
+              write("id: " + row.seq + "\ndata: " + JSON.stringify({ seq: row.seq, previousSeq, version: row.version, event }) + "\n\n");
+              continue;
+            }
+            const metadata = { ...event.metadata, botbotCursor: { seq: row.seq, previousSeq, version: row.version, taskId: task.id } };
+            const runId = protocol.runId;
+            if (runId && !started && event.type !== EventType.RUN_STARTED) {
+              emitProtocol({ type: EventType.RUN_STARTED, threadId: task.threadId, runId, parentRunId: protocol.parentRunId });
+              started = true;
+            }
+            if (event.type === EventType.RUN_STARTED) {
+              if (runId && started) {
+                emitProtocol({ type: EventType.CUSTOM, name: "botbot.run.attempt", value: event.runId, metadata }, row.seq);
+                continue;
+              }
+              started = true;
+              event = runId ? { ...event, runId, parentRunId: protocol.parentRunId } : event;
+            } else if (event.type === EventType.RUN_FINISHED) {
+              const finished = RunFinishedEventSchema.safeParse(event);
+              interrupted = finished.data?.outcome?.type === "interrupt";
+              if (runId) event = { ...event, runId };
+              if (interrupted && actorId !== task.actorId) {
+                event = { ...event, outcome: { type: "interrupt", interrupts: [] } };
+              }
+            } else if (event.type === EventType.RUN_ERROR && event.code === "cancelled" && (runId || result.task?.runId)) {
+              event = { type: EventType.RUN_FINISHED, threadId: task.threadId, runId: runId ?? result.task!.runId!,
+                outcome: { type: "cancelled" } };
+            }
+            emitProtocol({ ...event, metadata }, row.seq);
+            if (interrupted && protocol.stopAtInterrupt) break;
           }
+          if (protocol && interrupted && protocol.stopAtInterrupt) break;
           if (result.rows.length === 100) continue;
           if (!result.task || finalStates.some(state => state === result.task?.state)) break;
           if (!protocol && !follow && result.task.state === "waiting_approval") break;
@@ -193,5 +293,5 @@ export function taskStream(task: typeof tasks.$inferSelect, actorId: string, aft
       }
     },
     cancel: stop,
-  }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "private, no-store, no-transform", "X-Accel-Buffering": "no" } });
+  }), { headers: { ...streamHeaders, "X-Botbot-Task-Id": task.id } });
 }

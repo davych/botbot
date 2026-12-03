@@ -71,6 +71,34 @@
       "when": 1796298513929,
       "tag": "0009_conversation_inputs",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796304178774,
+      "tag": "0010_skills_and_thread_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796304805294,
+      "tag": "0011_channel_realtime",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796305582729,
+      "tag": "0012_message_branches_and_feedback",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796306653026,
+      "tag": "0013_bot_profiles",
+      "breakpoints": true
     }
   ]
 }

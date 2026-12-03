@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch as safeguardedFetch } from "undici";
 import { HttpError } from "../dal";
+import { mcpPresets } from "@/shared/contracts/mcp";
 
 const outputLimit = 1_048_576;
 const unwrap = (host: string) => host.replace(/^\[|\]$/g, "");
@@ -18,7 +19,8 @@ export function mcpUrl(value: string) {
   const url = new URL(value);
   const test = testOrigin(url.origin);
   const origins = new Set((process.env.BOTBOT_MCP_ALLOWED_ORIGINS ?? "").split(",").map(value => value.trim()).filter(Boolean));
-  if (url.username || url.password || url.hash || url.search || (!test && (url.protocol !== "https:" || !origins.has(url.origin)))) {
+  const preset = mcpPresets.some(preset => preset.url === url.href);
+  if (url.username || url.password || url.hash || url.search || (!test && (url.protocol !== "https:" || (!preset && !origins.has(url.origin))))) {
     throw new HttpError(400, "该 MCP 地址未获准出站。");
   }
   const host = unwrap(url.hostname);

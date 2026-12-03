@@ -73,7 +73,7 @@ export async function approvals(actorId: string, taskId: string) {
   });
 }
 
-export async function respond(actorId: string, taskId: string, approvalId: string, approved: boolean) {
+export async function respond(actorId: string, taskId: string, approvalId: string, approved: boolean, idempotent = false) {
   const task = await actorTask(actorId, taskId);
   const boss = await webQueue();
   return db.transaction(async tx => {
@@ -83,9 +83,10 @@ export async function respond(actorId: string, taskId: string, approvalId: strin
     const [approval] = await tx.select().from(toolApprovals).where(and(
       eq(toolApprovals.id, approvalId), eq(toolApprovals.taskId, task.id),
     )).for("update");
+    const state = approved ? "approved" : "denied";
+    if (approval && idempotent && approval.state === state) return { state: current.state };
     if (!approval || current.state !== "waiting_approval" || approval.state !== "pending") throw new HttpError(409, "该审批已处理。");
     if (Date.now() >= approval.expiresAt.getTime() && approved) throw new HttpError(409, "审批已过期，可以拒绝或停止任务。");
-    const state = approved ? "approved" : "denied";
     await tx.update(toolApprovals).set({ state, updatedAt: new Date() }).where(eq(toolApprovals.id, approval.id));
     const denied = { text: "任务发起人拒绝了此工具操作。" };
     await tx.update(toolCalls).set({ state: approved ? "pending" : "denied", output: approved ? undefined : denied, updatedAt: new Date() })

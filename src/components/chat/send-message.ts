@@ -1,10 +1,12 @@
 import type { TaskState } from "@/shared/contracts/activity";
 import type { ModelRoute, ProviderSelection, TaskOptions } from "@/shared/contracts/chat";
+import type { ChannelPacket } from "@/shared/contracts/channel-rtc";
 import { ApiError } from "../api";
 
 export type ChatSubmission = {
   clientId: string; options?: TaskOptions; providerSelection?: ProviderSelection;
   botIds: string[]; modelRoutes?: ModelRoute[]; mentions?: string[];
+  editMessageId?: string;
 };
 
 export async function sendMessage(threadId: string, text: string, submission: ChatSubmission) {
@@ -19,7 +21,7 @@ export async function sendMessage(threadId: string, text: string, submission: Ch
         method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body, cache: "no-store",
         signal: AbortSignal.timeout(20_000),
       });
-      if (response.ok) return await response.json() as { tasks: { id: string; state: TaskState }[] };
+      if (response.ok) return await response.json() as { tasks: { id: string; state: TaskState }[]; packet?: ChannelPacket };
       if (response.status < 500) {
         const result = await response.json().catch(() => null);
         throw new ApiError(response.status, result?.error ?? "消息发送失败。");

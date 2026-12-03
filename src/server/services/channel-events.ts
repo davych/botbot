@@ -1,18 +1,18 @@
 import { and, asc, eq, gt } from "drizzle-orm";
 import { db, type Transaction } from "../db";
 import { channelEvents, threads } from "../db/schema";
-import { requireThread } from "../dal";
+import { requireChannel } from "../dal";
 
-type ChannelEvent = { kind: "member" | "bot" | "message" | "task" | "artifact"; id?: string; state?: string };
+type ChannelEvent = { kind: "member" | "bot" | "message" | "task" | "artifact" | "thread"; id?: string; state?: string };
 
 export async function channelEvent(tx: Transaction, threadId: string, event: ChannelEvent) {
   const thread = await tx.query.threads.findFirst({ columns: { channelId: true }, where: eq(threads.id, threadId) });
   if (thread?.channelId) await tx.insert(channelEvents).values({
-    channelId: thread.channelId, kind: event.kind, state: event.state, subjectId: event.id,
+    channelId: thread.channelId, threadId, kind: event.kind, state: event.state, subjectId: event.id,
   });
 }
 
-export function channelStream(channelId: string, threadId: string, actorId: string, after: number, signal: AbortSignal) {
+export function channelStream(channelId: string, actorId: string, after: number, signal: AbortSignal) {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let wake: (() => void) | undefined;
@@ -26,11 +26,11 @@ export function channelStream(channelId: string, threadId: string, actorId: stri
         let heartbeat = Date.now();
         send(": connected\n\n");
         while (!stopped && !signal.aborted) {
-          await requireThread(actorId, threadId);
+          await requireChannel(actorId, channelId);
           const rows = await db.select().from(channelEvents)
             .where(and(eq(channelEvents.channelId, channelId), gt(channelEvents.seq, after))).orderBy(asc(channelEvents.seq)).limit(100);
           if (rows.length) {
-            await requireThread(actorId, threadId);
+            await requireChannel(actorId, channelId);
             for (const row of rows) {
               after = row.seq;
               send("id: " + row.seq + "\ndata: " + JSON.stringify(row) + "\n\n");

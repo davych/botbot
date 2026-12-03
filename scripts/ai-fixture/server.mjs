@@ -1,6 +1,8 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:https";
+import { createServer as httpServer } from "node:http";
+import { createServer as httpsServer } from "node:https";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const version = "1.0.0";
@@ -9,7 +11,9 @@ const model = "botbot-round1-fixture-v1";
 const records = new Map();
 const modes = new Set(["summary", "no-summary", "slow", "fail-stream", "skill", "document",
   "mcp-read", "mcp-slow", "mcp-fail", "mcp-write", "mcp-slow-write"]);
-const modelKey = Buffer.from("Bearer " + readFileSync("/run/fixture/model-key", "utf8").trim());
+const fixtureDir = process.env.BOTBOT_AI_FIXTURE_DIR ?? "/run/fixture";
+const local = process.env.BOTBOT_AI_FIXTURE_LOOPBACK === "true";
+const modelKey = Buffer.from("Bearer " + readFileSync(join(fixtureDir, "model-key"), "utf8").trim());
 const recordId = /^[a-z0-9-]{1,48}$/;
 const capability = { tools: {} };
 const toolSchema = {
@@ -159,8 +163,11 @@ async function responses(response, body, signal) {
   response.end();
 }
 
-createServer({ key: readFileSync("/run/fixture/server-key.pem"), cert: readFileSync("/run/fixture/server.pem"),
-  requestTimeout: 20_000, headersTimeout: 10_000 }, async (request, response) => {
+const timeouts = { requestTimeout: 20_000, headersTimeout: 10_000 };
+const server = local ? httpServer(timeouts) : httpsServer({
+  ...timeouts, key: readFileSync(join(fixtureDir, "server-key.pem")), cert: readFileSync(join(fixtureDir, "server.pem")),
+});
+server.on("request", async (request, response) => {
   const controller = new AbortController();
   response.once("close", () => controller.abort());
   try {
@@ -175,4 +182,5 @@ createServer({ key: readFileSync("/run/fixture/server-key.pem"), cert: readFileS
     if (response.headersSent) return response.destroy();
     return json(response, 400, { error: "Invalid fixture request" });
   }
-}).listen(8443, "::", () => console.info(JSON.stringify({ version, protocolVersion, model })));
+}).listen(local ? Number(process.env.BOTBOT_AI_FIXTURE_PORT ?? 5411) : 8443, local ? "127.0.0.1" : "::",
+  () => console.info(JSON.stringify({ version, protocolVersion, model })));

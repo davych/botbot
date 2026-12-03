@@ -8,16 +8,23 @@ import { Button } from "@/components/ui/button";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupLabel,
   SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import type { Channel } from "./channels";
+import type { ThreadListRow } from "@/shared/contracts/channels";
+import { ThreadHistoryList, type ThreadChange } from "./chat/thread-list";
 
 export const threadHref = (id: string) => "/?thread=" + encodeURIComponent(id);
 const threadRow = "relative pl-3 before:absolute before:inset-y-2 before:left-0 before:w-px before:rounded-full data-[active=true]:text-sidebar-primary data-[active=true]:before:bg-sidebar-primary max-md:h-11";
 
-export function WorkspaceSidebar({ actor, threads, channels, invites, active, onNavigate, onSignOut, onMobileClose }: {
+export function WorkspaceSidebar({ actor, threads, channels, invites, active, activeChannel, onThreadOpen, onThreadNew, onThreadChange,
+  onNavigate, onSignOut, onMobileClose }: {
   actor: { name: string; role: "admin" | "user" };
-  threads: { id: string; name: string }[];
+  threads: ThreadListRow[];
   channels: Channel[];
   invites: number;
   active: string | undefined;
+  activeChannel?: string;
+  onThreadOpen: (id: string) => void;
+  onThreadNew: () => void;
+  onThreadChange: (id: string, action: ThreadChange) => Promise<void>;
   onNavigate: () => void;
   onSignOut: () => void;
   onMobileClose: (navigated: boolean) => void;
@@ -45,36 +52,25 @@ export function WorkspaceSidebar({ actor, threads, channels, invites, active, on
     </SidebarHeader>
     <SidebarContent role="navigation" aria-label="工作区">
       <SidebarGroup>
-        <SidebarGroupLabel>私聊</SidebarGroupLabel>
-        <SidebarGroupAction asChild>
-          <Link href="/?view=bots&new=1" aria-label="新建 Bot" title="新建 Bot" onNavigate={navigate}><PlusIcon /></Link>
-        </SidebarGroupAction>
-        <SidebarMenu aria-label="私聊">
-          {threads.map(thread => <SidebarMenuItem key={thread.id}>
-            <SidebarMenuButton asChild isActive={active === thread.id} className={threadRow}>
-              <Link href={threadHref(thread.id)} aria-current={active === thread.id ? "page" : undefined} onNavigate={navigate}>
-                <BotIcon /><span>{thread.name}</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>)}
-          {!threads.length && <SidebarMenuItem className="px-2 py-1 text-xs text-muted-foreground">暂无私聊</SidebarMenuItem>}
-        </SidebarMenu>
-      </SidebarGroup>
-      <SidebarGroup>
         <SidebarGroupLabel>协作频道</SidebarGroupLabel>
         <SidebarGroupAction asChild>
           <Link href="/?view=channels&new=1" aria-label="新建频道" title="新建频道" onNavigate={navigate}><PlusIcon /></Link>
         </SidebarGroupAction>
         <SidebarMenu aria-label="协作频道">
           {channels.map(channel => <SidebarMenuItem key={channel.id}>
-            <SidebarMenuButton asChild isActive={active === channel.threadId} className={threadRow}>
-              <Link href={threadHref(channel.threadId)} aria-current={active === channel.threadId ? "page" : undefined} onNavigate={navigate}>
+            <SidebarMenuButton asChild isActive={activeChannel === channel.id || active === channel.threadId} className={threadRow}>
+              <Link href={threadHref(channel.threadId)} aria-current={activeChannel === channel.id || active === channel.threadId ? "page" : undefined} onNavigate={navigate}>
                 <HashIcon /><span>{channel.name}</span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>)}
           {!channels.length && <SidebarMenuItem className="px-2 py-1 text-xs text-muted-foreground">暂无频道</SidebarMenuItem>}
         </SidebarMenu>
+      </SidebarGroup>
+      <SidebarGroup>
+        <ThreadHistoryList rows={threads} title="私聊" actor={actor.name} active={active} onChange={onThreadChange}
+          onOpen={id => { navigate(); onThreadOpen(id); }}
+          onNew={() => { navigate(); onThreadNew(); }} />
       </SidebarGroup>
       <SidebarGroup>
         <SidebarGroupLabel>管理</SidebarGroupLabel>
@@ -84,6 +80,11 @@ export function WorkspaceSidebar({ actor, threads, channels, invites, active, on
               <Link href="/?view=bots" aria-current={active === "bots" ? "page" : undefined} onNavigate={navigate}>
                 <BotIcon /><span>我的 Bot</span>
               </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild className="max-md:h-11">
+              <Link href="/?view=bots&new=1" onNavigate={navigate}><PlusIcon /><span>新建 Bot</span></Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>

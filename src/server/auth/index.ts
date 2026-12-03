@@ -9,6 +9,8 @@ const lanIP = process.env.BOTBOT_CODEX_LAN_IP;
 export const lanOrigin = lanIP && isIPv4(lanIP) && baseURL?.startsWith("http://")
   ? new URL("http://" + lanIP + ":3000") : undefined;
 const httpsPreview = process.env.BOTBOT_CODEX_HTTPS_ORIGIN;
+const cookiePrefix = process.env.BOTBOT_AUTH_COOKIE_PREFIX;
+if (cookiePrefix && !/^[a-z0-9-]{1,40}$/.test(cookiePrefix)) throw new Error("BOTBOT_AUTH_COOKIE_PREFIX has an invalid format.");
 export const httpsOrigin = httpsPreview ? URL.parse(httpsPreview) : null;
 if (httpsPreview && (httpsOrigin?.protocol !== "https:" || httpsOrigin.origin !== httpsPreview || /[*?]/.test(httpsOrigin.host))) {
   throw new Error("BOTBOT_CODEX_HTTPS_ORIGIN must be an exact HTTPS origin.");
@@ -17,6 +19,7 @@ if (httpsPreview && (httpsOrigin?.protocol !== "https:" || httpsOrigin.origin !=
 const options = {
   database: drizzleAdapter(db, { provider: "pg", schema: { user, session, account, verification } }),
   secret: process.env.BETTER_AUTH_SECRET,
+  advanced: cookiePrefix ? { cookiePrefix } : undefined,
   emailAndPassword: { enabled: true, minPasswordLength: 12 },
   user: { additionalFields: {
     role: { type: ["user", "admin"], defaultValue: "user", input: false },

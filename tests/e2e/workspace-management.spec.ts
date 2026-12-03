@@ -1,0 +1,104 @@
+import { randomUUID } from "node:crypto";
+import { expect, test } from "@playwright/test";
+import { adminContext, register } from "./fixtures";
+
+test("Bot card binding and Skill visibility stay scoped to the owning accounts", async ({ browser, baseURL }) => {
+  const admin = await adminContext(browser);
+  const owner = await browser.newContext({ baseURL });
+  const other = await browser.newContext({ baseURL });
+  const suffix = randomUUID().slice(0, 6);
+  const custom = "纪要 " + suffix;
+  const platform = "公开规则 " + suffix;
+  try {
+    await register(owner.request, "工作区账号");
+    await register(other.request, "其他账号");
+    const adminPage = await admin.newPage();
+    await adminPage.goto("/admin#skills");
+    const platformSkills = adminPage.locator("#skills");
+    await platformSkills.getByRole("button", { name: "创建 Skill", exact: true }).click();
+    await platformSkills.getByLabel("Skill 名称").fill(platform);
+    await platformSkills.getByLabel("指令").fill("输出简明的清单。");
+    await platformSkills.getByRole("button", { name: "保存 Skill" }).click();
+    await expect(platformSkills.getByText(platform, { exact: true })).toBeVisible();
+    const visible = async () => ((await (await owner.request.get("/api/skills")).json()) as { name: string }[])
+      .some(skill => skill.name === platform);
+    expect(await visible()).toBe(false);
+    await platformSkills.getByRole("button", { name: "编辑 Skill · " + platform }).click();
+    await platformSkills.getByRole("checkbox", { name: "公开给所有用户" }).check();
+    await platformSkills.getByRole("button", { name: "保存 Skill" }).click();
+    await expect.poll(visible).toBe(true);
+    const page = await owner.newPage();
+    await page.goto("/?view=bots#skills");
+    const mySkills = page.locator("#skills");
+    await mySkills.getByRole("button", { name: "创建 Skill", exact: true }).click();
+    await mySkills.getByLabel("Skill 名称").fill(custom);
+    await mySkills.getByLabel("指令").fill("整理决定和执行人。");
+    await mySkills.getByRole("button", { name: "保存 Skill" }).click();
+    await expect(mySkills.getByRole("button", { name: "编辑 Skill · " + custom })).toBeVisible();
+
+    const bot = page.locator("#bot-form");
+    await expect(bot.getByText("整理需求", { exact: true })).toHaveCount(0);
+    await bot.getByLabel("Bot 名称").fill("纪要助手 " + suffix);
+    await bot.getByLabel("说明", { exact: true }).fill("整理工作区协作纪要。");
+    await bot.getByRole("checkbox", { name: custom }).check();
+    await bot.getByRole("checkbox", { name: platform }).check();
+    await bot.getByRole("button", { name: "创建 Bot", exact: true }).click();
+    await expect(page.getByText("Bot 版本已保存。")).toBeVisible();
+    await page.reload();
+    const row = page.getByRole("listitem").filter({ hasText: "纪要助手 " + suffix });
+    await row.getByRole("button", { name: "编辑", exact: true }).click();
+    await expect(bot.getByRole("checkbox", { name: custom })).toBeChecked();
+    await expect(bot.getByRole("checkbox", { name: platform })).toBeChecked();
+
+    const own = await (await owner.request.get("/api/skills")).json() as { name: string; id: string }[];
+    const customId = own.find(skill => skill.name === custom)!.id;
+    expect((await other.request.post("/api/skills", { data: { id: customId, name: custom, instructions: "x", description: "" } })).status()).toBe(404);
+    expect((await other.request.post("/api/bots", { data: { name: custom, description: "x", skillIds: [customId] } })).status()).toBe(404);
+    expect((await owner.request.get("/api/admin/skills")).status()).toBe(403);
+    await platformSkills.getByRole("button", { name: "编辑 Skill · " + platform }).click();
+    await platformSkills.getByRole("checkbox", { name: "公开给所有用户" }).uncheck();
+    await platformSkills.getByRole("button", { name: "保存 Skill" }).click();
+    await expect.poll(visible).toBe(false);
+    await row.getByRole("button", { name: "开始私聊" }).click();
+    const composer = page.getByRole("textbox", { name: "消息", exact: true });
+    await composer.fill("请确认这次加载的 Skill。");
+    await composer.press("Enter");
+    await expect(page.getByText(custom + " · v1")).toBeVisible();
+    await expect(page.getByText(platform + " · v1")).toHaveCount(0);
+  } finally { await Promise.all([admin.close(), owner.close(), other.close()]); }
+});
+
+test("private Thread menu creates, persists the name, archives, restores and deletes", async ({ page, context }) => {
+  await register(context.request, "线程管理员");
+  const bot = await (await context.request.post("/api/bots", { data: { name: "协作助理", description: "日程准备" } })).json();
+  expect(bot.id).toBeTruthy();
+  await page.goto("/");
+  const privateList = page.getByRole("navigation", { name: "工作区" }).getByLabel("私聊", { exact: true });
+  await privateList.getByRole("button", { name: "新建线程" }).click();
+  await page.getByLabel("Bot", { exact: true }).selectOption(bot.id);
+  await page.getByRole("button", { name: "开始私聊", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "协作助理", exact: true })).toBeVisible();
+  const link = page.url();
+  const original = privateList.getByRole("button", { name: "线程操作 · 协作助理", exact: true });
+  await original.click();
+  await page.getByRole("menuitem", { name: "重命名" }).click();
+  await page.getByLabel("线程名称").fill("周会讨论");
+  await page.getByRole("button", { name: "保存名称" }).click();
+  await expect(page.getByRole("heading", { name: "周会讨论", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "周会讨论", exact: true })).toBeVisible();
+  const more = privateList.getByRole("button", { name: "线程操作 · 周会讨论", exact: true });
+  await more.click();
+  await page.getByRole("menuitem", { name: "归档", exact: true }).click();
+  await expect(page).not.toHaveURL(link);
+  await privateList.getByText("已归档", { exact: true }).click();
+  await more.click();
+  await page.getByRole("menuitem", { name: "恢复", exact: true }).click();
+  await expect(privateList.getByRole("button", { name: "周会讨论", exact: true })).toBeVisible();
+  await more.click();
+  await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+  await page.getByRole("button", { name: "确认删除线程" }).click();
+  await expect(more).toHaveCount(0);
+  const oldThread = new URL(link).searchParams.get("thread");
+  expect((await context.request.get("/api/threads/" + oldThread)).status()).toBe(404);
+});
