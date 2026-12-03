@@ -21,7 +21,7 @@ export type OwnBot = BotCardData & {
   current: { description: string; soul: string; modelId: string | null };
   skillIds: string[]; mcpIds: string[];
 };
-export type SharedBot = BotCardData;
+export type SharedBot = BotCardData & { modelId?: string | null };
 export type BotSettings = {
   bots: OwnBot[]; system: SharedBot[]; models: ModelChoice[]; skills: Skill[];
   demo: boolean; mcp: Connection[];

@@ -62,6 +62,7 @@ export function POST(request: Request) {
     const data = await submit(who, sendMessageInput.parse({
       threadId, clientId: message.id, text: message.content, options: input.forwardedProps?.options,
       editMessageId: input.forwardedProps?.editMessageId,
+      startBotId: input.forwardedProps?.startBotId, selectedMentions: input.forwardedProps?.selectedMentions,
       botIds: input.forwardedProps?.botIds, providerSelection: input.forwardedProps?.providerSelection,
       modelRoutes: input.forwardedProps?.modelRoutes,
     }));

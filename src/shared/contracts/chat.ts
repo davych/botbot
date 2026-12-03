@@ -21,6 +21,8 @@ const modelRoute = z.object({ botId: uuid.nullable(), modelVersionId: uuid.nulla
 export type ModelRoute = z.infer<typeof modelRoute>;
 export const sendMessageInput = z.object({
   threadId: uuid, clientId: z.string().min(1).max(100), text: z.string().trim().min(1).max(16000),
+  startBotId: uuid.optional(),
+  selectedMentions: z.boolean().optional(),
   editMessageId: uuid.optional(),
   options: taskOptions.optional(),
   botIds: z.array(uuid).max(8).optional(),

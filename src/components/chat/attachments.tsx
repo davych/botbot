@@ -13,17 +13,19 @@ import { message, request } from "../api";
 type MaterialsStatus = { assets: ChatAsset[]; referenceAvailable: boolean };
 type Results = { url: string; status?: MaterialsStatus; failed?: boolean };
 export const acceptsImage = (file: File) => ["image/png", "image/jpeg", "image/webp"].includes(file.type);
-export function uploadMaterial(threadId: string, file: File) {
+export function uploadMaterial(threadId: string, file: File, draftBotId?: string) {
   const body = new FormData();
   body.set("file", file);
-  return request<ChatAsset>(`/api/threads/${threadId}/assets`, { method: "POST", body });
+  return request<ChatAsset>(`/api/threads/${threadId}/assets${draftBotId ? "?draftFor=" + draftBotId : ""}`, { method: "POST", body });
 }
 
-export function useDraftMaterials(threadId: string, ids: string[], reference?: string) {
+export function useDraftMaterials(threadId: string, ids: string[], reference?: string, draftBotId?: string) {
   const params = new URLSearchParams();
   for (const id of ids) params.append("asset", id);
   if (reference) params.set("reference", reference);
-  const url = params.size ? `/api/threads/${threadId}/assets?${params}` : "";
+  const needsCheck = params.size > 0;
+  if (draftBotId) params.set("draftFor", draftBotId);
+  const url = needsCheck ? `/api/threads/${threadId}/assets?${params}` : "";
   const [result, setResult] = useState<Results>();
   const [refreshCount, setRefreshCount] = useState(0);
   const refresh = useCallback(() => setRefreshCount(value => value + 1), []);
@@ -48,13 +50,13 @@ export function useDraftMaterials(threadId: string, ids: string[], reference?: s
   };
 }
 
-function Materials({ id, selected, chosen, canSelectImages, toggle }: {
+function Materials({ id, draftBotId, selected, chosen, canSelectImages, toggle, onFiles, uploading, uploadErrors }: {
   id: string; selected: string[]; chosen: ChatAsset[]; canSelectImages: boolean; toggle: (id: string, checked: boolean) => void;
+  draftBotId?: string; onFiles: (files: File[]) => Promise<void>; uploading: boolean; uploadErrors?: React.ReactNode;
 }) {
   const [assets, setAssets] = useState<ChatAsset[]>([]);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const endpoint = "/api/threads/" + id + "/assets";
+  const endpoint = "/api/threads/" + id + "/assets" + (draftBotId ? "?draftFor=" + draftBotId : "");
   useEffect(() => {
     const controller = new AbortController();
     void request<ChatAsset[]>(endpoint, { signal: controller.signal }).then(setAssets).catch(error => {
@@ -66,23 +68,19 @@ function Materials({ id, selected, chosen, canSelectImages, toggle }: {
   const canUpload = canSelectImages && selected.length < 8;
   return <div className="grid min-w-0 gap-4 px-4 pb-5 text-sm">
     {error && <p role="alert" className="error">{error}</p>}
+    {uploadErrors}
     <form className="grid gap-2" onSubmit={async event => {
       event.preventDefault();
       event.stopPropagation();
-      if (!canUpload || busy) return;
+      if (!canUpload || uploading) return;
       const element = event.currentTarget;
-      setBusy(true);
-      setError("");
-      try {
-        const asset = await request<ChatAsset>(endpoint, { method: "POST", body: new FormData(element) });
-        setAssets(values => [asset, ...values]);
-        toggle(asset.id, true);
-        element.reset();
-      } catch (error) { setError(message(error)); }
-      finally { setBusy(false); }
+      const files = new FormData(element).getAll("file").filter((file): file is File => file instanceof File);
+      element.reset();
+      await onFiles(files);
     }}>
-      <Label className="field">上传图片<Input name="file" type="file" disabled={!canUpload || busy} required accept="image/png,image/jpeg,image/webp" /></Label>
-      <Button className="justify-self-start" disabled={!canUpload || busy}>{busy ? "上传中…" : "上传并选中"}</Button>
+      <Label className="field">上传图片<Input name="file" type="file" disabled={!canUpload || uploading} required multiple
+        accept="image/png,image/jpeg,image/webp" /></Label>
+      <Button className="justify-self-start" disabled={!canUpload || uploading}>{uploading ? "上传中…" : "上传并选中"}</Button>
     </form>
     {items.length > 0 && <fieldset className="check-group"><legend>本次消息引用的素材</legend>{items.map(asset =>
       <Label className="check wrap-anywhere" key={asset.id}><Checkbox checked={selected.includes(asset.id)}
@@ -91,9 +89,11 @@ function Materials({ id, selected, chosen, canSelectImages, toggle }: {
   </div>;
 }
 
-export function Attachments({ threadId, ids, reference, canSelectImages, imageHint, status, toggle, clearReference }: {
+export function Attachments({ threadId, draftBotId, ids, reference, canSelectImages, imageHint, status, toggle, clearReference,
+  onFiles, uploading, uploadErrors }: {
   threadId: string; ids: string[]; reference?: { versionId: string; title: string }; canSelectImages: boolean; imageHint: string;
   status: ReturnType<typeof useDraftMaterials>; toggle: (id: string, checked: boolean) => void; clearReference: () => void;
+  draftBotId?: string; onFiles: (files: File[]) => Promise<void>; uploading: boolean; uploadErrors?: React.ReactNode;
 }) {
   const imageCount = status.assets.filter(asset => isImageAsset(asset.type)).length;
   const materialCount = status.assets.length;
@@ -105,8 +105,8 @@ export function Attachments({ threadId, ids, reference, canSelectImages, imageHi
         </Button></SheetTrigger>
         <SheetContent className="w-full gap-0 sm:max-w-sm">
           <SheetHeader><SheetTitle>添加素材</SheetTitle><SheetDescription>{imageHint}</SheetDescription></SheetHeader>
-          <div className="min-h-0 overflow-y-auto"><Materials id={threadId} selected={ids} chosen={status.assets}
-            canSelectImages={canSelectImages} toggle={toggle} /></div>
+          <div className="min-h-0 overflow-y-auto"><Materials id={threadId} draftBotId={draftBotId} selected={ids} chosen={status.assets}
+            canSelectImages={canSelectImages} toggle={toggle} onFiles={onFiles} uploading={uploading} uploadErrors={uploadErrors} /></div>
         </SheetContent>
       </Sheet>
       {materialCount > 0 && <span className="text-xs text-muted-foreground" role="status">

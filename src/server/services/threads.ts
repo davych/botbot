@@ -1,10 +1,10 @@
-import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { createThreadInput, threadAction } from "@/shared/contracts/channels";
-import { lockThread, revokeThreadTasks } from "../agent/state";
+import { lockThread, openStates, revokeThreadTasks } from "../agent/state";
 import { HttpError, requireChannel, requireThread, type Actor } from "../dal";
 import { db, type Transaction } from "../db";
-import { bots, channels, messages, threads, user } from "../db/schema";
+import { assets, bots, channels, messages, tasks, threads, user } from "../db/schema";
 import { privateBot } from "./bots";
 import { channelEvent } from "./channel-events";
 
@@ -33,9 +33,30 @@ export async function newThread(who: Actor, input: z.infer<typeof createThreadIn
   throw new HttpError(409, "在频道主对话中 @Bot 开启回复线程。");
 }
 
-export async function threadList(who: Actor, channelId?: string) {
+export async function lockChatDraft(tx: Transaction, id: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"botbot chat draft " + id}, 0))`);
+}
+
+export async function startChat(tx: Transaction, who: Actor, id: string, botId: string, text: string) {
+  await lockChatDraft(tx, id);
+  const prior = await tx.query.threads.findFirst({ columns: { id: true }, where: eq(threads.id, id) });
+  if (prior) {
+    const thread = await requireThread(who.id, id, tx);
+    if (thread.kind !== "private" || thread.botId !== botId) throw new HttpError(404, "找不到这个 Chat。");
+    return false;
+  }
+  const { bot } = await privateBot(tx, who.id, botId);
+  const summary = Array.from(text.replace(/\s+/g, " ").trim());
+  const name = summary.length > 64 ? summary.slice(0, 63).join("") + "…" : summary.join("");
+  await tx.insert(threads).values({ id, kind: "private", botId, name: name || bot.name, ownerId: who.id });
+  await tx.update(assets).set({ threadId: id, draftId: null, draftBotId: null, draftOwnerId: null })
+    .where(and(eq(assets.draftOwnerId, who.id), eq(assets.draftId, id), eq(assets.draftBotId, botId)));
+  return true;
+}
+
+export async function threadList(who: Actor, channelId?: string, botId?: string) {
   const channel = channelId ? await requireChannel(who.id, channelId) : undefined;
-  if (!channelId && process.env.BOTBOT_DEMO === "true") {
+  if (!channelId && !botId && process.env.BOTBOT_DEMO === "true") {
     await db.transaction(async tx => {
       await tx.select({ id: user.id }).from(user).where(eq(user.id, who.id)).for("update");
       const existing = await tx.query.threads.findFirst({ columns: { id: true }, where: eq(threads.ownerId, who.id) });
@@ -45,14 +66,20 @@ export async function threadList(who: Actor, channelId?: string) {
   const last = db.select({ body: sql<string>`left(${messages.body}, 140)`.as("summary"), createdAt: messages.createdAt }).from(messages)
     .where(and(eq(messages.threadId, threads.id), sql`(not ${threads.hasBranches} or ${messages.id} = ${threads.headMessageId})`))
     .orderBy(desc(messages.seq)).limit(1).as("last_message");
+  const activity = db.select({ state: tasks.state }).from(tasks)
+    .where(and(eq(tasks.threadId, threads.id), inArray(tasks.state, openStates)))
+    .orderBy(sql`case when ${tasks.state} = 'waiting_approval' then 0 when ${tasks.state} = 'queued' then 2 else 1 end`, tasks.createdAt)
+    .limit(1).as("chat_activity");
   const rows = await db.select({
     id: threads.id, name: threads.name, botId: threads.botId, botName: bots.name, channelId: threads.channelId,
     archived: sql<boolean>`${threads.archivedAt} is not null`, latest: last.body,
+    activity: activity.state,
     lastAt: sql<Date>`coalesce(${last.createdAt}, ${threads.createdAt})`.mapWith(threads.createdAt),
   }).from(threads).leftJoin(bots, eq(bots.id, threads.botId)).leftJoinLateral(last, sql`true`)
+    .leftJoinLateral(activity, sql`true`)
     .where(and(isNull(threads.deletedAt), channelId
       ? channel?.mainThreadId ? eq(threads.id, channel.mainThreadId) : sql`false`
-      : eq(threads.ownerId, who.id)))
+      : and(eq(threads.ownerId, who.id), botId ? eq(threads.botId, botId) : undefined)))
     .orderBy(desc(sql`coalesce(${last.createdAt}, ${threads.createdAt})`), desc(threads.id));
   if (channelId) await requireChannel(who.id, channelId);
   return rows.map(row => ({

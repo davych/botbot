@@ -2,7 +2,7 @@ import { and, asc, count, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { RunFinishedEventSchema } from "@ag-ui/core/schemas";
 import { db, type Transaction } from "../db";
-import { artifacts, artifactVersions, assets, botTools, channelEvents, messageAssets, messageFeedback, messages, taskEvents, tasks, threads } from "../db/schema";
+import { artifacts, artifactVersions, assets, bots as botRecords, botTools, channelEvents, messageAssets, messageFeedback, messages, taskEvents, tasks, threads } from "../db/schema";
 import { type Actor, HttpError, requireThread } from "../dal";
 import { webQueue } from "../queue";
 import { finalStates, lockThread, nextTask, openStates } from "../agent/state";
@@ -18,6 +18,7 @@ import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
 import { publicToolEvent } from "@/shared/contracts/activity";
 import { signChannelMessage } from "./channel-rtc";
 import { branchIds, idleBranch, moveBranch } from "./message-branches";
+import { startChat } from "./threads";
 
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
   if (input.options?.artifact && process.env.BOTBOT_DEMO !== "true") {
@@ -25,6 +26,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
   }
   const boss = await webQueue();
   return db.transaction(async tx => {
+    const started = input.startBotId ? await startChat(tx, who, input.threadId, input.startBotId, input.text) : undefined;
     await lockThread(tx, input.threadId);
     const thread = await requireThread(who.id, input.threadId, tx);
     const channelId = thread.channelId;
@@ -44,6 +46,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       const packet = channelId ? makePacket(previous, channelId, attached, reply) : undefined;
       return { message: previous, tasks: previousTasks, packet, replyThreadId: reply?.id };
     }
+    if (started === false) throw new HttpError(409, "这个 Chat 已创建，请重新打开后继续发送。");
     if (thread.archivedAt) throw new HttpError(409, "请先恢复这个线程，再发送消息。");
     const original = input.editMessageId ? await tx.query.messages.findFirst({ where: and(
       eq(messages.id, input.editMessageId), eq(messages.threadId, input.threadId), eq(messages.authorId, who.id), eq(messages.role, "user"),
@@ -78,7 +81,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     if (reviewVersionId && !reference) throw new HttpError(404, "找不到当前频道的产物版本。");
     const directory = channelId && (inChannelMain || thread.parentMessageId) ? await channelDirectory(channelId, tx) : undefined;
     const mentioned = directory
-      ? findBotMentions(input.text, directory, input.botIds).map(bot => bot.id)
+      ? findBotMentions(input.text, directory, input.botIds).filter(bot => !input.selectedMentions || input.botIds?.includes(bot.id)).map(bot => bot.id)
       : [...new Set(input.botIds ?? [])];
     if (mentioned.length > 8) throw new HttpError(400, "每条消息最多调用 8 个 Bot。");
     const selected = channelId ? await Promise.all(mentioned.map(id => channelBot(tx, channelId, id)))
@@ -197,6 +200,9 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
       if (error instanceof HttpError && error.status === 404) return undefined;
       throw error;
     }) : undefined;
+    const chatBot = defaultBot?.bot ?? (thread.botId ? await tx.query.bots.findFirst({
+      columns: { id: true, name: true, avatarUrl: true }, where: eq(botRecords.id, thread.botId),
+    }) : undefined);
     const limit = 250;
     const ids = thread.hasBranches && thread.headMessageId ? await branchIds(tx, threadId, thread.headMessageId, before, limit + 1) : undefined;
     const history = (await tx.select().from(messages).where(and(eq(messages.threadId, threadId), before ? lt(messages.seq, before) : undefined,
@@ -256,7 +262,8 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
         publication: published.find(item => item.taskId === row.replyTaskId), attachments: origin ? parentAssets : byMessage.get(row.id),
         feedback: feedback.get(row.id), reply: childByParent.get(row.id) };
     };
-    return { thread, botName: defaultBot?.bot.name, defaultModelId: thread.botId ? defaultBot?.version.modelId : null,
+    return { thread, botName: chatBot?.name, chatBot: chatBot && { id: chatBot.id, name: chatBot.name, avatarUrl: chatBot.avatarUrl,
+      available: Boolean(defaultBot) }, defaultModelId: thread.botId ? defaultBot?.version.modelId : null,
       history: history.map(render), variants: variants.map(render), hasEarlier, executions, active, recent,
       channelCursor: cursor?.seq ?? 0, bots, members, artifacts: items };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });

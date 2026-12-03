@@ -1,6 +1,7 @@
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { ChannelBot } from "../channels";
 import { findBotMentions } from "@/shared/contracts/channels";
+import type { DraftMention } from "./conversation-inputs";
 
 const demoName = "确定性演示模型";
 const reasons: Record<UnavailableModel["reason"], string> = {
@@ -36,7 +37,9 @@ export function messageModels({ models, unavailable, preference, targets, demo }
   return { selected, routes, defaultName: defaultNames || undefined, fallback, blocker, canSelectImages, imageHint };
 }
 
-export function mentionedBots(bots: ChannelBot[], ids: string[], text: string) {
-  const typed = new Set(findBotMentions(text, bots, ids).map(bot => bot.id));
-  return bots.filter(bot => ids.includes(bot.id) || typed.has(bot.id));
+export function mentionedBots(bots: ChannelBot[], ids: string[], text: string, confirmed?: DraftMention[]) {
+  const selected = confirmed?.filter(item => text.slice(item.start, item.start + item.token.length) === item.token
+    && bots.some(bot => bot.id === item.id && item.token === "@" + bot.name)).map(item => item.id);
+  const typed = new Set(findBotMentions(text, bots, selected ?? ids).map(bot => bot.id));
+  return bots.filter(bot => ids.includes(bot.id) || (typed.has(bot.id) && (!selected || selected.includes(bot.id))));
 }

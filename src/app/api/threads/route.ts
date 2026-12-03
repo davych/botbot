@@ -6,8 +6,10 @@ import { uuid } from "@/shared/contracts/chat";
 
 export function GET(request: Request) {
   return handle(async () => {
-    const channelId = new URL(request.url).searchParams.get("channel");
-    return json(await threadList(await actor(request.headers), channelId ? uuid.parse(channelId) : undefined));
+    const query = new URL(request.url).searchParams;
+    const channelId = uuid.optional().parse(query.get("channel") ?? undefined);
+    const botId = uuid.optional().parse(query.get("bot") ?? undefined);
+    return json(await threadList(await actor(request.headers), channelId, botId));
   });
 }
 

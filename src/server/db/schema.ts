@@ -153,13 +153,17 @@ export const artifactVersions = pgTable("artifact_versions", {
 ]);
 
 export const assets = pgTable("assets", {
-  id: id(), threadId: uuid("thread_id").notNull().references(() => threads.id),
+  id: id(), threadId: uuid("thread_id").references(() => threads.id),
+  draftId: uuid("draft_id"), draftBotId: uuid("draft_bot_id").references(() => bots.id),
+  draftOwnerId: text("draft_owner_id").references(() => user.id),
   name: text("name").notNull(), type: text("type").notNull(), size: integer("size").notNull(),
   width: integer("width").notNull(), height: integer("height").notNull(), hash: text("hash").notNull(),
   storageId: uuid("storage_id").notNull().references(() => storageVersions.id), objectKey: text("object_key").notNull(),
   createdAt: created(),
 }, t => [index("asset_thread").on(t.threadId), unique("asset_immutable_object").on(t.storageId, t.objectKey),
-  unique("asset_scope").on(t.id, t.threadId)]);
+  unique("asset_scope").on(t.id, t.threadId), index("asset_chat_draft").on(t.draftOwnerId, t.draftId, t.draftBotId),
+  check("asset_chat_scope", sql`(${t.threadId} is not null and ${t.draftId} is null and ${t.draftBotId} is null and ${t.draftOwnerId} is null)
+    or (${t.threadId} is null and ${t.draftId} is not null and ${t.draftBotId} is not null and ${t.draftOwnerId} is not null)`)]);
 
 export const messageAssets = pgTable("message_asset_refs", {
   messageId: uuid("message_id").notNull(), threadId: uuid("thread_id").notNull(),

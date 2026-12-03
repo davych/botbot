@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ActionBarPrimitive, AssistantRuntimeProvider, AuiIf, BranchPickerPrimitive, ComposerPrimitive, groupPartByType, MessagePrimitive,
   SelectionToolbarPrimitive, SuggestionPrimitive, ThreadPrimitive, WebSpeechDictationAdapter, WebSpeechSynthesisAdapter,
@@ -14,7 +13,6 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { Toggle } from "@/components/ui/toggle";
 import type { ReviewAction } from "@/components/artifacts/review-button";
 import type { ChannelBot } from "../channels";
 import { isImageAsset, type ChatAsset, type MessageQuote } from "@/shared/contracts/chat";
@@ -31,7 +29,7 @@ import { ReviewComposer, type ReviewDraft } from "./review-composer";
 import { assistantMessages, toolStatus, type History } from "./assistant-messages";
 import { useLiveTask } from "./live-task";
 import { acceptsImage, Attachments, MessageAsset, uploadMaterial, useDraftMaterials } from "./attachments";
-import { submissionId, useModelPreference, type useConversationDraft } from "./conversation-inputs";
+import { editDraftText, submissionId, useModelPreference, type useConversationDraft } from "./conversation-inputs";
 import { mentionedBots, messageModels } from "./message-models";
 import { chatPrompts, ComposerInput } from "./composer-input";
 export type { History } from "./assistant-messages";
@@ -44,30 +42,6 @@ const activityLabels: Record<string, string> = {
 const ReviewActionContext = createContext<ReviewAction | undefined>(undefined);
 const EditActionContext = createContext<((id: string, body: string) => Promise<string | undefined>) | undefined>(undefined);
 const groupBy = groupPartByType({ reasoning: ["group-reasoning"] });
-
-function ChannelBotSetup({ empty, canManage, onAdd }: {
-  empty?: boolean; canManage: boolean; onAdd?: (trigger: HTMLButtonElement) => void;
-}) {
-  const action = onAdd ? <Button type="button" variant={empty ? "outline" : "ghost"} size="sm" className="max-md:min-h-11"
-    onClick={event => onAdd(event.currentTarget)}><BotIcon aria-hidden="true" />添加 Bot</Button>
-    : canManage && <Button asChild variant={empty ? "outline" : "link"} size="sm" className="max-md:min-h-11">
-      <Link href="/?view=bots&new=1">创建 Bot</Link>
-    </Button>;
-  if (empty) return <>
-    <p className="text-sm text-muted-foreground">
-      {onAdd ? "发消息给成员，或添加 Bot 一起讨论。"
-        : canManage ? "暂无可加入的 Bot。你可以先发消息给成员。"
-          : "你可以给成员发消息。需要 Bot 时，请联系频道创建者。"}
-    </p>
-    {action && <div className="mt-2">{action}</div>}
-  </>;
-  return <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1">
-    {!onAdd && <span className="text-xs text-muted-foreground">
-      {canManage ? "暂无可加入的 Bot" : "尚未绑定 Bot，可联系频道创建者。"}
-    </span>}
-    {action}
-  </div>;
-}
 
 function ComposerStatus({ id, label, hint, ready, action }: { id?: string; label?: string; hint?: string; ready?: boolean; action?: ReactNode }) {
   return <div className={label ? "flex min-w-0 items-start justify-between gap-2" : "sr-only"}>
@@ -86,13 +60,14 @@ function ComposerStatus({ id, label, hint, ready, action }: { id?: string; label
 }
 
 export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarlier, executions, active, recent, actorId, actorName,
-  botName, botId, bots, channel, canManageBots, onAddBot, onPacket, onOpenReply, messageLabel = "会话消息", composerPlaceholder,
+  botName, botId, bots, channel, onPacket, onOpenReply, messageLabel = "会话消息", composerPlaceholder,
+  startBotId, onStarted, unavailableBot, composerActions,
   models, unavailableModels = [], defaultModelId, demo, reload, refreshModels, draft,
   composer, onPreview, onReference, review, reviewAction, onCloseReview }: {
   id: string; history: History[]; active: Active[]; recent: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
   variants?: History[]; archived?: boolean; hasEarlier?: boolean; onLoadEarlier?: () => Promise<void>;
   executions?: Execution[];
-  canManageBots: boolean; onAddBot?: (trigger: HTMLButtonElement) => void;
+  startBotId?: string; onStarted?: () => Promise<void>; unavailableBot?: boolean; composerActions?: ReactNode;
   models: ChatModel[]; unavailableModels?: UnavailableModel[]; defaultModelId?: string | null; demo: boolean;
   actorName: string; botName: string; botId?: string; reload: () => Promise<void>; refreshModels: () => void;
   onPacket?: (packet: ChannelPacket) => void;
@@ -112,19 +87,27 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const sendInFlight = useRef(false);
   const [sendingReview, setSendingReview] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [failedUploads, setFailedUploads] = useState<{ file: File; id: string; error: string; retry: boolean }[]>([]);
+  const uploadInFlight = useRef(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  const positionKey = `botbot.reading.${actorId}.${id}`;
+  const [restoredPosition] = useState(() => {
+    try { return Number(sessionStorage.getItem(positionKey)) || undefined; } catch { return undefined; }
+  });
   const reviewInFlight = useRef(false);
   const { value, sent } = draft;
-  const { assetIds, botIds, quote, reference, text } = value;
-  const materials = useDraftMaterials(id, assetIds, reference?.versionId);
+  const { assetIds, botIds, mentions, quote, reference, text } = value;
+  const materials = useDraftMaterials(id, assetIds, reference?.versionId, startBotId);
   const preference = useModelPreference(actorId, id);
-  const selectedBots = channel ? mentionedBots(bots, botIds, text) : [];
+  const selectedIds = [...new Set([...botIds, ...(mentions ?? []).map(item => item.id)])];
+  const selectedBots = channel ? mentionedBots(bots, botIds, text, mentions) : [];
   const routing = messageModels({ models, unavailable: unavailableModels, preference: preference.choice, demo,
     targets: channel ? selectedBots : [{ id: botId ?? null, name: botName, modelId: defaultModelId }],
   });
-  const invalidBot = botIds.some(id => !bots.some(bot => bot.id === id));
+  const invalidBot = channel && selectedIds.some(id => !bots.some(bot => bot.id === id));
   const blockedImage = !routing.canSelectImages && materials.assets.some(asset => isImageAsset(asset.type));
   const blockedMaterial = materials.failed || materials.unavailable.length > 0 || materials.referenceAvailable === false;
-  const blocked = Boolean(archived || uploading || routing.blocker || invalidBot || blockedImage || blockedMaterial || materials.checking || selectedBots.length > 8);
+  const blocked = Boolean(archived || unavailableBot || uploading || routing.blocker || invalidBot || blockedImage || blockedMaterial || materials.checking || selectedBots.length > 8);
   const details = useRef({ reload, onPreview, onReference });
   useEffect(() => {
     details.current = { reload, onPreview, onReference };
@@ -135,6 +118,11 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       queueMicrotask(() => sent(value.id));
     }
   }, [actorId, history, sent, value.id]);
+  useEffect(() => {
+    if (!restoredPosition) return;
+    const frame = requestAnimationFrame(() => { if (viewport.current) viewport.current.scrollTop = restoredPosition; });
+    return () => cancelAnimationFrame(frame);
+  }, [restoredPosition]);
   const refreshed = useCallback(() => details.current.reload(), []);
   const changed = useCallback(() => { void refreshed().catch(() => {}); }, [refreshed]);
   const runningExecution = executions?.find(execution => execution.id === activeTask?.id);
@@ -168,6 +156,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       if (!replyThreadId) setSubmittedTask(tasks[0]);
       if (review) onCloseReview?.(true);
       else if (!submission.editMessageId) sent(submission.clientId);
+      if (submission.startBotId) await onStarted?.();
     } catch (error) {
       if (submission.editMessageId) return message(error);
       setError(message(error));
@@ -192,10 +181,8 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   }
 
   const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, messageRepository: repository, setMessages: () => {},
-    isRunning: Boolean(current || sending || sendingReview), isDisabled: archived, hasEarlier, onLoadEarlier, adapters,
-    suggestions: channel && !bots.length ? [] : chatPrompts.map(({ title, prompt }) => ({
-      title, prompt: channel && bots[0] ? `@${bots[0].name} ${prompt}` : prompt,
-    })),
+    isRunning: Boolean(current || sending || sendingReview), isDisabled: archived || unavailableBot, hasEarlier, onLoadEarlier, adapters,
+    suggestions: channel ? [] : chatPrompts,
     async onNew(input) {
       const submission = input.runConfig?.custom?.submission as ChatSubmission | undefined;
       const review = input.runConfig?.custom?.review === true;
@@ -263,10 +250,12 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     const submitted = draft.forSend();
     if (!submitted?.text.trim() || submitted.id !== value.id) return;
     const choice = routing.selected;
-    const typed = new Set(findBotMentions(submitted.text, bots, submitted.botIds).map(bot => bot.id));
+    const targetIds = selectedBots.map(bot => bot.id);
+    const typed = new Set(findBotMentions(submitted.text, bots, targetIds).map(bot => bot.id));
     const chat: ChatSubmission = {
       clientId: submitted.id, options: { assetIds: submitted.assetIds, baseVersionId: submitted.reference?.versionId, quote: submitted.quote },
-      botIds: selectedBots.map(bot => bot.id), mentions: selectedBots.filter(bot => !typed.has(bot.id)).map(bot => "@" + bot.name),
+      botIds: targetIds, mentions: selectedBots.filter(bot => !typed.has(bot.id)).map(bot => "@" + bot.name),
+      startBotId, selectedMentions: channel,
       providerSelection: choice && routing.routes.length ? { providerId: choice.providerId, modelProfileId: choice.id } : undefined,
       modelRoutes: routing.routes.map(({ target, model }) => ({
         botId: target.id, modelVersionId: model?.modelVersionId ?? null, providerVersionId: model?.providerVersionId ?? null,
@@ -279,21 +268,33 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
     else runtime.thread.append({ content: [{ type: "text", text: submitted.text }], runConfig: { custom: { submission: chat } } });
   }
 
-  async function attach(files: File[]) {
-    if (uploading || archived) return;
+  async function attach(files: File[], retryId?: string) {
+    if (uploadInFlight.current || archived || unavailableBot) return;
     if (!routing.canSelectImages) { setError(routing.imageHint); return; }
-    const remaining = 8 - assetIds.length;
-    const supported = files.filter(acceptsImage).slice(0, remaining);
-    if (!supported.length) { setError(remaining ? "请选择 PNG、JPEG 或 WebP 图片。" : "每条消息最多可添加 8 项素材。"); return; }
+    let remaining = 8 - assetIds.length;
+    uploadInFlight.current = true;
     setUploading(true);
     setError("");
+    if (retryId) setFailedUploads(items => items.filter(item => item.id !== retryId));
     try {
-      for (const file of supported) {
-        const asset = await uploadMaterial(id, file);
-        draft.edit(value => ({ ...value, assetIds: [...new Set([...value.assetIds, asset.id])].slice(0, 8) }));
+      for (const file of files) {
+        const failureId = submissionId();
+        const invalid = !acceptsImage(file) ? "请选择 PNG、JPEG 或 WebP 图片。"
+          : file.size > 5 * 1024 * 1024 ? "图片超过 5 MB。" : !remaining ? "每条消息最多可添加 8 项素材。" : "";
+        if (invalid) {
+          setFailedUploads(items => [...items, { file, id: failureId, error: invalid, retry: false }]);
+          continue;
+        }
+        try {
+          const asset = await uploadMaterial(id, file, startBotId);
+          draft.edit(value => ({ ...value, assetIds: [...new Set([...value.assetIds, asset.id])].slice(0, 8) }));
+          remaining--;
+        } catch (error) {
+          setFailedUploads(items => [...items, { file, id: failureId, error: message(error),
+            retry: !(error instanceof ApiError) || error.status >= 500 || error.status === 429 }]);
+        }
       }
-    } catch (error) { setError(message(error)); }
-    finally { setUploading(false); }
+    } finally { uploadInFlight.current = false; setUploading(false); }
   }
 
   function sendReview(bot: ChannelBot, instruction: string) {
@@ -308,10 +309,28 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       runConfig: { custom: { review: true, submission: { clientId, options: { reviewVersionId: item.versionId }, botIds: [bot.id] } } },
     });
   }
+  const uploadErrors = failedUploads.length > 0 && <ul className="space-y-1 text-xs text-destructive" aria-label="未上传的素材">
+    {failedUploads.map(item => <li key={item.id} className="flex flex-wrap items-center gap-x-1">
+      <span role="alert" className="min-w-0 wrap-anywhere">{item.file.name} · {item.error}</span>
+      {item.retry && <Button type="button" size="xs" variant="ghost" disabled={uploading}
+        aria-label={"重试上传 " + item.file.name} onClick={() => void attach([item.file], item.id)}>重试</Button>}
+      <Button type="button" size="xs" variant="ghost" aria-label={"移除未上传的 " + item.file.name}
+        onClick={() => setFailedUploads(items => items.filter(row => row.id !== item.id))}>移除</Button>
+    </li>)}
+  </ul>;
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.Root data-slot="botbot-thread" className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <ThreadPrimitive.Viewport role="region" aria-label={messageLabel} tabIndex={0}
+        <ThreadPrimitive.Viewport ref={viewport} role="region" aria-label={messageLabel} tabIndex={0}
+          scrollToBottomOnInitialize={!restoredPosition} scrollToBottomOnThreadSwitch={!restoredPosition}
+          onScroll={event => {
+            const view = event.currentTarget;
+            if (!view.clientHeight) return;
+            try {
+              if (view.scrollHeight - view.scrollTop - view.clientHeight < 40) sessionStorage.removeItem(positionKey);
+              else if (view.scrollTop > 0) sessionStorage.setItem(positionKey, String(view.scrollTop));
+            } catch { /* Private windows can restrict storage. */ }
+          }}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2">
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-6 px-4 py-5 sm:px-6 sm:py-7">
             {hasEarlier && <ThreadPrimitive.LoadEarlier asChild><Button type="button" className="self-center" variant="outline" size="sm">
@@ -319,8 +338,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
             </Button></ThreadPrimitive.LoadEarlier>}
             <ThreadPrimitive.Empty><div className="my-auto grid gap-2 py-8 text-center">
               <h2 className="text-xl font-semibold tracking-tight">{channel ? "开始频道讨论" : "开始对话"}</h2>
-              {channel && !bots.length ? <ChannelBotSetup empty canManage={canManageBots} onAdd={onAddBot} />
-                : !archived && <div className="flex flex-wrap justify-center gap-2"><ThreadPrimitive.Suggestions>{() =>
+              {!channel && !archived && !unavailableBot && <div className="flex flex-wrap justify-center gap-2"><ThreadPrimitive.Suggestions>{() =>
                   <WelcomePrompt onChoose={prompt => draft.edit(value => ({ ...value, text: prompt }))} />
                 }</ThreadPrimitive.Suggestions></div>}
             </div></ThreadPrimitive.Empty>
@@ -335,6 +353,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
           <SelectionToolbarPrimitive.Quote asChild><Button type="button" size="sm" variant="ghost"><QuoteIcon />引用选中内容</Button></SelectionToolbarPrimitive.Quote>
         </SelectionToolbarPrimitive.Root>}
         <footer className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 pt-2 pb-4 sm:px-6 sm:pb-5">
+          {composerActions}
           {live.reconnecting && <p className="text-xs text-muted-foreground" role="status">正在重新连接…</p>}
           {error && <Alert variant="destructive"><AlertDescription>{chatErrorText(error)}</AlertDescription></Alert>}
           {review && <>
@@ -342,14 +361,15 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
             <ReviewComposer key={review.clientId} item={review.item} bots={bots} busy={Boolean(current)} pending={sendingReview}
               onCancel={() => { if (!reviewInFlight.current) onCloseReview?.(false); }} onSend={sendReview} />
           </>}
-          {archived ? <p className="rounded-md border p-3 text-sm text-muted-foreground">线程已归档。恢复后可继续发送。</p> :
-          <ComposerInput composer={composer} channel={channel} bots={bots} hidden={Boolean(review)} text={text} quote={quote}
+          {archived || unavailableBot ? <p className="rounded-md border p-3 text-sm text-muted-foreground">{archived
+            ? "此会话已归档。恢复后可继续发送。" : "这个 Bot 已不可用，仍可查看之前的消息。请从侧栏选择其他 Bot。"}</p> :
+          <ComposerInput composer={composer} channel={channel} bots={bots} hidden={Boolean(review)} text={text} mentions={mentions} quote={quote}
             placeholder={composerPlaceholder} statusId={composerStatusId}
             onQuote={quote => draft.edit(value => ({ ...value, quote }))} dictation={voice}
             pending={sending} paused={Boolean(current || sendingReview)} blocked={blocked}
             canQueue={Boolean(current && ["queued", "running", "waiting_tool"].includes(current.state))}
             onFiles={files => void attach(files)} onSend={sendDraft}
-            onEdit={text => draft.edit(value => ({ ...value, text }))}
+            onEdit={(text, choice) => draft.edit(value => editDraftText(value, text, choice))}
             status={<>
               <ComposerStatus id={composerStatusId} ready={Boolean(text.trim())}
                 label={activity ?? (uploading ? "正在上传素材…" : sending ? "正在发送消息…" : undefined)}
@@ -358,43 +378,32 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
               {active.filter(item => item.state === "queued").length > 0 && <p className="text-xs text-muted-foreground">
                 {active.filter(item => item.state === "queued").length} 项任务排队中
               </p>}
-            </>}>
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <Attachments threadId={id} ids={assetIds} reference={reference} canSelectImages={routing.canSelectImages}
+            </>} toolbar={<>
+              <Attachments threadId={id} draftBotId={startBotId} ids={assetIds} reference={reference} canSelectImages={routing.canSelectImages}
                 imageHint={routing.imageHint} status={materials} toggle={(id, checked) => draft.edit(value => ({ ...value,
                   assetIds: checked ? [...new Set([...value.assetIds, id])].slice(0, 8) : value.assetIds.filter(other => other !== id),
-                }))} clearReference={() => draft.edit(value => ({ ...value, reference: undefined }))} />
-              {channel && !bots.length && <AuiIf condition={state => !state.thread.isEmpty}>
-                <ChannelBotSetup canManage={canManageBots} onAdd={onAddBot} />
-              </AuiIf>}
-              {(!channel || bots.length > 0) && <ModelSwitcher models={models} defaultModelName={routing.defaultName}
+                }))} clearReference={() => draft.edit(value => ({ ...value, reference: undefined }))}
+                onFiles={attach} uploading={uploading} uploadErrors={uploadErrors} />
+              {models.length > 0 && (!channel || selectedBots.length > 0) && <ModelSwitcher models={models} defaultModelName={routing.defaultName}
                 choice={preference.choice} channel={channel} onOpen={refreshModels} onChange={choice => {
                   setError("");
                   preference.select(choice);
                 }} />}
-            </div>
-            {channel && bots.length > 0 && <div className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto p-1" role="group" aria-label="选择要调用的 Bot">
-              {bots.map(bot => <Toggle type="button" variant="outline" size="sm" className="max-w-full max-md:min-h-10"
-                key={bot.id} pressed={botIds.includes(bot.id)} disabled={botIds.length >= 8 && !botIds.includes(bot.id)}
-                onPressedChange={pressed => draft.edit(value => ({ ...value,
-                  botIds: pressed ? [...new Set([...value.botIds, bot.id])].slice(0, 8) : value.botIds.filter(id => id !== bot.id),
-                }))}>
-                <span className="truncate" title={"@" + bot.name}>@{bot.name}</span>
-              </Toggle>)}
-            </div>}
-            {routing.fallback && <p className="text-xs text-muted-foreground wrap-anywhere" role="status">{routing.fallback}</p>}
+            </>}>
+            {uploadErrors}
+            {routing.fallback && (!channel || selectedBots.length > 0) && <p className="text-xs text-muted-foreground wrap-anywhere" role="status">{routing.fallback}</p>}
             {preference.unsaved && <p className="text-xs text-destructive" role="status">模型选择仅保存在当前页面。</p>}
             {routing.blocker && <p className="text-xs text-destructive wrap-anywhere" role="status">{routing.blocker}</p>}
             {invalidBot && <div className="flex flex-wrap items-center gap-x-2 text-xs text-destructive" role="status">
               草稿中的 Bot 已不可用。
               <Button type="button" variant="ghost" size="xs" onClick={() => draft.edit(value => ({ ...value,
                 botIds: value.botIds.filter(id => bots.some(bot => bot.id === id)),
+                mentions: value.mentions?.filter(item => bots.some(bot => bot.id === item.id)),
               }))}>移除不可用的 Bot</Button>
             </div>}
             {selectedBots.length > 8 && <p className="text-xs text-destructive" role="status">每条消息最多调用 8 个 Bot。</p>}
-            {(!channel || selectedBots.length > 0) && !routing.blocker && <p role="status"
-              className={`text-xs wrap-anywhere ${blockedImage ? "text-destructive" : "text-muted-foreground"}`}>
-              {routing.imageHint}{blockedImage && "请切换支持图片的模型，或移除已选图片后发送。"}
+            {blockedImage && !routing.blocker && <p role="status" className="text-xs text-destructive wrap-anywhere">
+              {routing.imageHint} 请切换支持图片的模型，或移除已选图片后发送。
             </p>}
             {materials.checking && <p className="text-xs text-muted-foreground" role="status">正在核对草稿素材…</p>}
             {blockedMaterial && <div className="flex flex-wrap items-center gap-x-2 text-xs text-destructive" role="status">

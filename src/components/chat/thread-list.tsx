@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { ThreadListRow } from "@/shared/contracts/channels";
+import { TaskBadge } from "./details";
 import { message } from "../api";
 import { ConfirmDialog } from "../confirm-dialog";
 
@@ -34,6 +35,7 @@ function ThreadRow({ row, actor, onEdit }: {
           <span className="truncate">{row.latest ?? "暂无消息"}</span>
           <time className="shrink-0 tabular-nums" dateTime={row.lastAt}>{(row.latest ? time : timeWithSeconds).format(new Date(row.lastAt))}</time>
         </span>
+        {row.activity && <span><TaskBadge state={row.activity} /></span>}
       </span>
     </ThreadListItemPrimitive.Trigger>
     {row.canManage && <ThreadListItemMorePrimitive.Root sharedFocusGroup>
@@ -102,11 +104,12 @@ function ThreadManagement({ edit, onClose, restoreFocus }: {
 
 export function ThreadHistoryList({ rows, active, actor, title, onOpen, onNew, onChange, children }: {
   rows: ThreadListRow[]; active?: string; actor?: string; title: string; onOpen: (id: string) => void;
-  onNew: () => void; onChange: (id: string, change: ThreadChange) => Promise<void>; children?: ReactNode;
+  onNew?: () => void; onChange: (id: string, change: ThreadChange) => Promise<void>; children?: ReactNode;
 }) {
   const [edit, setEdit] = useState<{ row: ThreadListRow; action: "rename" | "delete" }>();
   const editedId = useRef<string | undefined>(undefined);
   const [error, setError] = useState("");
+  const list = useRef<HTMLDivElement>(null);
   const onError = (error: unknown) => setError(message(error));
   const change = (id: string, action: ThreadChange) => {
     setError("");
@@ -131,19 +134,19 @@ export function ThreadHistoryList({ rows, active, actor, title, onOpen, onNew, o
     setEdit({ row, action });
   };
   return <AssistantRuntimeProvider runtime={runtime}>
-    <ThreadListPrimitive.Root className="grid min-w-0 gap-1" aria-label={title}>
-      <div className="flex flex-wrap items-center justify-between gap-1 px-1 py-1">
+    <ThreadListPrimitive.Root ref={list} className="grid min-w-0 gap-1" aria-label={title}>
+      {onNew && <div className="flex flex-wrap items-center justify-between gap-1 px-1 py-1">
         <h2 className="text-sm font-semibold">{title}</h2>
         <ThreadListPrimitive.New asChild><Button data-thread-list-new type="button" size="sm" variant="outline"
           className="min-h-10 px-2 max-md:min-h-11"><PlusIcon />新建线程</Button></ThreadListPrimitive.New>
-      </div>
+      </div>}
       {error && <p role="alert" className="error px-2">{error}</p>}
       {children}
       <ThreadListPrimitive.Items>{({ threadListItem }) => {
         const row = byId.get(threadListItem.id);
         return row && <ThreadRow row={row} actor={actor} onEdit={openEditor} />;
       }}</ThreadListPrimitive.Items>
-      {!rows.some(row => !row.archived) && <p className="px-2 py-1 text-xs text-muted-foreground">暂无线程</p>}
+      {onNew && !rows.some(row => !row.archived) && <p className="px-2 py-1 text-xs text-muted-foreground">暂无线程</p>}
       {rows.some(row => row.archived) && <details className="px-1 py-1">
         <summary className="min-h-8 cursor-pointer content-center rounded-sm px-1 text-xs text-muted-foreground">已归档</summary>
         <ThreadListPrimitive.Items archived>{({ threadListItem }) => {
@@ -153,8 +156,8 @@ export function ThreadHistoryList({ rows, active, actor, title, onOpen, onNew, o
       </details>}
     </ThreadListPrimitive.Root>
     <ThreadManagement edit={edit} onClose={() => setEdit(undefined)} restoreFocus={() => {
-      const row = document.querySelector<HTMLElement>(`[data-thread-id="${editedId.current}"] button:last-child`);
-      (row ?? document.querySelector<HTMLElement>("[data-thread-list-new]"))?.focus();
+      const row = list.current?.querySelector<HTMLElement>(`[data-thread-id="${editedId.current}"] button:last-child`);
+      (row ?? document.querySelector<HTMLElement>("[data-chat-search]") ?? list.current?.querySelector<HTMLElement>("[data-thread-list-new]"))?.focus();
     }} />
   </AssistantRuntimeProvider>;
 }

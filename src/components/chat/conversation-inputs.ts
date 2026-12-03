@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import type { ModelChoice } from "@/shared/contracts/config";
 
+const mention = z.object({ id: z.uuid(), start: z.number().int().min(0).max(16_000), token: z.string().max(81) });
+export type DraftMention = z.infer<typeof mention>;
 const draftSchema = z.object({
   id: z.string().regex(/^[0-9a-f]{32}$/), text: z.string().max(16000),
   assetIds: z.array(z.uuid()).max(8), botIds: z.array(z.uuid()).max(8),
+  mentions: z.array(mention).max(20).optional(),
   reference: z.object({ versionId: z.uuid(), title: z.string() }).optional(),
   quote: z.object({ messageId: z.uuid(), text: z.string().max(2000) }).optional(),
 });
@@ -13,6 +16,30 @@ const empty: Draft = { id: "", text: "", assetIds: [], botIds: [] };
 
 export function submissionId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function chatDraftId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = bytes[6] & 15 | 64;
+  bytes[8] = bytes[8] & 63 | 128;
+  const hex = Array.from(bytes, value => value.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+export function editDraftText(draft: Draft, text: string, selected?: DraftMention): Draft {
+  let prefix = 0;
+  while (prefix < Math.min(draft.text.length, text.length) && draft.text[prefix] === text[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < Math.min(draft.text.length, text.length) - prefix
+    && draft.text[draft.text.length - 1 - suffix] === text[text.length - 1 - suffix]) suffix++;
+  const delta = text.length - draft.text.length;
+  const mentions = (draft.mentions ?? []).flatMap(mention => {
+    if (mention.start + mention.token.length <= prefix) return [mention];
+    if (mention.start >= draft.text.length - suffix) return [{ ...mention, start: mention.start + delta }];
+    return [];
+  }).filter(mention => !selected || mention.start !== selected.start);
+  if (selected) mentions.push(selected);
+  return { ...draft, text, mentions: mentions.slice(-20) };
 }
 
 function readDraft(key: string): Draft {

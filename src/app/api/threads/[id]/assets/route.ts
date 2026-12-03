@@ -10,11 +10,12 @@ export function GET(request: Request, { params }: { params: Promise<{ id: string
     const who = await actor(request.headers);
     const threadId = uuid.parse((await params).id);
     const query = new URL(request.url).searchParams;
+    const draftBotId = uuid.optional().parse(query.get("draftFor") ?? undefined);
     if (query.has("asset") || query.has("reference")) {
       return json(await draftMaterials(who.id, threadId, z.array(uuid).max(8).parse(query.getAll("asset")),
-        uuid.optional().parse(query.get("reference") ?? undefined)));
+        uuid.optional().parse(query.get("reference") ?? undefined), draftBotId));
     }
-    return json(await listAssets(who.id, threadId));
+    return json(await listAssets(who.id, threadId, draftBotId));
   });
 }
 
@@ -26,6 +27,7 @@ export function POST(request: Request, { params }: { params: Promise<{ id: strin
     if (!length || length > imageLimit + 8192) throw new HttpError(413, "图片大小须在 5 MB 以内。");
     const file = (await request.formData()).get("file");
     if (!(file instanceof File)) throw new HttpError(400, "请选择图片。");
-    return json(await saveAsset(who.id, uuid.parse((await params).id), file, request.signal), 201);
+    const draftBotId = uuid.optional().parse(new URL(request.url).searchParams.get("draftFor") ?? undefined);
+    return json(await saveAsset(who.id, uuid.parse((await params).id), file, request.signal, draftBotId), 201);
   });
 }

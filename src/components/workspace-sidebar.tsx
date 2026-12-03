@@ -8,23 +8,21 @@ import { Button } from "@/components/ui/button";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupLabel,
   SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import type { Channel } from "./channels";
-import type { ThreadListRow } from "@/shared/contracts/channels";
-import { ThreadHistoryList, type ThreadChange } from "./chat/thread-list";
+import { BotAvatar, type BotCardData } from "./bot-cards";
 
 export const threadHref = (id: string) => "/?thread=" + encodeURIComponent(id);
+export const botHref = (id: string) => "/?bot=" + encodeURIComponent(id);
 const threadRow = "relative pl-3 before:absolute before:inset-y-2 before:left-0 before:w-px before:rounded-full data-[active=true]:text-sidebar-primary data-[active=true]:before:bg-sidebar-primary max-md:h-11";
 
-export function WorkspaceSidebar({ actor, threads, channels, invites, active, activeChannel, onThreadOpen, onThreadNew, onThreadChange,
+export function WorkspaceSidebar({ actor, bots, channels, invites, active, activeChannel, activeBot,
   onNavigate, onSignOut, onMobileClose }: {
   actor: { name: string; role: "admin" | "user" };
-  threads: ThreadListRow[];
+  bots: BotCardData[];
   channels: Channel[];
   invites: number;
   active: string | undefined;
   activeChannel?: string;
-  onThreadOpen: (id: string) => void;
-  onThreadNew: () => void;
-  onThreadChange: (id: string, action: ThreadChange) => Promise<void>;
+  activeBot?: string;
   onNavigate: () => void;
   onSignOut: () => void;
   onMobileClose: (navigated: boolean) => void;
@@ -68,9 +66,27 @@ export function WorkspaceSidebar({ actor, threads, channels, invites, active, ac
         </SidebarMenu>
       </SidebarGroup>
       <SidebarGroup>
-        <ThreadHistoryList rows={threads} title="私聊" actor={actor.name} active={active} onChange={onThreadChange}
-          onOpen={id => { navigate(); onThreadOpen(id); }}
-          onNew={() => { navigate(); onThreadNew(); }} />
+        <SidebarGroupLabel>Bots</SidebarGroupLabel>
+        <SidebarMenu aria-label="Bots">
+          {bots.map(bot => {
+            const namesakes = bots.filter(item => item.name === bot.name);
+            const context = namesakes.length > 1
+              ? bot.description || ("同名 Bot " + (namesakes.indexOf(bot) + 1)) : undefined;
+            return <SidebarMenuItem key={bot.id}>
+              <SidebarMenuButton asChild isActive={activeBot === bot.id} className={threadRow + " h-auto min-h-11 py-1.5"}>
+                <Link href={botHref(bot.id)} title={context ? bot.name + " · " + context : bot.name}
+                  aria-current={activeBot === bot.id ? "page" : undefined} onNavigate={navigate}>
+                  <BotAvatar compact name={bot.name} url={bot.avatarUrl} />
+                  <span className="min-w-0 !overflow-visible !whitespace-normal">
+                    <span className="line-clamp-2 wrap-anywhere">{bot.name}</span>
+                    {context && <span className="block truncate text-xs text-muted-foreground">{context}</span>}
+                  </span>
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>;
+          })}
+          {!bots.length && <SidebarMenuItem className="px-2 py-1 text-xs text-muted-foreground">暂无可聊天的 Bot</SidebarMenuItem>}
+        </SidebarMenu>
       </SidebarGroup>
       <SidebarGroup>
         <SidebarGroupLabel>管理</SidebarGroupLabel>

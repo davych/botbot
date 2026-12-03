@@ -7,6 +7,7 @@ export type ChatSubmission = {
   clientId: string; options?: TaskOptions; providerSelection?: ProviderSelection;
   botIds: string[]; modelRoutes?: ModelRoute[]; mentions?: string[];
   editMessageId?: string;
+  startBotId?: string; selectedMentions?: boolean;
 };
 
 export async function sendMessage(threadId: string, text: string, submission: ChatSubmission) {

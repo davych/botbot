@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { adminContext, configureStorage, register } from "./fixtures";
+import { adminContext, configureStorage, fillMention, register } from "./fixtures";
 
 test("two members share authors, messages and preview versions until removal", async ({ browser, context, page }) => {
   const guest = await browser.newContext({ baseURL: process.env.BOTBOT_TEST_URL ?? "http://localhost:5300" });
@@ -40,16 +40,7 @@ test("two members share authors, messages and preview versions until removal", a
     const guestOwn = await (await guest.request.post("/api/channels", { data: { name: "其他频道" } })).json();
     expect((await guest.request.post("/api/channels/" + guestOwn.id, { data: { action: "bind", botId: privateBot.id } })).status()).toBe(404);
 
-    const mention = guestPage.getByRole("button", { name: "@协作助手", exact: true });
-    await mention.focus();
-    await mention.press("Space");
-    await expect(mention).toHaveAttribute("aria-pressed", "true");
-    const secondMention = guestPage.getByRole("button", { name: "@公共资料助手", exact: true });
-    await secondMention.press("Space");
-    await expect(secondMention).toHaveAttribute("aria-pressed", "true");
-    await expect(mention).toHaveAttribute("aria-pressed", "true");
-    await secondMention.press("Space");
-    await guestPage.getByRole("textbox", { name: "消息" }).fill("请把周六讨论整理成三项行动。");
+    await fillMention(guestPage, "协作助手", "请把周六讨论整理成三项行动。");
     await guestPage.getByRole("button", { name: "发送", exact: true }).click();
     const mainUrl = "/api/threads/" + channel.threadId;
     const invented = await guest.request.post(mainUrl + "/messages", { data: {
@@ -84,8 +75,7 @@ test("two members share authors, messages and preview versions until removal", a
     await panel.getByRole("button", { name: "关闭回复线程" }).click();
     await expect(linkToReply).toBeFocused();
 
-    await mention.click();
-    await guestPage.getByRole("textbox", { name: "消息" }).fill("写一份周六 14:00 在社区教室集合的通知。");
+    await fillMention(guestPage, "协作助手", "写一份周六 14:00 在社区教室集合的通知。");
     await guestPage.getByRole("button", { name: "发送", exact: true }).click();
     await guestPage.getByRole("region", { name: "会话消息" }).locator("[data-message-id]").filter({ hasText: "社区教室集合" })
       .locator("[data-reply-id]").click();

@@ -80,49 +80,46 @@ test("Bot card binding and Skill visibility stay scoped to the owning accounts",
   } finally { await Promise.all([admin.close(), owner.close(), other.close()]); }
 });
 
-test("private Thread menu creates, persists the name, archives, restores and deletes", async ({ page, context }) => {
+test("Bot Chat history persists the name, archives, restores and deletes legacy chats", async ({ page, context }) => {
   await register(context.request, "线程管理员");
   const bot = await (await context.request.post("/api/bots", { data: { name: "协作助理", description: "日程准备" } })).json();
-  expect(bot.id).toBeTruthy();
-  await page.goto("/");
-  const privateList = page.getByRole("navigation", { name: "工作区" }).getByLabel("私聊", { exact: true });
-  await privateList.getByRole("button", { name: "新建线程" }).click();
-  const created = page.waitForResponse(response => response.url().endsWith("/api/threads") && response.request().method() === "POST");
-  await page.getByRole("dialog", { name: "新建私聊线程" }).getByRole("article", { name: "协作助理" })
-    .getByRole("button", { name: "开始私聊", exact: true }).click();
+  const first = await (await context.request.post("/api/threads", { data: { botId: bot.id } })).json();
+  const second = await (await context.request.post("/api/threads", { data: { botId: bot.id } })).json();
+  await page.goto("/?thread=" + first.id);
   await expect(page.getByRole("heading", { name: "协作助理", exact: true })).toBeVisible();
-  const first = await (await created).json();
   const link = new URL("/?thread=" + first.id, page.url()).href;
-  await expect(page).toHaveURL(link);
-  await privateList.getByRole("button", { name: "新建线程" }).click();
-  await page.getByRole("dialog", { name: "新建私聊线程" }).getByRole("article", { name: "协作助理" })
-    .getByRole("button", { name: "开始私聊" }).click();
+  const list = page.getByRole("dialog", { name: "Chat 列表" });
+  const history = page.getByRole("button", { name: "Chat 列表", exact: true });
+  await history.click();
+  await list.getByRole("button", { name: "协作助理 · 2", exact: true }).click();
   await expect(page.getByRole("heading", { name: "协作助理 · 2", exact: true })).toBeVisible();
-  await expect(page).not.toHaveURL(link);
-  await privateList.getByRole("button", { name: "协作助理", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(second.id));
+  await history.click();
+  await list.getByRole("button", { name: "协作助理", exact: true }).click();
   await expect(page).toHaveURL(link);
-  const original = privateList.getByRole("button", { name: "线程操作 · 协作助理", exact: true });
-  await original.click();
+  await history.click();
+  await list.getByRole("button", { name: "线程操作 · 协作助理", exact: true }).click();
   await page.getByRole("menuitem", { name: "重命名" }).click();
   await page.getByLabel("线程名称").fill("周会讨论");
   await page.getByRole("button", { name: "保存名称" }).click();
-  await expect(page.getByRole("heading", { name: "周会讨论", exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("heading", { name: "周会讨论", exact: true })).toBeVisible();
-  const more = privateList.getByRole("button", { name: "线程操作 · 周会讨论", exact: true });
+  await history.click();
+  const more = list.getByRole("button", { name: "线程操作 · 周会讨论", exact: true });
   await more.click();
   await page.getByRole("menuitem", { name: "归档", exact: true }).click();
-  await expect(page).not.toHaveURL(link);
-  await privateList.getByText("已归档", { exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(second.id));
+  await expect(list).toHaveCount(0);
+  await history.click();
+  await list.getByText("已归档", { exact: true }).click();
   await more.click();
   await page.getByRole("menuitem", { name: "恢复", exact: true }).click();
-  await expect(privateList.getByRole("button", { name: "周会讨论", exact: true })).toBeVisible();
+  await expect(list.getByRole("button", { name: "周会讨论", exact: true })).toBeVisible();
   await more.click();
   await page.getByRole("menuitem", { name: "删除", exact: true }).click();
   const confirmation = page.getByRole("alertdialog", { name: "删除线程" });
   await confirmation.getByRole("button", { name: "确认删除线程" }).click();
   await expect(confirmation).toHaveCount(0);
   await expect(more).toHaveCount(0);
-  const oldThread = new URL(link).searchParams.get("thread");
-  expect((await context.request.get("/api/threads/" + oldThread)).status()).toBe(404);
+  expect((await context.request.get("/api/threads/" + first.id)).status()).toBe(404);
 });

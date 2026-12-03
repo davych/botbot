@@ -89,7 +89,7 @@ export async function botSettings(who: Actor) {
 }
 
 export async function systemBots() {
-  return db.select({ id: bots.id, name: bots.name, avatarUrl: bots.avatarUrl, description: botVersions.description })
+  return db.select({ id: bots.id, name: bots.name, avatarUrl: bots.avatarUrl, description: botVersions.description, modelId: botVersions.modelId })
     .from(bots).innerJoin(botVersions, eq(botVersions.id, bots.currentId))
     .where(and(eq(bots.kind, "system"), eq(bots.published, true), eq(bots.enabled, true))).orderBy(bots.name);
 }

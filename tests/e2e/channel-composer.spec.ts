@@ -3,7 +3,7 @@ import type { ConversationSnapshot } from "../../src/components/chat/conversatio
 
 const channelId = "4a4b379e-f73f-4ea7-8efd-a96b250cb3e0";
 const threadId = "4a4b379e-f73f-4ea7-8efd-a96b250cb3e1";
-const bot = { id: "4a4b379e-f73f-4ea7-8efd-a96b250cb3e2", name: "活动助手", kind: "private", enabled: true } as const;
+const bot = { id: "4a4b379e-f73f-4ea7-8efd-a96b250cb3e2", name: "活动助手", kind: "private", enabled: true, current: { description: "", modelId: null } } as const;
 const actor = { id: "channel-owner", name: "频道创建者", role: "user" };
 
 async function openChannel(page: Page, name: string, setup?: (snapshot: ConversationSnapshot) => Promise<void>) {
@@ -50,7 +50,7 @@ test("channel names reflow on narrow screens and the full name restores focus on
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
 
-test("the empty channel binds a Bot from its direct action without leaving the draft", async ({ page }) => {
+test("the channel member panel binds a Bot without adding controls to the Composer", async ({ page }) => {
   let bindings = 0;
   await openChannel(page, "空频道绑定", async snapshot => {
     await page.route("**/api/channels/" + channelId, async route => {
@@ -61,8 +61,10 @@ test("the empty channel binds a Bot from its direct action without leaving the d
     });
   });
   const input = page.getByRole("textbox", { name: "消息" });
-  const add = page.getByRole("button", { name: "添加 Bot" });
+  const settings = page.getByRole("button", { name: "频道设置" });
+  const add = page.getByRole("dialog", { name: "频道设置" }).getByRole("button", { name: "添加 Bot" });
   await input.fill("稍后发给成员");
+  await settings.click();
   await add.press("Enter");
   const dialog = page.getByRole("dialog", { name: "添加 Bot" });
   await dialog.getByRole("button", { name: "取消" }).click();
@@ -71,8 +73,9 @@ test("the empty channel binds a Bot from its direct action without leaving the d
   await add.click();
   await dialog.getByRole("article", { name: bot.name }).getByRole("button", { name: "加入 Bot" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "@活动助手", exact: true })).toBeVisible();
-  await expect(add).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(settings).toContainText("1 智能体");
+  await expect(page.getByRole("listbox", { name: "可提及的 Bot" })).toHaveCount(0);
   await expect(input).toHaveValue("稍后发给成员");
   expect(bindings).toBe(1);
 });

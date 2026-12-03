@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { expect, type APIRequestContext, type Browser } from "@playwright/test";
+import { expect, type APIRequestContext, type Browser, type Page } from "@playwright/test";
+
+export async function fillMention(page: Page, bot: string, text: string) {
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("@" + bot);
+  await page.getByRole("listbox", { name: "可提及的 Bot" }).getByRole("option").filter({ hasText: "@" + bot }).click();
+  await input.fill("@" + bot + " " + text);
+}
 
 export const fixturePassword = () => randomUUID() + "!test";
 export async function register(request: APIRequestContext, name: string, extra?: object) {

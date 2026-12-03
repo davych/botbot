@@ -10,7 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { ChannelBotBinding, ChannelSettings, InviteMember, type BindableBot, type ChannelBot, type ChannelMember } from "../channels";
+import { ChannelSettings, InviteMember, type BindableBot, type ChannelBot, type ChannelMember } from "../channels";
+import { BotAvatar } from "../bot-cards";
+import { BotChatControls, type BotChats } from "./bot-chat-controls";
 import { Memories } from "./memories";
 import { PreviewLink, ThreadDetails } from "./details";
 import type { ReviewDraft } from "./review-composer";
@@ -27,6 +29,7 @@ export type ConversationSnapshot = {
   thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string; archivedAt?: string | null;
     mainThreadId?: string | null; parentMessageId?: string | null };
   botName?: string;
+  chatBot?: { id: string; name: string; avatarUrl?: string | null; available: boolean };
   variants?: History[];
   hasEarlier?: boolean;
   defaultModelId?: string | null;
@@ -39,12 +42,14 @@ type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: n
   replyReference?: (item: Publication) => void; replyReview?: ReviewAction };
 
 export function Conversation({ snapshot, actor, canManageChannel, bindable, models, unavailableModels, demo, heading, sidebarTrigger, notice,
-  channelName, replyId, onOpenReply, onCloseReply, realtime, onRefresh, onRefreshBindable, onReloadError, onLeave }: {
+  channelName, replyId, onOpenReply, onCloseReply, realtime, draftChat, focusComposer, botChats, onStarted,
+  onRefresh, onRefreshBindable, onReloadError, onLeave }: {
   snapshot: ConversationSnapshot; actor: { id: string; name: string }; canManageChannel: boolean; bindable: BindableBot[];
   models: ChatModel[]; unavailableModels: UnavailableModel[]; demo: boolean;
   heading: Ref<HTMLHeadingElement>; sidebarTrigger: Ref<HTMLButtonElement>; notice?: ReactNode;
   channelName?: string; replyId?: string; onOpenReply: (id: string) => void; onCloseReply: () => void;
   realtime?: ReturnType<typeof useChannelRtc>;
+  draftChat?: boolean; focusComposer?: boolean; botChats?: BotChats; onStarted?: () => Promise<void>;
   onRefresh: () => Promise<void>; onRefreshBindable: () => Promise<void>; onReloadError: (error: unknown) => void; onLeave: () => void;
 }) {
   const { thread, active, recent, artifacts, bots } = snapshot;
@@ -52,14 +57,12 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   const [panel, setPanel] = useState<Panel>();
   const [review, setReview] = useState<ReviewDraft>();
   const [docked, setDocked] = useState(false);
-  const [bindingOpen, setBindingOpen] = useState(false);
   const history = useConversationHistory(snapshot, onReloadError);
   const previewOpenings = useRef(0);
   const body = useRef<HTMLDivElement>(null);
   const catalogButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const reviewOpener = useRef<HTMLElement | null>(null);
-  const bindingOpener = useRef<HTMLButtonElement | null>(null);
   const replyOpener = useRef<HTMLButtonElement | null>(null);
   const closingReply = useRef<string | undefined>(undefined);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -67,10 +70,13 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   const main = channel && thread.id === thread.mainThreadId;
   const title = main ? thread.name : channelName ?? thread.name;
   const online = realtime?.state.online ?? [];
-  const availableBots = bindable.filter(bot => !bots.some(bound => bound.id === bot.id));
   const Icon = channel ? HashIcon : BotIcon;
   const settingsLabel = channel ? "频道设置" : "个人记忆";
   const pendingApproval = active.find(task => task.state === "waiting_approval" && task.actorId === actor.id);
+
+  useEffect(() => {
+    if (focusComposer) composer.current?.focus({ preventScroll: true });
+  }, [focusComposer]);
 
   useEffect(() => {
     const element = body.current;
@@ -133,18 +139,20 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     <header className={`grid min-h-16 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1 border-b px-2 py-2 sm:gap-x-2 sm:px-4 ${replyId ? "" : "lg:flex"}`}>
       <SidebarTrigger ref={sidebarTrigger} className="size-11 md:size-9" aria-label="切换会话侧栏" />
       <div className="mr-auto flex min-w-0 flex-1 items-center gap-2.5">
-        <span className="hidden size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground sm:grid" aria-hidden="true"><Icon className="size-[1.125rem]" /></span>
+        {snapshot.chatBot ? <BotAvatar name={snapshot.chatBot.name} url={snapshot.chatBot.avatarUrl} compact />
+          : <span className="hidden size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground sm:grid" aria-hidden="true"><Icon className="size-[1.125rem]" /></span>}
         <div className="min-w-0">
           <h1 ref={heading} tabIndex={-1} title={title}
             className="line-clamp-2 rounded-sm text-base leading-tight font-semibold wrap-anywhere focus-visible:outline-2 sm:text-lg md:block md:truncate">{title}</h1>
           <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-            <Icon className="size-3 sm:hidden" aria-hidden="true" />
+            {!snapshot.chatBot && <Icon className="size-3 sm:hidden" aria-hidden="true" />}
             {main ? <span className="truncate">主对话</span>
               : channel && thread.mainThreadId ? <>
                 <span className="truncate">{thread.name}</span>
                 <Link className="shrink-0 underline underline-offset-2" href={`/?thread=${thread.mainThreadId}`}>返回主对话</Link>
               </>
-              : <span className="truncate">{actor.name} ↔ {snapshot.botName ?? "演示 Bot"}</span>}
+              : <span className="min-w-0 truncate" title={snapshot.botName}>{draftChat ? "新 Chat" : snapshot.botName ?? "演示 Bot"}
+                {snapshot.chatBot && !snapshot.chatBot.available && " · 已不可用"}</span>}
           </p>
         </div>
       </div>
@@ -158,7 +166,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
           </SheetHeader>
         </SheetContent>
       </Sheet>}
-      <div className="col-span-full flex shrink-0 flex-wrap items-center justify-end gap-1 px-1 sm:gap-2 md:flex-nowrap md:px-0">
+      {!draftChat && <div className="col-span-full flex shrink-0 flex-wrap items-center justify-end gap-1 px-1 sm:gap-2 md:flex-nowrap md:px-0">
         <Button ref={catalogButton} type="button" variant={panel?.kind === "list" ? "secondary" : "outline"} size="sm"
           className="max-md:min-h-11 max-sm:gap-1" aria-expanded={panel?.kind === "list"}
           aria-haspopup={docked && !replyId ? undefined : "dialog"} aria-controls={panel ? "thread-artifacts" : undefined}
@@ -210,35 +218,22 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
             </div>
           </SheetContent>
         </Sheet>
-      </div>
+      </div>}
     </header>
     {channel && realtime && <div className="flex shrink-0 items-center gap-1.5 border-b bg-muted/30 px-4 py-1 text-xs text-muted-foreground"
       data-rtc-open={realtime.state.open} data-rtc-sent={realtime.state.sent} data-rtc-received={realtime.state.received}>
       <span className={`size-1.5 rounded-full ${realtime.state.open ? "bg-emerald-600" : "bg-muted-foreground"}`} aria-hidden="true" />
       {realtime.state.open ? "WebRTC 已连接" : realtime.state.status === "joining" ? "正在加入频道" : "服务器同步"}
     </div>}
-    {thread.channelId && canManageChannel && <Dialog open={bindingOpen} onOpenChange={setBindingOpen}>
-      <DialogContent className="sm:max-w-2xl" onCloseAutoFocus={event => {
-        event.preventDefault();
-        const trigger = bindingOpener.current;
-        (trigger?.isConnected ? trigger : composer.current)?.focus({ preventScroll: true });
-      }}>
-        <DialogHeader><DialogTitle>添加 Bot</DialogTitle>
-          <DialogDescription>加入后，成员可在这个频道选择 @Bot。</DialogDescription></DialogHeader>
-        <ChannelBotBinding channelId={thread.channelId} bots={availableBots} onCancel={() => setBindingOpen(false)}
-          onBound={async () => { await onRefresh(); setBindingOpen(false); }} />
-      </DialogContent>
-    </Dialog>}
     {notice}
       <Thread id={thread.id} {...history} variants={snapshot.variants} archived={Boolean(thread.archivedAt)}
         active={active} recent={recent} actorId={actor.id} actorName={actor.name}
         botName={snapshot.botName ?? (channel ? title : "演示 Bot")} botId={thread.botId} bots={bots} channel={channel} models={models} unavailableModels={unavailableModels}
         defaultModelId={snapshot.defaultModelId} demo={demo} draft={draft} onPacket={realtime?.send}
         onOpenReply={main ? openReply : undefined}
-        canManageBots={canManageChannel} onAddBot={canManageChannel && availableBots.length > 0 ? trigger => {
-          bindingOpener.current = trigger;
-          setBindingOpen(true);
-        } : undefined}
+        startBotId={draftChat ? thread.botId : undefined} onStarted={onStarted}
+        unavailableBot={snapshot.chatBot?.available === false}
+        composerActions={botChats && <BotChatControls {...botChats} active={draftChat ? undefined : thread.id} />}
         composer={composer} review={review} reviewAction={reviewAction} onCloseReview={closeReview}
         reload={() => onRefresh().catch(onReloadError)} refreshModels={() => {
           void Promise.all([onRefreshBindable(), onRefresh()]).catch(onReloadError);

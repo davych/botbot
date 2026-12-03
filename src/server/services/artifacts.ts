@@ -13,6 +13,8 @@ import { artifactFormats, documentSpec, tableSpec, type ArtifactContent, type Ar
 export type { Publication } from "@/shared/contracts/artifacts";
 import { lockThread } from "../agent/state";
 import { channelEvent } from "./channel-events";
+import { privateBot } from "./bots";
+import { lockChatDraft } from "./threads";
 
 export async function listArtifacts(actorId: string, threadId: string, database: typeof db | Transaction = db) {
   const thread = await requireThread(actorId, threadId, database);
@@ -183,16 +185,34 @@ export async function revisionBase(actorId: string, threadId: string, versionId:
 export async function assetContent(actorId: string, id: string, signal?: AbortSignal) {
   const asset = await db.query.assets.findFirst({ where: eq(assets.id, id) });
   if (!asset) throw new HttpError(404, "找不到素材。");
-  await requireThread(actorId, asset.threadId);
+  async function checkAccess(row: typeof assets.$inferSelect) {
+    if (row.threadId) await requireThread(actorId, row.threadId);
+    else if (row.draftOwnerId === actorId && row.draftBotId) await privateBot(db, actorId, row.draftBotId);
+    else throw new HttpError(404, "找不到素材。");
+  }
+  await checkAccess(asset);
   const bytes = await readObject(asset, imageLimit, signal);
-  await requireThread(actorId, asset.threadId);
+  const current = await db.query.assets.findFirst({ where: eq(assets.id, id) });
+  if (!current) throw new HttpError(404, "找不到素材。");
+  await checkAccess(current);
   return { bytes, type: asset.type };
 }
 
 const imageTypes: Readonly<Record<string, string>> = { png: "image/png", jpeg: "image/jpeg", webp: "image/webp" };
 
-export async function saveAsset(actorId: string, threadId: string, file: File, signal?: AbortSignal) {
-  await requireThread(actorId, threadId);
+async function assetScope(database: typeof db | Transaction, actorId: string, threadId: string, draftBotId?: string) {
+  if (draftBotId) {
+    await privateBot(database, actorId, draftBotId);
+    const exists = await database.query.threads.findFirst({ columns: { id: true }, where: eq(threads.id, threadId) });
+    if (!exists) return { threadId: null, draftOwnerId: actorId, draftId: threadId, draftBotId };
+  }
+  const thread = await requireThread(actorId, threadId, database);
+  if (draftBotId && (thread.kind !== "private" || thread.botId !== draftBotId)) throw new HttpError(404, "找不到这个 Chat。");
+  return { threadId, draftOwnerId: null, draftId: null, draftBotId: null };
+}
+
+export async function saveAsset(actorId: string, threadId: string, file: File, signal?: AbortSignal, draftBotId?: string) {
+  await assetScope(db, actorId, threadId, draftBotId);
   if (!file.size || file.size > imageLimit) throw new HttpError(413, "图片大小须在 5 MB 以内。");
   const bytes = Buffer.from(await file.arrayBuffer());
   const meta = await sharp(bytes, { limitInputPixels: 16_000_000 }).metadata().catch(() => undefined);
@@ -206,10 +226,12 @@ export async function saveAsset(actorId: string, threadId: string, file: File, s
   const assetId = randomUUID();
   const object = await stageObject(await defaultStorage(), "assets/" + assetId, bytes, type, signal);
   return db.transaction(async tx => {
-    await lockThread(tx, threadId);
-    await requireThread(actorId, threadId, tx);
+    if (draftBotId) await lockChatDraft(tx, threadId);
+    const scope = await assetScope(tx, actorId, threadId, draftBotId);
+    if (scope.threadId) await lockThread(tx, scope.threadId);
+    if (scope.threadId) await requireThread(actorId, scope.threadId, tx);
     const [saved] = await tx.insert(assets).values({
-      id: assetId, threadId, name: file.name.slice(0, 150) || "Image", type, width, height, size: bytes.length,
+      id: assetId, ...scope, name: file.name.slice(0, 150) || "Image", type, width, height, size: bytes.length,
       storageId: object.storageId, objectKey: object.objectKey, hash: object.hash,
     }).returning({ id: assets.id, name: assets.name, type: assets.type, width: assets.width, height: assets.height });
     await commitObject(tx, object.pendingId);
@@ -217,19 +239,25 @@ export async function saveAsset(actorId: string, threadId: string, file: File, s
   });
 }
 
-export async function listAssets(actorId: string, threadId: string) {
-  await requireThread(actorId, threadId);
+async function visibleAssets(database: typeof db | Transaction, actorId: string, threadId: string, draftBotId?: string) {
+  const scope = await assetScope(database, actorId, threadId, draftBotId);
+  return scope.threadId ? eq(assets.threadId, scope.threadId) : and(eq(assets.draftId, scope.draftId!),
+    eq(assets.draftOwnerId, actorId), eq(assets.draftBotId, scope.draftBotId!));
+}
+
+export async function listAssets(actorId: string, threadId: string, draftBotId?: string) {
+  const visible = await visibleAssets(db, actorId, threadId, draftBotId);
   return db.select(assetInfo).from(assets).innerJoin(storageVersions, eq(storageVersions.id, assets.storageId))
-    .where(and(eq(assets.threadId, threadId), eq(storageVersions.readEnabled, true))).orderBy(desc(assets.createdAt)).limit(30);
+    .where(and(visible, eq(storageVersions.readEnabled, true))).orderBy(desc(assets.createdAt)).limit(30);
 }
 
 export const assetInfo = { id: assets.id, name: assets.name, type: assets.type, width: assets.width, height: assets.height };
 
-export async function draftMaterials(actorId: string, threadId: string, ids: string[], reference?: string) {
+export async function draftMaterials(actorId: string, threadId: string, ids: string[], reference?: string, draftBotId?: string) {
   return db.transaction(async tx => {
-    await requireThread(actorId, threadId, tx);
+    const visible = await visibleAssets(tx, actorId, threadId, draftBotId);
     const found = ids.length ? await tx.select(assetInfo).from(assets).innerJoin(storageVersions, eq(storageVersions.id, assets.storageId))
-      .where(and(eq(assets.threadId, threadId), inArray(assets.id, ids), eq(storageVersions.readEnabled, true))) : [];
+      .where(and(visible, inArray(assets.id, ids), eq(storageVersions.readEnabled, true))) : [];
     const base = reference ? await referenceForThread(tx, threadId, reference) : null;
     return { assets: found, referenceAvailable: !reference || Boolean(base?.currentId) };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });

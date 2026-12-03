@@ -133,7 +133,7 @@ function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels
   return <>
     {error && <Alert variant="destructive" className="m-3 w-auto"><AlertDescription>{error}</AlertDescription></Alert>}
     <Thread id={snapshot.thread.id} {...history} variants={snapshot.variants} active={snapshot.active} recent={snapshot.recent}
-      actorId={actor.id} actorName={actor.name} botName={channelName} bots={snapshot.bots} channel canManageBots={false}
+      actorId={actor.id} actorName={actor.name} botName={channelName} bots={snapshot.bots} channel
       models={models} unavailableModels={unavailableModels} demo={demo} draft={draft} composer={composer}
       messageLabel="回复线程消息" composerPlaceholder="回复线程…" onPacket={onPacket}
       review={review} reviewAction={reviewAction} onCloseReview={submitted => {

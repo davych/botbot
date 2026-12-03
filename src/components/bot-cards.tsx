@@ -6,13 +6,13 @@ import { Card } from "@/components/ui/card";
 
 export type BotCardData = { id: string; name: string; description?: string; avatarUrl?: string | null };
 
-export function BotAvatar({ name, url }: { name: string; url?: string | null }) {
+export function BotAvatar({ name, url, compact = false }: { name: string; url?: string | null; compact?: boolean }) {
   const [failedUrl, setFailedUrl] = useState<string>();
-  return <span className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-lg bg-muted text-muted-foreground" aria-hidden="true">
+  return <span className={`grid shrink-0 place-items-center overflow-hidden rounded-lg bg-muted text-muted-foreground ${compact ? "size-8" : "size-11"}`} aria-hidden="true">
     {url && failedUrl !== url ? (
       /* eslint-disable-next-line @next/next/no-img-element */
       <img src={url} alt="" referrerPolicy="no-referrer" title={name} className="size-full object-cover" loading="lazy" onError={() => setFailedUrl(url)} />
-    ) : <BotIcon className="size-6" />}
+    ) : <BotIcon className={compact ? "size-4" : "size-6"} />}
   </span>;
 }
 

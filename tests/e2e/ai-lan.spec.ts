@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { Execution, TaskState } from "@/shared/contracts/activity";
 import type { Publication } from "@/shared/contracts/artifacts";
-import { fixturePassword, register } from "./fixtures";
+import { fillMention, fixturePassword, register } from "./fixtures";
 
 test.skip(process.env.BOTBOT_AI_LAN !== "true", "Requires the LAN TLS fixture and a test admin account");
 
@@ -124,9 +124,10 @@ async function settled(page: Page, threadId: string, taskId: string, state: Task
   return { execution: result.executions.find(row => row.id === taskId)!, reply: result.history.find(row => row.replyTaskId === taskId), result };
 }
 
-async function send(page: Page, text: string): Promise<Turn> {
+async function send(page: Page, text: string, bot?: string): Promise<Turn> {
   const pending = page.waitForResponse(response => response.url().endsWith("/api/ag-ui") && response.request().method() === "POST");
-  await page.getByRole("textbox", { name: "消息" }).fill(text);
+  if (bot) await fillMention(page, bot, text);
+  else await page.getByRole("textbox", { name: "消息" }).fill(text);
   await page.getByRole("button", { name: "发送", exact: true }).click();
   const response = await pending;
   expect(response.ok(), "Chat submission").toBe(true);
@@ -507,7 +508,8 @@ test("ISSUE-004/005/008/009/010 real channel tabs, narrow layout, permissions an
     await page.keyboard.press("Escape");
     await secondTab.close();
 
-    const add = page.getByRole("button", { name: "添加 Bot", exact: true });
+    const add = settings.getByRole("button", { name: "添加 Bot", exact: true });
+    await page.getByRole("button", { name: "频道设置" }).click();
     await add.click();
     await picture(page, "channel-empty-binding-390");
     await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
@@ -515,9 +517,8 @@ test("ISSUE-004/005/008/009/010 real channel tabs, narrow layout, permissions an
     await add.click();
     await page.getByRole("dialog", { name: "添加 Bot" }).getByRole("article", { name, exact: true })
       .getByRole("button", { name: "加入 Bot" }).click();
-    const mention = page.getByRole("button", { name: "@" + name });
-    await expect(mention).toBeVisible();
-    await expect(add).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "频道设置" })).toContainText("1 智能体");
 
     const input = page.getByRole("textbox", { name: "消息" });
     const sendButton = page.getByRole("button", { name: "发送", exact: true });
@@ -537,8 +538,7 @@ test("ISSUE-004/005/008/009/010 real channel tabs, narrow layout, permissions an
       await expect(sendButton).toBeEnabled();
       await expect(input).toHaveValue(text);
     }
-    await mention.click();
-    const slow = await send(page, "/ai-fixture slow");
+    const slow = await send(page, "/ai-fixture slow", name);
     const child = await openReplyFor(page, slow);
     await expect(card(page, slow).locator("[data-streamed-reply]")).toBeVisible();
     const queued = await api<{ tasks: Turn[] }>(page.request, `/api/threads/${child}/messages`, {
@@ -553,16 +553,14 @@ test("ISSUE-004/005/008/009/010 real channel tabs, narrow layout, permissions an
     expect(next.execution.progress.summaries).toEqual([]);
     await preserved("排队与完成时保留这条草稿");
 
-    await mention.click();
-    const stopped = await send(page, "/ai-fixture slow");
+    const stopped = await send(page, "/ai-fixture slow", name);
     await expect(card(page, stopped).locator("[data-streamed-reply]")).toBeVisible();
     await draft("停止后保留草稿");
     await page.getByRole("button", { name: "停止任务" }).click();
     await settled(page, child, stopped.id, "cancelled");
     await preserved("停止后保留草稿");
 
-    await mention.click();
-    const failed = await send(page, "/ai-fixture fail-stream");
+    const failed = await send(page, "/ai-fixture fail-stream", name);
     await expect(card(page, failed).locator("[data-streamed-reply]")).toBeVisible();
     await draft("失败后保留草稿");
     await settled(page, child, failed.id, "failed");
@@ -583,19 +581,16 @@ test("ISSUE-001–003/007/011 and default Codex Local without a public summary",
   await api(page.request, `/api/channels/${room.id}`, { action: "bind", botId: bot.id });
   await page.setViewportSize({ width: 900, height: 950 });
   await page.goto("/?thread=" + room.threadId);
-  const mention = page.getByRole("button", { name: "@AI 实际 Codex " + tag });
+  const mention = "AI 实际 Codex " + tag;
   const input = page.getByRole("textbox", { name: "消息" });
-  await expect(mention).toBeVisible();
-  await mention.click();
-  const ordinary = await send(page, "合成排班问题。上午最多 5 人，下午 3、2、2 人。请直接给核对依据和结果，不生成文件。");
+  const ordinary = await send(page, "合成排班问题。上午最多 5 人，下午 3、2、2 人。请直接给核对依据和结果，不生成文件。", mention);
   const child = await openReplyFor(page, ordinary);
   const ordinaryReply = await settled(page, child, ordinary.id);
   expect(ordinaryReply.reply?.body).toContain("5");
   expect(ordinaryReply.execution.progress).toMatchObject({ model: true, summaries: [] });
   console.info("Codex Local observed", { task: ordinary.id, publicSummary: false, textDeltas: (await events(page, ordinary)).match(/TEXT_MESSAGE_CONTENT/g)?.length });
 
-  await mention.click();
-  const one = await send(page, "请用文档工具做可下载 Markdown，标题严格为“合成周末活动方案.md”。虚构预算 1200 元，请活动召集人审阅。请将预算和审阅人都写入文档，文件确实就绪后在聊天中明确说明 1200 元并请活动召集人审阅。");
+  const one = await send(page, "请用文档工具做可下载 Markdown，标题严格为“合成周末活动方案.md”。虚构预算 1200 元，请活动召集人审阅。请将预算和审阅人都写入文档，文件确实就绪后在聊天中明确说明 1200 元并请活动召集人审阅。", mention);
   const first = await settled(page, child, one.id);
   const v1 = first.reply?.publication;
   expect(first.reply?.body).toMatch(/1200\s*元/);
@@ -604,8 +599,7 @@ test("ISSUE-001–003/007/011 and default Codex Local without a public summary",
   expect(first.execution.progress.tools.some(tool => tool.name === "准备文档" && tool.state === "succeeded")).toBe(true);
   const originalCard = page.getByTestId("artifact-card").filter({ hasText: "第 1 版" });
   await originalCard.getByRole("button", { name: /引用此版本/ }).click();
-  await mention.click();
-  const stopped = await send(page, "修订已引用的 Markdown。标题继续是“合成周末活动方案.md”。将总预算改为 800 元，请活动召集人审阅。预算和审阅人都写入文件，文件就绪的聊天回复也请明确交代 800 元和请活动召集人审阅。");
+  const stopped = await send(page, "修订已引用的 Markdown。标题继续是“合成周末活动方案.md”。将总预算改为 800 元，请活动召集人审阅。预算和审阅人都写入文件，文件就绪的聊天回复也请明确交代 800 元和请活动召集人审阅。", mention);
   await page.getByRole("button", { name: "停止任务" }).click();
   await settled(page, child, stopped.id, "cancelled");
   const two = await api<Id>(page.request, `/api/tasks/${stopped.id}/retry`, {});
@@ -804,7 +798,7 @@ test("ISSUE-019 sends two same-name PNGs to the image model and validates channe
   const input = page.getByRole("textbox", { name: "消息" });
   const trigger = page.getByRole("button", { name: /^切换模型/ });
   const button = page.getByRole("button", { name: "发送", exact: true });
-  await expect(page.getByText("Codex Local 不支持图片输入。", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Codex Local 不支持图片输入。/)).toBeVisible();
   await page.getByRole("button", { name: "添加素材", exact: true }).click();
   await expect(page.getByLabel("上传图片")).toBeDisabled();
   await page.getByRole("dialog", { name: "添加素材" }).getByRole("button", { name: "关闭" }).click();
@@ -884,12 +878,11 @@ test("ISSUE-019 sends two same-name PNGs to the image model and validates channe
     expect((await context.request.get(`/api/assets/${memberAsset.id}/content`)).status()).toBe(200);
     expect((await member.request.post(`/api/threads/${channel.threadId}/messages`, { data: { clientId: randomUUID(), text: phrase,
       options: { assetIds: [a.id] }, botIds: [bot.id] } })).status()).toBe(404);
-    await memberPage.getByRole("button", { name: `@${name}`, exact: true }).click();
-    await memberPage.getByRole("textbox", { name: "消息" }).fill(phrase);
-    await expect(memberPage.getByText("Codex Local 不支持图片输入。", { exact: true })).toBeVisible();
+    await fillMention(memberPage, name, phrase);
+    await expect(memberPage.getByText(/Codex Local 不支持图片输入。/)).toBeVisible();
     await chooseModel(memberPage, image.name);
     await uploadSample(memberPage, "b");
-    const channelTask = await send(memberPage, phrase);
+    const channelTask = await send(memberPage, phrase, name);
     const child = await openReplyFor(memberPage, channelTask);
     expect((await settled(memberPage, child, channelTask.id)).reply?.body).toBe("BOTBOT_IMAGE_PIXELS_V1 " + sampleHashes.b);
     await page.goto(`/?thread=${channel.threadId}`);

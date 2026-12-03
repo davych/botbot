@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { adminContext, register } from "./fixtures";
+import { adminContext, fillMention, register } from "./fixtures";
 
 async function create(request: APIRequestContext, path: string, data: object, status = 201) {
   const response = await request.post(path, { data });
@@ -204,18 +204,17 @@ test("administrators open two configured routes and members select a real route 
     const channel = await create(context.request, "/api/channels", { name: "演示筹备频道" });
     await create(context.request, "/api/channels/" + channel.id, { action: "bind", botId: bot.id }, 200);
     await page.goto("/?thread=" + channel.threadId);
+    await expect(switchModel).toHaveCount(0);
+    await send(page, "这是给频道成员的消息。");
+    await expect(page.getByText("这是给频道成员的消息。", { exact: true })).toHaveCount(1);
+    const before = seen.length;
+    await fillMention(page, "演示助手", "请整理讨论事项。");
     await expect(switchModel).toHaveText("Bot 默认");
     await switchModel.click();
     await expect(menu.getByText("仅在 @Bot 时生效", { exact: true })).toBeVisible();
     await deepseekModel.click();
-    const before = seen.length;
-    await send(page, "这是给频道成员的消息。");
-    await expect(page.getByText("这是给频道成员的消息。", { exact: true })).toHaveCount(1);
     expect(seen).toHaveLength(before);
-    const mention = page.getByRole("button", { name: "@演示助手", exact: true });
-    await mention.press("Space");
-    await expect(mention).toHaveAttribute("aria-pressed", "true");
-    await send(page, "请整理讨论事项。");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
     const parent = page.getByRole("region", { name: "会话消息" }).locator("[data-message-id]").filter({ hasText: "请整理讨论事项。" });
     await parent.locator("[data-reply-id]").click();
     await expect(page.getByRole("region", { name: "回复线程", exact: true }).getByText(deepseek.answer, { exact: true })).toBeVisible();
@@ -228,10 +227,7 @@ test("administrators open two configured routes and members select a real route 
     await defaultModel.click();
     showModels = false;
     await page.reload();
-    await expect(switchModel).toHaveText("Bot 默认");
-    await switchModel.click();
-    await expect(menu.getByText("暂无可选模型", { exact: true })).toBeVisible();
-    await expect(defaultModel).toHaveAttribute("aria-checked", "true");
+    await expect(switchModel).toHaveCount(0);
   } finally {
     await page.unrouteAll({ behavior: "wait" });
     await admin.close();
