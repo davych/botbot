@@ -18,7 +18,8 @@ async function create(request: APIRequestContext, endpoint: string, data: object
 
 test("deleted and foreign Chat addresses stay unavailable, with no other Composer or late navigation", async ({ page, context, browser, baseURL }) => {
   await register(context.request, "私聊链接验收甲");
-  const bot = await create(context.request, "/api/bots", { name: "正常入口" });
+  const botName = "正常入口";
+  const bot = await create(context.request, "/api/bots", { name: botName });
   const good = await create(context.request, "/api/threads", { botId: bot.id, name: "旧 Chat 可打开" });
   const removed = await create(context.request, "/api/threads", { botId: bot.id, name: "业主已删除的会话" });
   expect((await context.request.patch("/api/threads/" + removed.id, { data: { action: "delete" } })).status()).toBe(200);
@@ -46,7 +47,7 @@ test("deleted and foreign Chat addresses stay unavailable, with no other Compose
       }
       await page.getByRole("link", { name: "返回 Bots", exact: true }).click();
       await expect(page.getByRole("heading", { name: "我的 Bot", exact: true })).toBeVisible();
-      await select(page, "Bots", bot.name);
+      await select(page, "Bots", botName);
       await expect(page).toHaveURL(new RegExp("thread=" + good.id + "$"));
       await expect(composer(page)).toHaveValue("只能留在这个 Chat 的草稿");
       await page.goto(path(disabled.id));
@@ -73,7 +74,7 @@ test("deleted and foreign Chat addresses stay unavailable, with no other Compose
     await page.goto(path(foreign.id));
     await requestArrived.promise;
     await expect(composer(page)).toHaveCount(0);
-    await select(page, "Bots", bot.name);
+    await select(page, "Bots", botName);
     await expect(composer(page)).toHaveValue("只能留在这个 Chat 的草稿");
     finishOldRead.resolve();
     await page.waitForResponse(response => response.url().endsWith("/api/threads/" + foreign.id) && response.status() === 404,
@@ -85,8 +86,10 @@ test("deleted and foreign Chat addresses stay unavailable, with no other Compose
 
 test("returning restores the same private Chat and offset inside a long message, including new arrivals", async ({ page, context }) => {
   await register(context.request, "阅读位置验收");
-  const bot = await create(context.request, "/api/bots", { name: "阅读位置助手" });
-  const otherBot = await create(context.request, "/api/bots", { name: "另一位助手" });
+  const botName = "阅读位置助手";
+  const otherBotName = "另一位助手";
+  const bot = await create(context.request, "/api/bots", { name: botName });
+  const otherBot = await create(context.request, "/api/bots", { name: otherBotName });
   const chat = await create(context.request, "/api/threads", { botId: bot.id, name: "长消息" });
   const other = await create(context.request, "/api/threads", { botId: otherBot.id, name: "独立记录" });
   const channel = await create(context.request, "/api/channels", { name: "阅读切换频道" });
@@ -98,6 +101,7 @@ test("returning restores the same private Chat and offset inside a long message,
     const snapshot = await (await context.request.get(endpoint)).json();
     return snapshot.active.length;
   }).toBe(0);
+  await create(context.request, "/api/threads", { botId: bot.id, name: "同一 Bot 最近创建的另一条 Chat" });
 
   const offset = () => viewport(page).evaluate((view, id) => {
     const node = view.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
@@ -125,16 +129,16 @@ test("returning restores the same private Chat and offset inside a long message,
     await select(page, "协作频道", channel.name);
     await at(channel.threadId);
     if (width === 390) await create(context.request, endpoint + "/messages", { clientId: randomUUID(), text: "离开以后才到的新消息。" }, 202);
-    await select(page, "Bots", bot.name);
+    await select(page, "Bots", botName);
     await restore();
     if (width === 390) await expect(page.getByRole("button", { name: /回到最新.*新消息/ })).toBeVisible();
     await page.goBack();
     await at(channel.threadId);
     await page.goForward();
     await restore();
-    await select(page, "Bots", otherBot.name);
+    await select(page, "Bots", otherBotName);
     await at(other.id);
-    await select(page, "Bots", bot.name);
+    await select(page, "Bots", botName);
     await restore();
     await page.getByRole("button", { name: /回到最新/ }).click();
     await expect.poll(() => viewport(page).evaluate(view => view.scrollHeight - view.clientHeight - view.scrollTop)).toBeLessThanOrEqual(2);
