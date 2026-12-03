@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useRef } from "react";
+import { useId, useRef, useState } from "react";
 import { BotIcon, BotMessageSquareIcon, HashIcon, LogOutIcon, PlusIcon, Settings2Icon, UsersIcon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupLabel,
-  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+  SidebarHeader, SidebarInput, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import type { Channel } from "./channels";
 import { BotAvatar, type BotCardData } from "./bot-cards";
 import type { WorkItem } from "@/shared/contracts/activity";
@@ -33,6 +33,10 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
 }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const mobileNavigation = useRef(false);
+  const [botQuery, setBotQuery] = useState("");
+  const botSearchId = useId();
+  const term = botQuery.trim().normalize("NFKC").toLocaleLowerCase();
+  const matches = bots.filter(bot => (bot.name + " " + (bot.description ?? "")).normalize("NFKC").toLocaleLowerCase().includes(term));
   function navigate(destination?: "channel" | "bot") {
     if (isMobile) {
       mobileNavigation.current = true;
@@ -76,8 +80,10 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
       </SidebarGroup>
       <SidebarGroup>
         <SidebarGroupLabel>Bots</SidebarGroupLabel>
-        <SidebarMenu aria-label="Bots">
-          {bots.map(bot => {
+        {bots.length > 0 && <SidebarInput type="search" aria-label="搜索 Bot" aria-controls={botSearchId}
+          placeholder="搜索 Bot" className="mb-1 max-md:min-h-11" value={botQuery} onChange={event => setBotQuery(event.target.value)} />}
+        <SidebarMenu aria-label="Bots" id={botSearchId}>
+          {matches.map(bot => {
             const namesakes = bots.filter(item => item.name === bot.name);
             const uniqueDescription = bot.description && namesakes.filter(item => item.description === bot.description).length === 1;
             const context = namesakes.length > 1 ? (uniqueDescription ? bot.description : "同名 Bot " + (namesakes.indexOf(bot) + 1)) : undefined;
@@ -96,6 +102,9 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
             </SidebarMenuItem>;
           })}
           {!bots.length && <SidebarMenuItem className="px-2 py-1 text-xs text-muted-foreground">暂无可聊天的 Bot</SidebarMenuItem>}
+          {bots.length > 0 && !matches.length && <SidebarMenuItem className="px-2 py-1 text-xs text-muted-foreground">
+            <span role="status">没有匹配的 Bot。</span>
+          </SidebarMenuItem>}
         </SidebarMenu>
       </SidebarGroup>
       <SidebarGroup>

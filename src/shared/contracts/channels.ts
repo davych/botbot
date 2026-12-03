@@ -29,6 +29,7 @@ export const inviteAction = z.object({ id: z.uuid(), accept: z.boolean() });
 export type ThreadListRow = {
   id: string; name: string; botId: string | null; botName: string | null; channelId: string | null;
   archived: boolean; canManage: boolean; latest: string | null; lastAt: string;
+  latestSeq?: number | null; unread?: boolean;
   activity?: TaskState | null;
 };
 

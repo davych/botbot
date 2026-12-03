@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { ActionBarPrimitive, AssistantRuntimeProvider, AuiIf, BranchPickerPrimitive, ComposerPrimitive, groupPartByType, MessagePrimitive,
   SelectionToolbarPrimitive, SuggestionPrimitive, ThreadPrimitive, WebSpeechDictationAdapter, WebSpeechSynthesisAdapter,
   useAui, useAuiState, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
@@ -19,7 +19,7 @@ import { isImageAsset, type ChatAsset, type MessageQuote } from "@/shared/contra
 import type { ChannelPacket } from "@/shared/contracts/channel-rtc";
 import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
-import type { Execution, TaskState } from "@/shared/contracts/activity";
+import type { Execution, TaskState, TokenUsage } from "@/shared/contracts/activity";
 import { roleLabels, type CollaborationRole } from "@/shared/contracts/collaboration";
 import { ApiError, message, post } from "../api";
 import { chatErrorText } from "./chat-error";
@@ -30,7 +30,7 @@ import { ReviewComposer, type ReviewDraft } from "./review-composer";
 import { assistantMessages, toolStatus, type History } from "./assistant-messages";
 import { useLiveTask } from "./live-task";
 import { acceptsImage, Attachments, MessageAsset, uploadMaterial, useDraftMaterials } from "./attachments";
-import { editDraftText, submissionId, useModelPreference, type useConversationDraft } from "./conversation-inputs";
+import { editDraftText, markChatRead, submissionId, useModelPreference, type useConversationDraft } from "./conversation-inputs";
 import { mentionedBots, messageModels } from "./message-models";
 import { chatPrompts, ComposerInput } from "./composer-input";
 import { DeliveryReceipt, OutboxMessage, useOutbox, type PendingMessage } from "./delivery";
@@ -46,6 +46,16 @@ const ReviewActionContext = createContext<ReviewAction | undefined>(undefined);
 const EditActionContext = createContext<((id: string, body: string) => Promise<string | undefined>) | undefined>(undefined);
 const groupBy = groupPartByType({ reasoning: ["group-reasoning"] });
 const scrollingKeys = new Set([" ", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
+const tokenCount = new Intl.NumberFormat("zh-CN");
+
+function observeConnectivity(listener: () => void) {
+  window.addEventListener("online", listener);
+  window.addEventListener("offline", listener);
+  return () => {
+    window.removeEventListener("online", listener);
+    window.removeEventListener("offline", listener);
+  };
+}
 
 function ComposerStatus({ id, label, hint, ready, action }: { id?: string; label?: string; hint?: string; ready?: boolean; action?: ReactNode }) {
   return <div className={label ? "flex min-w-0 items-start justify-between gap-2" : "sr-only"}>
@@ -67,7 +77,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   botName, botId, bots, channel, onPacket, onOpenReply, messageLabel = "会话消息", composerPlaceholder,
   startBotId, onStarted, unavailableBot, composerActions, focusMessage, focusRequest, onViewLatest,
   models, unavailableModels = [], defaultModelId, demo, reload, refreshModels, draft,
-  composer, onPreview, onReference, review, reviewAction, onCloseReview }: {
+  composer, onPreview, onReference, onSource, review, reviewAction, onCloseReview }: {
   id: string; history: History[]; active: Active[]; recent: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
   variants?: History[]; archived?: boolean; hasEarlier?: boolean; onLoadEarlier?: () => Promise<boolean>;
   executions?: Execution[];
@@ -82,6 +92,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   draft: ReturnType<typeof useConversationDraft>;
   composer: Ref<HTMLTextAreaElement>; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void;
   onReference: (item: Publication) => void;
+  onSource?: (threadId: string, messageId: string) => void;
   review?: ReviewDraft; reviewAction?: ReviewAction; onCloseReview?: (submitted: boolean) => void;
 }) {
   const activeTask = active.find(task => task.state !== "queued") ?? active[0];
@@ -97,6 +108,15 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const { viewport, reading, loadingEarlier, loadEarlier, noteScroll, handleScroll, latest, newMessages } =
     useThreadReading({ key: readingPositionKey(actorId, id), history, focus: focusMessage, focusRequest, hasEarlier, fetchEarlier: onLoadEarlier });
   const followLatest = !focusMessage && !reading;
+  const newestSequence = history.at(-1)?.seq ?? 0;
+  const online = useSyncExternalStore(observeConnectivity, () => navigator.onLine, () => true);
+  useEffect(() => {
+    if (channel || startBotId || !followLatest || !newestSequence) return;
+    const observe = () => { if (!document.hidden) markChatRead(actorId, id, newestSequence); };
+    observe();
+    document.addEventListener("visibilitychange", observe);
+    return () => document.removeEventListener("visibilitychange", observe);
+  }, [actorId, channel, followLatest, id, newestSequence, startBotId]);
   const reviewInFlight = useRef(false);
   const { value, sent } = draft;
   const { assetIds, botIds, mentions, quote, reference, text } = value;
@@ -121,10 +141,10 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   const blockedImage = !routing.canSelectImages && materials.assets.some(asset => isImageAsset(asset.type));
   const blockedMaterial = materials.failed || materials.unavailable.length > 0 || materials.referenceAvailable === false;
   const blocked = Boolean(archived || unavailableBot || uploading || routing.blocker || invalidBot || blockedImage || blockedMaterial || materials.checking || selectedBots.length > 8);
-  const details = useRef({ reload, onPreview, onReference });
+  const details = useRef({ reload, onPreview, onReference, onSource });
   useEffect(() => {
-    details.current = { reload, onPreview, onReference };
-  }, [reload, onPreview, onReference]);
+    details.current = { reload, onPreview, onReference, onSource };
+  }, [reload, onPreview, onReference, onSource]);
   useEffect(() => {
     if (value.id && history.some(row => row.authorId === actorId && row.clientId === value.id)) {
       // A refresh can arrive after the server accepted a draft but before its response reached the sender.
@@ -265,13 +285,15 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       <SquareIcon />停止任务
     </Button>
   </ComposerPrimitive.Cancel>;
+  const hasSourceHandler = Boolean(onSource);
   const messageComponents = useMemo(() => ({
     UserMessage: () => <UserMessage fallback={actorName} actorId={actorId} archived={archived} onOpenReply={onOpenReply} />,
     EditComposer,
     AssistantMessage: () => <AssistantMessage fallback={channel ? "Bot" : botName}
       speech={speech} archived={archived}
-      onPreview={(item, trigger) => details.current.onPreview(item, trigger)} onReference={item => details.current.onReference(item)} />,
-  }), [actorId, actorName, botName, channel, archived, speech, onOpenReply]);
+      onPreview={(item, trigger) => details.current.onPreview(item, trigger)} onReference={item => details.current.onReference(item)}
+      onSource={hasSourceHandler ? (thread, message) => details.current.onSource?.(thread, message) : undefined} />,
+  }), [actorId, actorName, botName, channel, archived, speech, onOpenReply, hasSourceHandler]);
 
   function sendDraft(queue: boolean) {
     const { isRunning, isLoading, isSendDisabled, isDisabled } = runtime.thread.getState();
@@ -387,6 +409,9 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
           {(focusMessage || reading) && <Button type="button" variant="outline" size="sm" className="justify-self-end max-md:min-h-11"
             onClick={() => latest(onViewLatest)}><ArrowDownIcon />回到最新{newMessages > 0 && <span> · {newMessages} 条新消息</span>}</Button>}
           {composerActions}
+          {!online && <p className="text-xs text-muted-foreground" role="status">
+            已离线。{draft.saved ? "草稿保存在此浏览器。" : "保持此页打开可保留草稿。"}
+          </p>}
           {live.reconnecting && <p className="text-xs text-muted-foreground" role="status">正在重新连接…</p>}
           {error && <Alert variant="destructive"><AlertDescription>{chatErrorText(error)}</AlertDescription></Alert>}
           {review && <>
@@ -643,8 +668,27 @@ function CollaborationReceiptDetails({ role, summary, approvalPending, children 
   </div>;
 }
 
-function AssistantMessage({ fallback, archived, speech, onPreview, onReference }: {
+function ModelTokenUsage({ usage }: { usage?: TokenUsage }) {
+  return <details className="text-xs text-muted-foreground">
+    <summary className="min-h-8 cursor-pointer content-center rounded-sm focus-visible:outline-2 max-md:min-h-11">令牌用量</summary>
+    {usage ? <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5">
+      {([["输入", usage.input], ["输出", usage.output]] as const).map(([label, amount]) => {
+        const parts = [
+          amount.reported !== null ? "实际 " + tokenCount.format(amount.reported) : "",
+          amount.estimated !== null ? "估计 " + tokenCount.format(amount.estimated) : "",
+          amount.missing ? amount.missing + " 步未记录" : "",
+        ].filter(Boolean);
+        return <div key={label} className="contents">
+          <dt>{label}</dt><dd>{parts.join(" · ") || "未记录"}</dd>
+        </div>;
+      })}
+    </dl> : <p>此运行没有用量记录。</p>}
+  </details>;
+}
+
+function AssistantMessage({ fallback, archived, speech, onPreview, onReference, onSource }: {
   fallback: string; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void; onReference: (item: Publication) => void;
+  onSource?: (threadId: string, messageId: string) => void;
   archived?: boolean; speech: boolean;
 }) {
   const id = useAuiState(state => state.message.id);
@@ -689,7 +733,7 @@ function AssistantMessage({ fallback, archived, speech, onPreview, onReference }
               }
               case "data": {
                 if (part.name === "botbot-artifact") return <PreviewLink item={part.data as Publication}
-                  onPreview={onPreview} onReference={onReference} review={review} />;
+                  onPreview={onPreview} onReference={onReference} onSource={onSource} review={review} />;
                 if (part.name === "botbot-skills") {
                   const skills = part.data as NonNullable<Execution["progress"]["skills"]>;
                   if (!skills.length) return <p className="text-xs text-muted-foreground">本次未加载 Skill</p>;
@@ -699,9 +743,10 @@ function AssistantMessage({ fallback, archived, speech, onPreview, onReference }
                 if (part.name === "botbot-model") {
                   const { model, entered } = part.data as { model?: Execution["model"]; entered: boolean };
                   const label = entered || model?.used ? "执行模型" : "任务模型";
-                  if (model) return <p className="text-xs text-muted-foreground wrap-anywhere">
-                    {label} {model.name} · {model.provider}
-                  </p>;
+                  if (model) return <div>
+                    <p className="text-xs text-muted-foreground wrap-anywhere">{label} {model.name} · {model.provider}</p>
+                    {(entered || model.used) && <ModelTokenUsage usage={execution?.usage} />}
+                  </div>;
                   return entered ? <p className="text-xs text-muted-foreground">已进入模型生成阶段</p> : null;
                 }
                 return part.dataRendererUI;

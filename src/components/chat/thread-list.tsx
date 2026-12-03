@@ -6,6 +6,7 @@ import { AssistantRuntimeProvider, ThreadListItemMorePrimitive, ThreadListItemPr
 import { ArchiveIcon, EllipsisIcon, PencilIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { ThreadListRow } from "@/shared/contracts/channels";
@@ -35,7 +36,10 @@ function ThreadRow({ row, actor, onEdit }: {
           <span className="truncate">{row.latest ?? "暂无消息"}</span>
           <time className="shrink-0 tabular-nums" dateTime={row.lastAt}>{(row.latest ? time : timeWithSeconds).format(new Date(row.lastAt))}</time>
         </span>
-        {row.activity && <span><TaskBadge state={row.activity} /></span>}
+        {(row.activity || row.unread) && <span className="flex flex-wrap gap-1">
+          {row.unread && <Badge variant="outline">未读</Badge>}
+          {row.activity && <TaskBadge state={row.activity} />}
+        </span>}
       </span>
     </ThreadListItemPrimitive.Trigger>
     {row.canManage && <ThreadListItemMorePrimitive.Root sharedFocusGroup>

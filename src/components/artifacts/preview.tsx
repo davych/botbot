@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeftIcon, ArrowUpRightIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, MaximizeIcon, QuoteIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon, ChevronLeftIcon, ChevronRightIcon, CornerUpLeftIcon, MaximizeIcon, QuoteIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -13,26 +13,24 @@ import { ArtifactContentView } from "./content";
 import { artifactHref, artifactTypes } from "./links";
 import { ArtifactPane } from "./pane";
 import { ReviewButton, type ReviewAction } from "./review-button";
-import { artifactDownloadName, type ArtifactContent, type Publication } from "@/shared/contracts/artifacts";
-
-type Preview = ArtifactContent & {
-  id: string; threadId: string; title: string; versionId: string; version: number; currentId: string;
-  versions: { id: string; version: number }[];
-  download: { extension: string; label: string };
-};
+import type { ArtifactVersionView, Publication } from "@/shared/contracts/artifacts";
+import { DownloadVersion } from "./download";
+import { VersionComparison } from "./version-comparison";
 const loadError = "加载预览失败，请重试。";
 
 export function Preview({ id, initialVersion, pane }: {
   id: string; initialVersion?: string;
-  pane?: { title: string; docked: boolean; onClose: () => void; onReference: (item: Publication) => void; review?: ReviewAction };
+  pane?: { title: string; docked: boolean; onClose: () => void; onReference: (item: Publication) => void;
+    onSource?: (threadId: string, messageId: string) => void; review?: ReviewAction };
 }) {
-  const [data, setData] = useState<Preview>();
+  const [data, setData] = useState<ArtifactVersionView>();
   const [version, setVersion] = useState(initialVersion);
   const [page, setPage] = useState(0);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [fullscreenError, setFullscreenError] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
+  const selectId = useId();
   const loading = Boolean(version && data?.versionId !== version && !error);
   const selected = data?.kind === "slide_deck" ? data.spec.slides[page] : undefined;
   useEffect(() => {
@@ -54,7 +52,6 @@ export function Preview({ id, initialVersion, pane }: {
       setError("");
     })().catch(() => {
       if (!controller.signal.aborted) {
-        setData(undefined);
         setError(loadError);
       }
     });
@@ -63,26 +60,33 @@ export function Preview({ id, initialVersion, pane }: {
 
   const title = data?.title ?? pane?.title ?? "产物预览";
   const ready = data && !loading && !error;
-  const publication = ready ? { id, title, versionId: data.versionId, version: data.version } : undefined;
+  const publication = ready ? { id, title, versionId: data.versionId, version: data.version, kind: data.kind, source: data.source } : undefined;
   const controls = data && <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-    <Label className="shrink-0 gap-1.5 sm:gap-2">版本<NativeSelect className="max-sm:h-11 max-sm:pl-2" value={version ?? data.versionId} onChange={event => {
+    <Label htmlFor={selectId} className="shrink-0 gap-1.5 sm:gap-2">版本<NativeSelect id={selectId} aria-label="版本"
+      className="max-sm:h-11 max-sm:pl-2" value={version ?? data.versionId} onChange={event => {
       setError("");
       setVersion(event.target.value);
-      if (!pane) window.history.replaceState(null, "", "?version=" + event.target.value);
+      if (!pane) {
+        const address = new URL(window.location.href);
+        address.searchParams.set("version", event.target.value);
+        window.history.replaceState(null, "", address);
+      }
     }}>
       {data.versions.map(item => <option value={item.id} key={item.id}>第 {item.version} 版{item.id === data.currentId ? "（当前）" : ""}</option>)}
     </NativeSelect></Label>
     {publication && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+      {publication.source && <Button asChild variant="ghost" size="icon" className="max-md:size-11" aria-label="查看原请求" title="查看原请求">
+        <Link href={`/?thread=${publication.source.threadId}&message=${publication.source.messageId}`} onNavigate={event => {
+          if (!pane?.onSource || !publication.source) return;
+          event.preventDefault();
+          pane.onSource(publication.source.threadId, publication.source.messageId);
+        }}><CornerUpLeftIcon /></Link>
+      </Button>}
+      <VersionComparison key={"compare:" + data.versionId} current={data} />
       {pane?.review && <ReviewButton item={publication} action={pane.review} />}
       {pane && <Button type="button" size="icon" variant="ghost" className="max-sm:size-11" aria-label="引用预览版本" title="引用预览版本"
         onClick={() => pane.onReference(publication)}><QuoteIcon /></Button>}
-      <Button asChild variant="outline" size="sm" className="max-sm:min-h-11">
-        <a href={"/api/artifacts/" + id + "/download?version=" + data.versionId}
-          download={artifactDownloadName(title, data.version, data.download.extension)} aria-label={`下载 ${data.download.label}`}>
-          <DownloadIcon />下载<span className={pane ? "hidden sm:inline" : undefined}>{data.download.label}</span>
-          {!pane && <span className="hidden sm:inline">(.{data.download.extension})</span>}
-        </a>
-      </Button>
+      <DownloadVersion key={"download:" + data.versionId} item={data} compact={Boolean(pane)} />
     </div>}
   </div>;
 

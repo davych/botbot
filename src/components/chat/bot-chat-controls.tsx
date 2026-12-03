@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import type { ThreadListRow } from "@/shared/contracts/channels";
 import { message, request } from "../api";
 import { ThreadHistoryList, type ThreadChange } from "./thread-list";
+import { readChatCursor } from "./conversation-inputs";
 
 export type BotChats = {
   bot: { id: string; name: string; available: boolean };
@@ -18,7 +19,7 @@ export type BotChats = {
   onChange: (id: string, action: ThreadChange) => Promise<void>;
 };
 
-export function BotChatControls({ bot, active, onNew, onOpen, onChange }: BotChats & { active?: string }) {
+export function BotChatControls({ bot, actorId, active, onNew, onOpen, onChange }: BotChats & { actorId: string; active?: string }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<ThreadListRow[]>();
   const [query, setQuery] = useState("");
@@ -33,11 +34,14 @@ export function BotChatControls({ bot, active, onNew, onOpen, onChange }: BotCha
     setError("");
     try {
       const next = await request<ThreadListRow[]>("/api/threads?bot=" + encodeURIComponent(bot.id), { signal: controller.signal });
-      if (!controller.signal.aborted) setRows(next);
+      if (!controller.signal.aborted) setRows(next.map(row => {
+        const seen = readChatCursor(actorId, row.id);
+        return { ...row, unread: seen !== undefined && Boolean(row.latestSeq && row.latestSeq > seen) };
+      }));
     } catch (error) {
       if (!controller.signal.aborted) setError(message(error));
     }
-  }, [bot.id]);
+  }, [actorId, bot.id]);
 
   useEffect(() => {
     if (!open) return;

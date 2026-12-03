@@ -138,13 +138,16 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose
     </Alert>}
     {complete ? <ReplyMessages snapshot={complete} actor={actor} channelName={channelName} {...props}
       focusMessage={complete.focus === focusMessage ? focusMessage : undefined} focusRequest={focusRequest}
-      onPacket={realtime.send} reload={refresh} /> : !error && <p role="status" className="p-4 text-sm text-muted-foreground">正在读取回复…</p>}
+      onPacket={realtime.send} reload={refresh}
+      onSource={(threadId, messageId) => onOpenMessage(threadId, messageId, mainId)}
+    /> : !error && <p role="status" className="p-4 text-sm text-muted-foreground">正在读取回复…</p>}
   </section>;
 }
 
-function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels, demo, onPreview, onReview, onRefresh, reload, onPacket,
+function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels, demo, onPreview, onReview, onRefresh, reload, onPacket, onSource,
   focusMessage, focusRequest, onViewLatest }: {
   snapshot: ConversationSnapshot; reload: () => Promise<void>; onPacket: ReturnType<typeof useChannelRtc>["send"];
+  onSource: (threadId: string, messageId: string) => void;
 } & Pick<Props, "actor" | "channelName" | "models" | "unavailableModels" | "demo" | "onPreview" | "onReview" | "onRefresh"
   | "focusMessage" | "focusRequest" | "onViewLatest">) {
   const draft = useConversationDraft(actor.id, snapshot.thread.id);
@@ -176,7 +179,7 @@ function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels
         requestAnimationFrame(() => (submitted || !trigger?.isConnected ? composer.current : trigger)?.focus({ preventScroll: true }));
       }}
       onPreview={(item, trigger) => onPreview(item, trigger, reference, reviewAction)}
-      onReference={reference} reload={async () => { await Promise.all([reload(), onRefresh()]); }}
+      onReference={reference} onSource={onSource} reload={async () => { await Promise.all([reload(), onRefresh()]); }}
       refreshModels={() => { void onRefresh().catch(error => setError(message(error))); }} />
   </>;
 }

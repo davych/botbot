@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { BotIcon, FilesIcon, HashIcon, ListTodoIcon, UserRoundIcon, UsersIcon } from "lucide-react";
 import { ArtifactPane } from "@/components/artifacts/pane";
+import { ArtifactCatalog } from "@/components/artifacts/catalog";
 import { Preview } from "@/components/artifacts/preview";
 import type { ReviewAction } from "@/components/artifacts/review-button";
 import { Button } from "@/components/ui/button";
@@ -14,10 +15,10 @@ import { ChannelSettings, InviteMember, type BindableBot, type ChannelBot, type 
 import { BotAvatar } from "../bot-cards";
 import { BotChatControls, type BotChats } from "./bot-chat-controls";
 import { Memories } from "./memories";
-import { PreviewLink, ThreadDetails } from "./details";
+import { ThreadDetails } from "./details";
 import type { ReviewDraft } from "./review-composer";
 import { Thread, type Active, type History } from "./thread";
-import type { ArtifactKind, Publication } from "@/shared/contracts/artifacts";
+import type { ArtifactListing, Publication } from "@/shared/contracts/artifacts";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { Execution } from "@/shared/contracts/activity";
 import { submissionId, useConversationDraft } from "./conversation-inputs";
@@ -37,7 +38,7 @@ export type ConversationSnapshot = {
   variants?: History[];
   hasEarlier?: boolean;
   defaultModelId?: string | null;
-  history: History[]; active: Active[]; recent: Active[]; artifacts: (Publication & { kind: ArtifactKind })[];
+  history: History[]; active: Active[]; recent: Active[]; artifacts: ArtifactListing[];
   executions?: Execution[];
   channelCursor: number; bots: ChannelBot[]; members?: ChannelMember[];
 };
@@ -67,6 +68,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   const [docked, setDocked] = useState(false);
   const history = useConversationHistory(snapshot, onReloadError);
   const previewOpenings = useRef(0);
+  const savedAnchor = useRef<{ view: HTMLElement; id: string; offset: number }>(null);
   const body = useRef<HTMLDivElement>(null);
   const catalogButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -108,7 +110,24 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     (trigger ?? composer.current)?.focus({ preventScroll: true });
   }, [replyId]);
 
+  function rememberReadingPosition() {
+    const view = body.current?.querySelector<HTMLElement>('[aria-label="会话消息"]');
+    if (!view || !docked || replyId || view.scrollHeight - view.clientHeight - view.scrollTop < 40) return;
+    const top = view.getBoundingClientRect().top;
+    const item = [...view.querySelectorAll<HTMLElement>("[data-message-id]")].find(node => node.getBoundingClientRect().bottom > top);
+    if (item?.dataset.messageId) savedAnchor.current = { view, id: item.dataset.messageId, offset: item.getBoundingClientRect().top - top };
+  }
+
+  useLayoutEffect(() => {
+    const saved = savedAnchor.current;
+    if (!saved) return;
+    savedAnchor.current = null;
+    const element = saved.view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(saved.id)}"]`);
+    if (element) saved.view.scrollTop += element.getBoundingClientRect().top - saved.view.getBoundingClientRect().top - saved.offset;
+  }, [panel]);
+
   function closePanel(focus = opener.current) {
+    rememberReadingPosition();
     setPanel(undefined);
     requestAnimationFrame(() => {
       (focus?.isConnected ? focus : catalogButton.current)?.focus({ preventScroll: true });
@@ -116,6 +135,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   }
 
   function openPreview(item: Publication, trigger: HTMLAnchorElement | null, replyReference?: (item: Publication) => void, replyReview?: ReviewAction) {
+    rememberReadingPosition();
     opener.current = trigger?.closest("#thread-artifacts") ? catalogButton.current : trigger;
     setPanel({ kind: "preview", item, opening: ++previewOpenings.current, replyReference, replyReview });
   }
@@ -124,6 +144,12 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     draft.edit(value => ({ ...value, reference: { versionId: item.versionId, title: `${item.title} · 第 ${item.version} 版` } }));
     if (panel) closePanel(composer.current);
     else composer.current?.focus({ preventScroll: true });
+  }
+
+  function openSource(threadId: string, messageId: string) {
+    rememberReadingPosition();
+    setPanel(undefined);
+    onOpenMessage(threadId, messageId, main ? thread.id : undefined);
   }
 
   const reviewAction: ReviewAction | undefined = channel ? { disabled: Boolean(review), open: (item, trigger) => {
@@ -188,6 +214,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
           onClick={() => {
             if (panel?.kind === "list") closePanel(catalogButton.current);
             else {
+              rememberReadingPosition();
               opener.current = catalogButton.current;
               setPanel({ kind: "list" });
             }
@@ -250,11 +277,11 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
         onOpenReply={main ? openReply : undefined}
         startBotId={draftChat ? thread.botId : undefined} onStarted={onStarted}
         unavailableBot={snapshot.chatBot?.available === false}
-        composerActions={botChats && <BotChatControls {...botChats} active={draftChat ? undefined : thread.id} />}
+        composerActions={botChats && <BotChatControls {...botChats} actorId={actor.id} active={draftChat ? undefined : thread.id} />}
         composer={composer} review={review} reviewAction={reviewAction} onCloseReview={closeReview}
         reload={() => onRefresh().catch(onReloadError)} refreshModels={() => {
           void Promise.all([onRefreshBindable(), onRefresh()]).catch(onReloadError);
-        }} onPreview={openPreview} onReference={reference} />
+        }} onPreview={openPreview} onReference={reference} onSource={openSource} />
     </div>
     {thread.channelId && replyId && <ReplyThread key={replyId} id={replyId} channelId={thread.channelId} mainId={thread.id}
       focusMessage={replyFocus} focusRequest={focusRequest} onViewLatest={onViewLatest} onOpenMessage={onOpenMessage}
@@ -265,16 +292,13 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
       }} onRefresh={onRefresh} onPreview={openPreview} onReview={() => setPanel(undefined)} />}
       {panel?.kind === "list" && <ArtifactPane docked={docked && !replyId} title="产物" subtitle={thread.name}
         closeLabel="关闭产物" onClose={() => closePanel()} bodyLabel="产物列表">
-        {artifacts.length ? <ul className="m-4 divide-y rounded-lg border bg-background text-sm">
-          {artifacts.map(item => <li key={item.id}><PreviewLink item={item} kind={item.kind} onPreview={openPreview} onReference={reference} review={reviewAction} /></li>)}
-        </ul> : <div className="px-5 py-8 text-sm">
-          <p className="font-medium">此会话还没有产物。</p>
-          <p className="mt-1.5 leading-relaxed text-muted-foreground">在消息中描述你需要的文档、表格或演示文稿。</p>
-        </div>}
+        <ArtifactCatalog items={artifacts} onPreview={openPreview} onReference={reference} review={reviewAction}
+          onSource={openSource} />
       </ArtifactPane>}
       {panel?.kind === "preview" && <Preview key={panel.opening} id={panel.item.id} initialVersion={panel.item.versionId}
         pane={{ title: panel.item.title, docked: docked && !replyId, onClose: () => closePanel(),
           onReference: panel.replyReference ? item => { setPanel(undefined); panel.replyReference?.(item); } : reference,
+          onSource: openSource,
           review: panel.replyReview ?? reviewAction }} />}
   </div>;
 }

@@ -63,7 +63,7 @@ export async function threadList(who: Actor, channelId?: string, botId?: string)
       if (!existing) await tx.insert(threads).values({ ownerId: who.id, name: "演示会话" });
     });
   }
-  const last = db.select({ body: sql<string>`left(${messages.body}, 140)`.as("summary"), createdAt: messages.createdAt }).from(messages)
+  const last = db.select({ body: sql<string>`left(${messages.body}, 140)`.as("summary"), createdAt: messages.createdAt, seq: messages.seq }).from(messages)
     .where(and(eq(messages.threadId, threads.id), sql`(not ${threads.hasBranches} or ${messages.id} = ${threads.headMessageId})`))
     .orderBy(desc(messages.seq)).limit(1).as("last_message");
   const activity = db.select({ state: tasks.state }).from(tasks)
@@ -73,6 +73,7 @@ export async function threadList(who: Actor, channelId?: string, botId?: string)
   const rows = await db.select({
     id: threads.id, name: threads.name, botId: threads.botId, botName: bots.name, channelId: threads.channelId,
     archived: sql<boolean>`${threads.archivedAt} is not null`, latest: last.body,
+    latestSeq: last.seq,
     activity: activity.state,
     lastAt: sql<Date>`coalesce(${last.createdAt}, ${threads.createdAt})`.mapWith(threads.createdAt),
   }).from(threads).leftJoin(bots, eq(bots.id, threads.botId)).leftJoinLateral(last, sql`true`)

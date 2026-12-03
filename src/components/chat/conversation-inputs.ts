@@ -14,6 +14,24 @@ const draftSchema = z.object({
 type Draft = z.infer<typeof draftSchema>;
 const empty: Draft = { id: "", text: "", assetIds: [], botIds: [] };
 
+function chatReadKey(actorId: string, threadId: string) {
+  return `botbot.chat-read.${actorId}.${threadId}`;
+}
+
+export function readChatCursor(actorId: string, threadId: string) {
+  try {
+    const raw = localStorage.getItem(chatReadKey(actorId, threadId));
+    const seq = raw === null ? NaN : Number(raw);
+    if (Number.isSafeInteger(seq) && seq > 0) return seq;
+  } catch { /* The browser can restrict storage. */ }
+}
+
+export function markChatRead(actorId: string, threadId: string, seq: number) {
+  if (seq <= (readChatCursor(actorId, threadId) ?? 0)) return;
+  try { localStorage.setItem(chatReadKey(actorId, threadId), String(seq)); }
+  catch { /* The browser can restrict storage. */ }
+}
+
 export function submissionId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 }

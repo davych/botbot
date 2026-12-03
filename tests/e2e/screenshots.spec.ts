@@ -61,7 +61,12 @@ test("one composer makes three typed artifacts with working version-specific dow
   await page.keyboard.press("Escape");
   await expect(first).toBeFocused();
   await catalog.press("Enter");
-  await page.getByRole("complementary", { name: "产物", exact: true }).getByRole("link", { name: /预览 活动通知/ }).click();
+  const items = page.getByRole("complementary", { name: "产物", exact: true });
+  const search = items.getByRole("searchbox", { name: "搜索标题" });
+  await search.fill("没有这份产物");
+  await expect(items.getByRole("status")).toHaveText("没有匹配的产物。");
+  await search.fill("活动通知");
+  await items.getByRole("link", { name: /预览 活动通知/ }).click();
   await expect(dock).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   const mobile = page.getByRole("dialog", { name: "活动通知" });
@@ -135,18 +140,47 @@ test("one composer makes three typed artifacts with working version-specific dow
   expect(new URL((await revised.getAttribute("href"))!, thread).pathname).toBe(new URL(oldUrl, thread).pathname);
   await revised.click();
   await expect(page.getByRole("article", { name: "文档预览" })).toContainText("请携带笔记本");
+  const compare = page.getByRole("button", { name: "对比版本", exact: true });
+  await compare.click();
+  const comparison = page.getByRole("dialog", { name: "对比版本", exact: true });
+  const displayed = comparison.getByRole("region", { name: "已选版本", exact: true });
+  const previous = comparison.getByRole("region", { name: "对比版本", exact: true });
+  await expect(displayed).toContainText("请携带笔记本");
+  await expect(previous).toContainText("周六 14:00");
+  await expect(previous).not.toContainText("请携带笔记本");
+  await expect(previous.getByRole("link", { name: /下载 Markdown · 第 1 版/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(compare).toBeFocused();
   const current = await download(page, /下载 Markdown/, info.outputPath("notification-v2.md"));
   expect(current.bytes.toString()).toContain("请携带笔记本");
-  await page.getByRole("combobox", { name: "版本" }).selectOption(new URL(oldUrl, thread).searchParams.get("version")!);
+  const previousUrl = new URL(oldUrl, thread);
+  const previousVersion = previousUrl.searchParams.get("version")!;
+  await page.route("**/api" + previousUrl.pathname + "?version=" + previousVersion, route =>
+    route.fulfill({ status: 503, json: { error: "模拟预览暂不可用" } }), { times: 1 });
+  await page.getByRole("combobox", { name: "版本" }).selectOption(previousVersion);
+  await expect(page.getByRole("alert")).toContainText("加载预览失败");
+  await page.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(page.getByRole("article", { name: "文档预览" })).toContainText("周六 14:00");
   await expect(page.getByRole("article", { name: "文档预览" })).not.toContainText("请携带笔记本");
-  const selectedOld = await download(page, /下载 Markdown/, info.outputPath("notification-selected-old.md"));
-  expect(selectedOld.bytes).toEqual(oldDoc.bytes);
+  await page.route("**/api" + previousUrl.pathname + "/download?version=" + previousVersion, route =>
+    route.fulfill({ status: 503, json: { error: "模拟下载暂不可用" } }), { times: 1 });
+  await page.getByRole("link", { name: /下载 Markdown · 第 1 版/ }).click();
+  await expect(page.getByRole("alert")).toContainText("下载未提交");
+  const retried = page.waitForEvent("download");
+  await page.getByRole("button", { name: "重试下载" }).click();
+  const selectedOld = await retried;
+  const selectedPath = info.outputPath("notification-selected-old.md");
+  await selectedOld.saveAs(selectedPath);
+  expect(await readFile(selectedPath)).toEqual(oldDoc.bytes);
   await expect(page).toHaveURL(thread);
   const [standalone] = await Promise.all([
     context.waitForEvent("page"),
     page.getByRole("link", { name: "在新标签页打开独立预览" }).click(),
   ]);
   await expect(standalone).toHaveURL(new URL(oldUrl, thread).href);
+  await expect(standalone.getByRole("article", { name: "文档预览" })).toContainText("周六 14:00");
+  await standalone.reload();
+  await expect(standalone.getByRole("combobox", { name: "版本" })).toHaveValue(previousVersion);
   await expect(standalone.getByRole("article", { name: "文档预览" })).toContainText("周六 14:00");
   await expect(standalone.getByRole("link", { name: "返回会话" })).toHaveAttribute("href", new URL(thread).pathname + new URL(thread).search);
   await standalone.close();

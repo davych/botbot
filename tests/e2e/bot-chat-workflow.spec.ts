@@ -14,6 +14,42 @@ const send = (page: Page) => page.getByRole("button", { name: "发送", exact: t
 const history = (page: Page) => page.getByRole("button", { name: "Chat 列表", exact: true });
 const submissions = (page: Page) => page.waitForResponse(response => response.url().endsWith("/api/ag-ui") && response.request().method() === "POST");
 
+test("accessible Bot search and Chat unread markers stay scoped to the current user and Bot", async ({ page, context }) => {
+  await register(context.request, "会话未读验收");
+  const bot = await create(context.request, "/api/bots", { name: "社区读书会助手" });
+  await create(context.request, "/api/bots", { name: "其他活动助手" });
+  const watched = await create(context.request, "/api/threads", { botId: bot.id, name: "等待更新的 Chat" });
+  const other = await create(context.request, "/api/threads", { botId: bot.id, name: "当前 Chat" });
+  const messages = "/api/threads/" + watched.id + "/messages";
+  await create(context.request, messages, { clientId: randomUUID(), text: "第一条已读消息" }, 202);
+  await expect.poll(async () => {
+    const snapshot = await (await context.request.get("/api/threads/" + watched.id)).json();
+    return snapshot.active.length;
+  }).toBe(0);
+  await page.goto("/?thread=" + watched.id);
+  await expect(page.getByText("第一条已读消息", { exact: true })).toBeVisible();
+  const bots = page.getByRole("list", { name: "Bots", exact: true });
+  const filter = page.getByRole("searchbox", { name: "搜索 Bot", exact: true });
+  await filter.fill("完全找不到");
+  await expect(bots.getByRole("status")).toHaveText("没有匹配的 Bot。");
+  await filter.fill("读书会");
+  await expect(bots.getByRole("link", { name: "社区读书会助手", exact: true })).toBeVisible();
+  await expect(bots.getByRole("link", { name: "其他活动助手", exact: true })).toHaveCount(0);
+  await history(page).click();
+  const dialog = page.getByRole("dialog", { name: "Chat 列表" });
+  await dialog.getByRole("button", { name: "当前 Chat", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp("thread=" + other.id + "$"));
+  await create(context.request, messages, { clientId: randomUUID(), text: "离开以后才写入的消息" }, 202);
+  await history(page).click();
+  const row = dialog.locator('[data-thread-id="' + watched.id + '"]');
+  await expect(row.getByText("未读", { exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "等待更新的 Chat", exact: true }).click();
+  await expect(page.getByText("离开以后才写入的消息", { exact: true })).toBeVisible();
+  await history(page).click();
+  await expect(row.getByRole("button", { name: "等待更新的 Chat", exact: true })).toBeVisible();
+  await expect(row.getByText("未读", { exact: true })).toHaveCount(0);
+});
+
 test("Bot entry points and deferred first send keep Chat history, drafts and permissions scoped", async ({ page, context, browser }) => {
   await register(context.request, "Chat 验收");
   const botA = await create(context.request, "/api/bots", { name: "同名助手", description: "报名与计划" });
