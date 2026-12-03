@@ -304,8 +304,8 @@ export function Workspace() {
       activeChannel={channelId ?? undefined} activeBot={displayed?.thread.botId ?? requestedBot ?? undefined}
       active={view === "chat" ? requested ?? undefined : view} onNavigate={navigate} onMobileClose={navigated => {
         if (!navigated) { sidebarTrigger.current?.focus(); return; }
-        const field = newItem ? document.querySelector<HTMLInputElement>("[data-creation-input]") : undefined;
-        (field ?? heading.current)?.focus();
+        const field = document.querySelector<HTMLElement>("[data-chat-draft] [data-composer] textarea, [data-creation-input]");
+        (field ?? heading.current)?.focus({ preventScroll: true });
       }} onSignOut={async () => {
         try {
           await authClient.signOut({ fetchOptions: { throw: true } });

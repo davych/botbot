@@ -51,9 +51,18 @@ test("Bot entry points and deferred first send keep Chat history, drafts and per
   await list.getByRole("button", { name: "留档会议", exact: true }).click();
   await expect(input(page)).toHaveValue("既有 Chat 未发送的草稿");
 
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "切换会话侧栏" }).click();
   await bots.getByRole("link", { name: /尚未有 Chat 的长名称机器人/ }).click();
   await expect(input(page)).toBeFocused();
+  await page.route("**/api/threads?bot=" + fresh.id, async route => {
+    await new Promise(resolve => setTimeout(resolve, 450));
+    await route.fulfill({ status: 503, json: { error: "测试中的历史读取失败" } });
+  }, { times: 1 });
   await history(page).click();
+  await expect(list.getByText("正在加载 Chat…", { exact: true })).toBeVisible();
+  await expect(list.getByRole("alert")).toContainText("测试中的历史读取失败");
+  await list.getByRole("button", { name: "重试加载 Chat" }).click();
   await expect(list.getByText("还没有 Chat。", { exact: false })).toBeVisible();
   await search.press("Escape");
   const initial = page.url();

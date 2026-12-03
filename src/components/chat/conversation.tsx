@@ -134,7 +134,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     });
   }
 
-  return <div ref={body} className="flex min-h-0 min-w-0 flex-1">
+  return <div ref={body} data-chat-draft={draftChat || undefined} className="flex min-h-0 min-w-0 flex-1">
     <div className={`${replyId ? "hidden lg:flex" : "flex"} min-h-0 min-w-0 flex-1 flex-col`}>
     <header className={`grid min-h-16 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1 border-b px-2 py-2 sm:gap-x-2 sm:px-4 ${replyId ? "" : "lg:flex"}`}>
       <SidebarTrigger ref={sidebarTrigger} className="size-11 md:size-9" aria-label="切换会话侧栏" />

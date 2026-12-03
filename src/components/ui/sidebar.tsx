@@ -200,7 +200,7 @@ function Sidebar({
         >
           <SheetHeader className="sr-only">
             <SheetTitle>会话侧栏</SheetTitle>
-            <SheetDescription>选择私聊、频道或管理入口。</SheetDescription>
+            <SheetDescription>选择 Bot、频道或管理入口。</SheetDescription>
           </SheetHeader>
           <div className="flex h-full w-full flex-col">{children}</div>
         </SheetContent>
