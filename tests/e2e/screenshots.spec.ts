@@ -158,14 +158,14 @@ test("one composer makes three typed artifacts with working version-specific dow
   await page.route("**/api" + previousUrl.pathname + "?version=" + previousVersion, route =>
     route.fulfill({ status: 503, json: { error: "模拟预览暂不可用" } }), { times: 1 });
   await page.getByRole("combobox", { name: "版本" }).selectOption(previousVersion);
-  await expect(page.getByRole("alert")).toContainText("加载预览失败");
+  await expect(page.getByRole("alert").filter({ hasText: "加载预览失败" })).toBeVisible();
   await page.getByRole("button", { name: "重试", exact: true }).click();
   await expect(page.getByRole("article", { name: "文档预览" })).toContainText("周六 14:00");
   await expect(page.getByRole("article", { name: "文档预览" })).not.toContainText("请携带笔记本");
   await page.route("**/api" + previousUrl.pathname + "/download?version=" + previousVersion, route =>
     route.fulfill({ status: 503, json: { error: "模拟下载暂不可用" } }), { times: 1 });
   await page.getByRole("link", { name: /下载 Markdown · 第 1 版/ }).click();
-  await expect(page.getByRole("alert")).toContainText("下载未提交");
+  await expect(page.getByRole("alert").filter({ hasText: "下载未提交" })).toBeVisible();
   const retried = page.waitForEvent("download");
   await page.getByRole("button", { name: "重试下载" }).click();
   const selectedOld = await retried;

@@ -1,0 +1,11 @@
+{
+  "env": "http://127.0.0.1:5416",
+  "failure": "5f438b0b-b43e-4914-ad3e-05d7e82b98e9",
+  "recovery": "402776f1-d0cd-4fae-a42c-1dd1107124fd",
+  "onlyStorage": true,
+  "receiptCount": 3,
+  "failedArtifacts": 0,
+  "finalArtifacts": 1,
+  "contentType": "text/markdown; charset=utf-8",
+  "bytes": 222
+}
