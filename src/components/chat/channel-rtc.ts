@@ -37,12 +37,14 @@ function startRtc(channelId: string, threadId: string, onStatus: (state: RtcStat
   const controller = new AbortController();
   const pending = new Map<string, Peer>();
   const earlyIce = new Map<string, { negotiationId: string; candidates: RTCIceCandidateInit[] }>();
+  const retired = new Map<string, Set<string>>();
   const seen = new Set<string>();
   const encoder = new TextEncoder();
   let directory = new Map<string, string>();
   let state = idle;
   let peerId = uuid();
   let config: RTCConfiguration = {};
+  let iceExpiresAt = 0;
   let verificationKey: Uint8Array | undefined;
   let cursor = 0;
   let joined = false;
@@ -63,13 +65,19 @@ function startRtc(channelId: string, threadId: string, onStatus: (state: RtcStat
   });
   function drop(id: string) {
     const peer = pending.get(id);
+    if (!peer) return;
     pending.delete(id);
-    peer?.channel?.close();
-    peer?.connection.close();
+    const generations = retired.get(id) ?? new Set<string>();
+    generations.add(peer.negotiationId);
+    if (generations.size > 8) generations.delete(generations.values().next().value!);
+    retired.set(id, generations);
+    peer.channel?.close();
+    peer.connection.close();
   }
   function clearPeers() {
     for (const id of pending.keys()) drop(id);
     earlyIce.clear();
+    retired.clear();
     directory.clear();
   }
   async function transmit(to: string, peer: Peer, signal: RtcSignal) {
@@ -131,6 +139,7 @@ function startRtc(channelId: string, threadId: string, onStatus: (state: RtcStat
     for (const candidate of peer.local.splice(0)) await transmit(id, peer, { type: "ice", candidate });
   }
   async function receive({ from, negotiationId, signal }: ChannelPresence["signals"][number]) {
+    if (retired.get(from)?.has(negotiationId)) return;
     let peer = pending.get(from);
     if (signal.type === "ice") {
       if (peer?.negotiationId === negotiationId) {
@@ -149,6 +158,7 @@ function startRtc(channelId: string, threadId: string, onStatus: (state: RtcStat
       peer = newPeer(from, negotiationId);
     }
     if (!peer || peer.negotiationId !== negotiationId) return;
+    if (signal.type === "answer" && peer.connection.signalingState !== "have-local-offer") return;
     await peer.connection.setRemoteDescription(signal);
     for (const candidate of peer.remote.splice(0)) await peer.connection.addIceCandidate(candidate).catch(() => {});
     if (signal.type === "offer") await describe(from, peer, "answer");
@@ -156,12 +166,17 @@ function startRtc(channelId: string, threadId: string, onStatus: (state: RtcStat
   async function tick() {
     if (controller.signal.aborted || paused) return;
     try {
-      if (!joined) {
-        const data = await sendRequest<{ iceServers: RTCIceServer[]; verificationKey: string }>({ action: "join", threadId });
+      if (!joined || (iceExpiresAt && Date.now() >= iceExpiresAt - 60_000)) {
+        const data = await sendRequest<{ iceServers: RTCIceServer[]; verificationKey: string; iceExpiresAt?: number }>({ action: "join", threadId });
+        const connecting = !joined;
         joined = true;
         config = { iceServers: data.iceServers };
+        iceExpiresAt = data.iceExpiresAt ?? 0;
         verificationKey = decode64(data.verificationKey);
-        onReconnect();
+        if (connecting) onReconnect();
+        else for (const peer of pending.values()) {
+          try { peer.connection.setConfiguration(config); } catch { /* A new peer still uses the refreshed credentials. */ }
+        }
       }
       const update = await request<ChannelPresence>(`${base}?peer=${peerId}&after=${cursor}`,
         { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]) });
@@ -172,9 +187,10 @@ function startRtc(channelId: string, threadId: string, onStatus: (state: RtcStat
       directory = new Map(update.peers.map(peer => [peer.id, peer.actorId]));
       for (const [id, peer] of pending) {
         if (!directory.has(id) || (peer.lostAt && Date.now() - peer.lostAt > 2500)
-          || (peer.channel?.readyState !== "open" && Date.now() - peer.started > 8500)) drop(id);
+          || (peer.channel?.readyState !== "open" && Date.now() - peer.started > 15_000)) drop(id);
       }
       for (const id of earlyIce.keys()) if (!directory.has(id)) earlyIce.delete(id);
+      for (const id of retired.keys()) if (!directory.has(id)) retired.delete(id);
       emit({ online: update.online, status: supportsRtc ? "available" : "fallback" });
       if (supportsRtc) {
         for (const frame of update.signals) if (directory.has(frame.from)) await receive(frame).catch(() => {});

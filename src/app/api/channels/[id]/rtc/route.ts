@@ -20,6 +20,6 @@ export function POST(request: Request, { params }: Params) {
   return handle(async () => {
     sameOrigin(request);
     const { who, sessionId } = await authenticatedSession(request.headers);
-    return json(await updateChannelPeer(who, sessionId, uuid.parse((await params).id), rtcAction.parse(await request.json())));
+    return json(await updateChannelPeer(who, sessionId, uuid.parse((await params).id), rtcAction.parse(await request.json()), request.headers));
   });
 }

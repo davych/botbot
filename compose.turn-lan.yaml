@@ -1,0 +1,46 @@
+services:
+  lan-web:
+    environment:
+      BOTBOT_RTC_TURN_URL: "turn:${BOTBOT_CODEX_LAN_IP:?configure the LAN address}:3478?transport=tcp"
+      BOTBOT_RTC_TURN_LOOPBACK_URL: "turn:127.0.0.1:3478?transport=tcp"
+      BOTBOT_RTC_TURN_SECRET_FILE: /run/botbot-turn-secret
+    volumes:
+      - type: bind
+        source: ${BOTBOT_RTC_TURN_DIRECTORY:?prepare the LAN TURN configuration}/secret
+        target: /run/botbot-turn-secret
+        read_only: true
+        bind:
+          create_host_path: false
+  lan-turn:
+    image: coturn/coturn:4.19.2@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
+    user: "${BOTBOT_CODEX_UID:-1000}:${BOTBOT_CODEX_GID:-1000}"
+    environment:
+      BOTBOT_TURN_PUBLIC_IP: ${BOTBOT_CODEX_LAN_IP}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        relay=$$(hostname -i) &&
+        cp /usr/bin/turnserver /run/botbot-turnserver &&
+        exec /run/botbot-turnserver -c /etc/botbot-turnserver.conf
+        --listening-ip="$$relay" --relay-ip="$$relay" --external-ip="$$BOTBOT_TURN_PUBLIC_IP/$$relay"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    tmpfs: ["/run:exec,mode=1777", "/var/lib/coturn:mode=1777"]
+    ports:
+      - "${BOTBOT_CODEX_LAN_IP}:3478:3478/tcp"
+      - "127.0.0.1:3478:3478/tcp"
+      - "${BOTBOT_CODEX_LAN_IP}:49170-49191:49170-49191/udp"
+    volumes:
+      - type: bind
+        source: ${BOTBOT_RTC_TURN_DIRECTORY:?prepare the LAN TURN configuration}/turnserver.conf
+        target: /etc/botbot-turnserver.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [turn-relay]
+
+networks:
+  turn-relay:

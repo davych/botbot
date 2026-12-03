@@ -1,4 +1,5 @@
-import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { and, asc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { channelMessage, type ChannelMessage, type ChannelPresence, type rtcAction } from "@/shared/contracts/channel-rtc";
@@ -12,6 +13,29 @@ const iceSchema = z.array(z.object({
     value => [value].flat().every(url => /^(stuns?|turns?):[^/\s]{1,512}$/.test(url))),
   username: z.string().optional(), credential: z.string().optional(),
 })).max(8);
+
+async function iceConfiguration(sessionId: string, headers: Headers) {
+  const iceServers = iceSchema.parse(JSON.parse(process.env.BOTBOT_RTC_ICE_SERVERS ?? "[]"));
+  const lan = process.env.BOTBOT_CODEX_LAN_IP;
+  const loopback = process.env.BOTBOT_RTC_TURN_LOOPBACK_URL;
+  // The LAN proxy replaces all incoming forwarded headers with its socket
+  // address. Use the co-hosted TCP listener only for requests from this host.
+  const onLanHost = lan && headers.get("x-forwarded-for") === lan && headers.get("x-forwarded-host")?.split(":")[0] === lan;
+  const url = onLanHost && loopback ? loopback : process.env.BOTBOT_RTC_TURN_URL;
+  const secretFile = process.env.BOTBOT_RTC_TURN_SECRET_FILE;
+  if (!url && !secretFile) return { iceServers };
+  if (!url || !/^turns?:/.test(url) || !secretFile) {
+    throw new Error("Invalid LAN TURN configuration.");
+  }
+  const secret = (await readFile(secretFile, "utf8")).trim();
+  if (secret.length < 32) throw new Error("Invalid LAN TURN secret.");
+  const expiry = Math.floor(Date.now() / 1000) + 3600;
+  const identity = createHash("sha256").update(sessionId).digest("hex").slice(0, 24);
+  const username = `${expiry}:${identity}`;
+  const credential = createHmac("sha1", secret).update(username).digest("base64");
+  const [relay] = iceSchema.parse([{ urls: url, username, credential }]);
+  return { iceServers: [...iceServers, relay], iceExpiresAt: expiry * 1000 };
+}
 
 let keys: { privateKey: ReturnType<typeof createPrivateKey>; publicKey: string } | undefined;
 function packetKeys() {
@@ -77,7 +101,7 @@ export async function channelPresence(who: Actor, sessionId: string, channelId: 
   });
 }
 
-export async function updateChannelPeer(who: Actor, sessionId: string, channelId: string, input: z.infer<typeof rtcAction>) {
+export async function updateChannelPeer(who: Actor, sessionId: string, channelId: string, input: z.infer<typeof rtcAction>, headers: Headers) {
   const { peerId } = input;
   return db.transaction(async tx => {
     if (input.action === "leave") {
@@ -87,7 +111,6 @@ export async function updateChannelPeer(who: Actor, sessionId: string, channelId
     }
     await requireChannel(who.id, channelId, tx);
     if (input.action === "join") {
-      const config = iceSchema.parse(JSON.parse(process.env.BOTBOT_RTC_ICE_SERVERS ?? "[]"));
       const thread = await requireThread(who.id, input.threadId, tx);
       if (thread.channelId !== channelId) throw new HttpError(404, "找不到频道线程。");
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"botbot-rtc:" + channelId}, 0))`);
@@ -99,11 +122,14 @@ export async function updateChannelPeer(who: Actor, sessionId: string, channelId
         .onConflictDoUpdate({ target: channelPeers.id, set: { expiresAt }, setWhere: and(eq(channelPeers.actorId, who.id),
           eq(channelPeers.sessionId, sessionId), eq(channelPeers.channelId, channelId), eq(channelPeers.threadId, thread.id)) }).returning();
       if (!created) throw new HttpError(409, "实时连接标识已被使用。");
-      return { iceServers: config, verificationKey: packetKeys().publicKey };
+      return { ...await iceConfiguration(sessionId, headers), verificationKey: packetKeys().publicKey };
     }
     const peer = await ownPeer(tx, who, sessionId, channelId, peerId);
     const target = (await livePeers(tx, channelId, peer.threadId)).find(row => row.id === input.to && row.id !== peerId);
     if (!target) throw new HttpError(410, "对方的实时连接已关闭。");
+    // A recipient advances a cursor over these IDs. Serialize inserts to that
+    // recipient so a later sequence cannot commit ahead of an earlier one.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"botbot-rtc-signal:" + target.id}, 0))`);
     const [capacity] = await tx.select({ seq: channelSignals.seq }).from(channelSignals)
       .where(eq(channelSignals.from, peerId)).limit(1).offset(511);
     if (capacity) throw new HttpError(429, "信令请求过多，请稍后重试。");
