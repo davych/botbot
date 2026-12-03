@@ -13,7 +13,7 @@ import { ArtifactContentView } from "./content";
 import { artifactHref, artifactTypes } from "./links";
 import { ArtifactPane } from "./pane";
 import { ReviewButton, type ReviewAction } from "./review-button";
-import type { ArtifactContent, Publication } from "@/shared/contracts/artifacts";
+import { artifactDownloadName, type ArtifactContent, type Publication } from "@/shared/contracts/artifacts";
 
 type Preview = ArtifactContent & {
   id: string; threadId: string; title: string; versionId: string; version: number; currentId: string;
@@ -77,7 +77,8 @@ export function Preview({ id, initialVersion, pane }: {
       {pane && <Button type="button" size="icon" variant="ghost" className="max-sm:size-11" aria-label="引用预览版本" title="引用预览版本"
         onClick={() => pane.onReference(publication)}><QuoteIcon /></Button>}
       <Button asChild variant="outline" size="sm" className="max-sm:min-h-11">
-        <a href={"/api/artifacts/" + id + "/download?version=" + data.versionId} aria-label={`下载 ${data.download.label}`}>
+        <a href={"/api/artifacts/" + id + "/download?version=" + data.versionId}
+          download={artifactDownloadName(title, data.version, data.download.extension)} aria-label={`下载 ${data.download.label}`}>
           <DownloadIcon />下载<span className={pane ? "hidden sm:inline" : undefined}>{data.download.label}</span>
           {!pane && <span className="hidden sm:inline">(.{data.download.extension})</span>}
         </a>

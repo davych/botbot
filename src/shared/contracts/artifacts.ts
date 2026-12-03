@@ -1,6 +1,23 @@
 import { z } from "zod";
 import { expectations, slideSpec } from "./slides";
 
+export function artifactDownloadName(title: string, version: number, extension: string) {
+  const suffix = ` - 第 ${version} 版.${extension}`;
+  const encoder = new TextEncoder();
+  const limit = 255 - encoder.encode(suffix).byteLength;
+  let cleaned = title.toWellFormed().replace(/[\\/<>:"|?*\x00-\x1f\x7f]/g, "_").trim();
+  const trailingExtension = "." + extension.toLowerCase();
+  while (cleaned.toLowerCase().endsWith(trailingExtension)) cleaned = cleaned.slice(0, -trailingExtension.length).trimEnd();
+  let name = "";
+  let bytes = 0;
+  for (const character of cleaned) {
+    bytes += encoder.encode(character).byteLength;
+    if (bytes > limit) break;
+    name += character;
+  }
+  return (name.trimEnd() || "artifact") + suffix;
+}
+
 export const artifactKinds = ["document", "table", "slide_deck"] as const;
 export type ArtifactKind = typeof artifactKinds[number];
 const title = z.string().trim().min(1).max(90);

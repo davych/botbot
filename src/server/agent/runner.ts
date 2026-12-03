@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { streamText, type ImagePart, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
+import { streamText, type FilePart, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
 import { and, eq } from "drizzle-orm";
 import type { Job, PgBoss } from "pg-boss";
 import { db } from "../db";
@@ -209,13 +209,13 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   if (images.length && configured && !configured.capabilities.image) {
     throw new HttpError(409, "此任务固定的模型不支持图片输入。请切换支持图片的模型后重新发送。");
   }
-  const parts: ImagePart[] = [];
+  const parts: FilePart[] = [];
   if (configured) for (const asset of images) {
     const { bytes, type } = await assetContent(task.actorId, asset.id, signal).catch((error: unknown) => {
       if (signal.aborted || error instanceof HttpError) throw error;
       throw new NeedsAttention("无法读取此消息关联的图片。请检查素材后重试。");
     });
-    parts.push({ type: "image", image: new Uint8Array(bytes), mediaType: type });
+    parts.push({ type: "file", data: new Uint8Array(bytes), mediaType: type });
   }
   const sourceIndex = transcript.length - 1;
   const sourceMessage = transcript[sourceIndex];

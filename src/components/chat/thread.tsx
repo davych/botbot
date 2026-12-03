@@ -387,7 +387,10 @@ function AssistantMessage({ fallback, onPreview, onReference }: {
             case "tool-call": {
               const tool = execution?.progress.tools.find(tool => tool.id === part.toolCallId);
               const status = tool && execution ? toolStatus(tool, execution.progress.state) : part.status;
-              return part.toolUI ?? <ToolFallback {...part} status={status} />;
+              const statusLabel = tool?.state === "denied" ? "已拒绝"
+                : status?.type === "running" && tool?.state === "approved" ? "已批准，等待执行"
+                : status?.type === "running" && tool?.state === "pending" ? "等待执行" : undefined;
+              return part.toolUI ?? <ToolFallback {...part} status={status} statusLabel={statusLabel} />;
             }
             case "data": {
               if (part.name === "botbot-artifact") return <PreviewLink item={part.data as Publication}

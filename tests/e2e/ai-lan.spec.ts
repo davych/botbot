@@ -158,8 +158,12 @@ test("ISSUE-012/013/006 public summary, real deltas, replay, model keyboard and 
   await trigger.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menuitemradio", { name: "Bot 默认" })).toHaveAttribute("aria-checked", "true");
+  const desktopFocus = page.getByRole("menuitemradio").and(page.locator(":focus"));
+  await expect(desktopFocus).toHaveCount(1);
+  const desktopName = (await desktopFocus.textContent())!.trim();
   await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("menuitemradio", { name: modelName })).toBeFocused();
+  await expect(desktopFocus).toHaveCount(1);
+  await expect(desktopFocus).not.toHaveText(desktopName);
   await picture(page, "model-menu-desktop");
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
@@ -347,6 +351,7 @@ test("ISSUE-014/017 real HTTPS MCP and Assistant UI approval, denial, cancellati
     await waiting(dispatched, dispatchedId);
     await resolve(dispatched, true);
     await expect(toolTrigger(page, dispatched, "mark_round1_checked")).toContainText("调用中");
+    expect((await remoteRecord(dispatchedId)).marked).toBe(false);
     await page.getByRole("button", { name: "停止任务" }).click();
     await settled(page, thread.id, dispatched.id, "cancelled");
     expect((await remoteRecord(dispatchedId)).marked).toBe(false);

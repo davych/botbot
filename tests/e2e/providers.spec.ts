@@ -105,8 +105,9 @@ test("administrators open two configured routes and members select a real route 
       name: deepseek.label, providerId: routeA.providerId, modelId: gateway.model, capabilities: { tools: true },
     });
     const workspace = await (await context.request.get("/api/workspace")).json();
-    expect(workspace.models.find((item: { id: string }) => item.id === routeA.modelProfileId)).toEqual({
+    expect(workspace.models.find((item: { id: string }) => item.id === routeA.modelProfileId)).toMatchObject({
       id: routeA.modelProfileId, providerId: routeA.providerId, name: gateway.label, provider: gateway.name,
+      image: false, modelVersionId: expect.any(String), providerVersionId: expect.any(String),
     });
     expect(JSON.stringify(workspace.models)).not.toMatch(/fixture-.*-key|127\.0\.0\.1|未开放连接/);
     expect((await context.request.get("/admin")).status()).toBe(404);

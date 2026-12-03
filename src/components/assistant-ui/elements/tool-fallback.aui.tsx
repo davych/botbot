@@ -28,7 +28,6 @@ import {
   type ToolCallMessagePart,
   type ToolCallMessagePartProps,
   type ToolCallMessagePartStatus,
-  type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import { cn } from "cn";
 import {
@@ -143,6 +142,7 @@ function ToolFallbackTrigger({
   status,
   isError,
   responseDeliveryStatus,
+  statusLabel,
   className,
   ...props
 }: React.ComponentProps<typeof CollapsibleTrigger> & {
@@ -150,6 +150,7 @@ function ToolFallbackTrigger({
   status?: ToolCallMessagePartStatus;
   isError?: ToolCallMessagePart["isError"];
   responseDeliveryStatus?: ToolCallMessagePart["responseDeliveryStatus"];
+  statusLabel?: string;
 }) {
   const reportedType = status?.type ?? "complete";
   const statusType =
@@ -159,7 +160,7 @@ function ToolFallbackTrigger({
     status?.type === "incomplete" && status.reason === "cancelled";
 
   const Icon = statusIconMap[statusType];
-  const label =
+  const label = statusLabel ?? (
     responseDeliveryStatus === "queued"
       ? "Reply queued, not sent yet"
       : statusType === "running"
@@ -168,7 +169,7 @@ function ToolFallbackTrigger({
           ? "等待审批"
           : statusType === "incomplete"
             ? isCancelled ? "已停止" : "工具失败"
-            : "已调用";
+            : "已调用");
 
   return (
     <CollapsibleTrigger
@@ -1199,7 +1200,9 @@ function ToolFallbackApprovalImpl({
   );
 }
 
-const ToolFallbackImpl: ToolCallMessagePartComponent = ({
+type ToolFallbackComponent = React.FC<ToolCallMessagePartProps & { statusLabel?: string }>;
+
+const ToolFallbackImpl: ToolFallbackComponent = ({
   toolName,
   argsText,
   result,
@@ -1211,6 +1214,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   interrupt,
   approval,
   respondToApproval,
+  statusLabel,
 }) => {
   const isCancelled =
     status?.type === "incomplete" && status.reason === "cancelled";
@@ -1259,6 +1263,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         status={status}
         isError={isError}
         responseDeliveryStatus={responseDeliveryStatus}
+        statusLabel={statusLabel}
       />
       <ToolFallbackContent>
         <ToolFallbackError status={status} />
@@ -1304,7 +1309,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
 
 const ToolFallback = memo(
   ToolFallbackImpl,
-) as unknown as ToolCallMessagePartComponent & {
+) as unknown as ToolFallbackComponent & {
   Root: typeof ToolFallbackRoot;
   Trigger: typeof ToolFallbackTrigger;
   Content: typeof ToolFallbackContent;
