@@ -59,9 +59,9 @@ test("main and reply search focus the mounted hit and pagination preserves the a
   const match = async (entry: Entry, reply: boolean, width: number) => {
     const view = region(page, reply);
     const node = message(view, entry.id);
+    await expect(page).toHaveURL(new RegExp("message=" + entry.id + "$"));
     expect(new URL(page.url()).searchParams.get("thread")).toBe(channel.threadId);
     expect(new URL(page.url()).searchParams.get("reply")).toBe(reply ? replyId : null);
-    await expect(page).toHaveURL(new RegExp("message=" + entry.id + "$"));
     await expect(node).toBeInViewport();
     await expect(node).toBeFocused();
     await expect(node).toHaveAttribute("data-search-hit", "true");

@@ -1,0 +1,41 @@
+{
+  "chat": "http://192.168.2.128:3000/?thread=7523aa7e-f897-4fbe-bdd9-b534cf6ce031",
+  "fixture": "BotBot AI 验收夹具 · 公开摘要与远程工具协议长名称测试模型",
+  "controlledEndpoint": "https://botbot-ai-fixture.test:8443/mcp",
+  "results": [
+    {
+      "approve": true,
+      "recordId": "comp35-2db840d8-approve",
+      "marked": true,
+      "task": "eb13c949-2663-41cb-8d84-543102fb7cb7",
+      "otherUser": 404,
+      "refresh": true
+    },
+    {
+      "approve": false,
+      "recordId": "comp35-2db840d8-deny",
+      "marked": false,
+      "task": "c2063327-9157-452d-9621-11390d371559",
+      "otherUser": 404,
+      "refresh": true
+    }
+  ],
+  "streams": [
+    {
+      "operation": "events",
+      "threadId": "7523aa7e-f897-4fbe-bdd9-b534cf6ce031"
+    },
+    {
+      "operation": "events",
+      "threadId": "7523aa7e-f897-4fbe-bdd9-b534cf6ce031"
+    },
+    {
+      "operation": "events",
+      "threadId": "7523aa7e-f897-4fbe-bdd9-b534cf6ce031"
+    },
+    {
+      "operation": "events",
+      "threadId": "7523aa7e-f897-4fbe-bdd9-b534cf6ce031"
+    }
+  ]
+}
