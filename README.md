@@ -1,16 +1,12 @@
 # botbot
 
-botbot 是一个多用户 Web Agent 工作区。普通账号可以创建私有 Bot、绑定个人或平台 Skill、继续私聊或邀请同事进入频道。频道成员在主对话中 @Bot 后，从该消息打开回复线程。聊天支持切换已开放的模型，并预览或下载有权限查看的文档、表格和演示文稿。管理员独立管理模型连接、系统 Bot、平台 Skills 和私有对象存储。
+BotBot 是一个多用户聊天工作区。登录后，可以选择 Bot 继续私聊、新建对话，或进入频道和成员一起讨论。通过 `@Bot` 发起回复，在标题栏打开当前 Bot 的内容。管理员管理账号、模型、系统 Bot、平台 Skills 和私有对象存储。
 
-**桌面并排预览**
+![桌面聊天，左侧列出 Bot、当前 Bot 的对话和频道](docs/screenshots/bot-content/private-desktop.png)
 
-![私聊和活动预算表并排显示，左边仍可继续发消息，右边可以选版本并下载 CSV](docs/screenshots/workspace-desktop.png)
+<img src="docs/screenshots/bot-content/memory-390.png" width="390" alt="390 像素手机视口打开当前频道 Bot 的 MEMORY.md">
 
-**手机全屏预览**
-
-<img src="docs/screenshots/workspace-mobile-preview.png" width="390" alt="手机端活动通知的正文与版本选择，顶部可返回会话或独立打开">
-
-截图采集自本地生产构建，使用演示账号和确定性模型。管理页截图中的连接使用合成凭据。
+截图来自固定 LAN 发布的实际页面，使用合成账号、频道和聊天内容。 [发布与验收记录](docs/bot-content-qa.md)
 
 ## 从空环境启动
 
@@ -126,7 +122,7 @@ bash scripts/codex-local.sh status
 | MinIO API 与控制台 | `http://127.0.0.1:58900` 和 `http://127.0.0.1:58901`，私有桶为 `botbot-codex-local` |
 | PostgreSQL | `127.0.0.1:58432` |
 
-在 botbot 中选择已初始化的 **Codex Local** 私有 Bot，开始私聊并提出普通问题。再要求生成一份可下载的 Markdown 活动通知，从聊天卡片打开预览和下载。这个部署为 OpenAI 兼容连接授权了内网地址 `http://litellm:4000/v1`，Web 和 Worker 以 `http://minio:9000` 访问默认存储。
+在 botbot 中选择已初始化的 **Codex Local** 私有 Bot，开始私聊并提出普通问题。再要求生成一份可下载的 Markdown 活动通知，从会话标题的「查看内容」打开文件并下载。这个部署为 OpenAI 兼容连接授权了内网地址 `http://litellm:4000/v1`，Web 和 Worker 以 `http://minio:9000` 访问默认存储。
 
 宿主机桥接只监听用户运行目录中的私有 Unix socket。Docker 内网中的转发容器通过只读挂载连接此 socket，桥接用独立 Bearer 凭据认证。每次请求以 stdin 将聊天与应用函数声明交给只读、禁审批的临时 Codex 会话。CLI 禁用 shell、Web 搜索、插件、MCP 等本机工具，产物等应用函数由 botbot Worker 执行。Codex CLI 的 JSONL 在消息完成时给出正文，桥接在等候期间维持 SSE 连接，并在结果就绪时发送正文或函数调用及结束事件。
 
@@ -168,27 +164,23 @@ bash scripts/codex-local.sh lan-stop
 
 Provider 部分的截图使用隔离演示环境里的合成连接和凭据。
 
-1. 用管理员账号登录，从侧栏进入 **平台管理 → Provider 与模型**，也可以直接打开 `/admin#providers`。选择 **OpenAI / 兼容接口** 后，填写服务的 HTTPS **API Base URL** 和 API Key，例如 `https://gateway.example.com/v1`。基础地址填到 API 前缀。留空使用官方地址。部署明示的内网连接仍可使用，更换已配置地址时要重新填写 Key。
+1. 用管理员账号登录，从侧栏底部账号菜单进入 **平台管理 → Provider 与模型**，也可以直接打开 `/admin#providers`。选择 **OpenAI / 兼容接口** 后，填写服务的 HTTPS **API Base URL** 和 API Key，例如 `https://gateway.example.com/v1`。基础地址填到 API 前缀。留空使用官方地址。部署明示的内网连接仍可使用，更换已配置地址时要重新填写 Key。
 2. 使用 **DeepSeek** 类型时，默认地址是 `https://api.deepseek.com`。保存连接后添加模型，点 `deepseek-flash` 或 `deepseek-v4-pro` 可填入预设，也可以手动填写账户可调用的 API 模型 ID。勾选 **启用连接**、**开放给用户**、**文本** 和 **流式** 后，模型会出现在聊天选择器中。点已保存模型旁的 **探测模型** 验证文本流。产物和 MCP 等工具需要模型支持并开启 **工具调用**。 [DeepSeek 官方 API 文档](https://api-docs.deepseek.com/)
 3. 在 **对象存储** 添加 MinIO。宿主机使用 `http://127.0.0.1:59000`，容器使用 `http://minio:9000`。填写区域、私有桶名和访问凭据，勾选路径式寻址及默认写入。**测试读写** 会分别显示 put、get、head、hash 和 delete。腾讯云 COS 使用对应区域和含 APPID 的完整桶名，默认按虚拟主机方式寻址。
 4. 需要公开 Bot 时进入 **我的 Bot**，类型选 **系统 Bot**，保存时勾选 **启用** 和 **发布到系统 Bot 目录**。普通账号可从系统目录开始私聊或将开放 Bot 加入自己管理的频道。
 
 演示环境可跳过添加 Provider 和模型，用 **确定性演示模型** 创建 Bot。生成和打开幻灯片仍需要配置真实运行的本地 MinIO。切换默认存储后，新版本写入新位置，旧版本继续读取自己的位置引用。
 
-## 普通账号操作
+## 对话和 Bot 内容
 
-1. 在登录页点 **创建账号**，填写姓名、邮箱和密码。已有账号可直接登录。点侧栏私聊旁的 **新建 Bot**，或在 **我的 Bot** 填写名称、说明和 Soul，选模型后点 **创建 Bot**。可选绑定 Skill、内置工具或自己授权的 MCP。
-2. 在 Bot 对应行或 **系统 Bot** 目录点 **开始私聊**。会话会出现在左侧，之后可以直接打开。发消息前点输入框旁的模型名可切换，也可在列表里选 **Bot 默认**。同名模型会附上配置的服务名。选择用于当前会话接下来的 Bot 消息，任务入队时会保存本次选择。带 Bot 的私聊可用标题旁的 **个人记忆** 管理偏好。
-3. 点侧栏频道旁的 **新建频道**。打开 **频道设置**，选择自己的 Bot 或已发布的系统 Bot 后点 **加入 Bot**。输入对方已注册邮箱，点 **发送邀请**。
-4. 在另一个浏览器配置文件或隐身窗口登录第二个账号。进入侧栏 **频道**，在 **站内邀请** 点 **加入频道**。两人可看到同一份消息、状态和产物。用鼠标点击或按 `Tab`、`Space` 在消息框上方选择一个或多个 **@Bot**，再发送任务。同一个 Bot 每条消息触发一次。模型选择适用于这条消息调用的 Bot。只和成员讨论时直接发送文字。
-5. 用同一个消息框描述想要的成果，例如「周六 14:00 在社区教室集合，整理一份通知发给同事」「把场地 320 元、宣传 180 元、材料 240 元做成一个表格」或「做三页活动提案，保留 28 人和 90 分钟」。要随消息发送图片时，点输入框旁的 **添加素材**，上传或勾选图片后关闭面板。频道中同时选择 **@Bot**。普通问答保持在会话里，产物准备好后才出现预览卡片。
-6. 在聊天卡片点 **预览**，也可以从标题栏的 **产物** 找回当前会话已经生成的内容。空间充足时，预览和聊天并排，可各自滚动并继续写消息。窄屏会全屏预览，点 **返回会话** 回到原来的聊天位置和输入内容。并排时点关闭按钮，或在预览中按 `Escape`。
-7. 预览根据内容提供 Markdown（`.md`）、CSV（`.csv`）或 PowerPoint（`.pptx`）下载。选择历史版本时，正文和下载一起切换。点 **独立打开** 可在新标签页访问所选版本。幻灯片支持目录、聚焦画布后的左右键及全屏。修订时点卡片上的 **引用此版本** 或预览中的 **引用预览版本**，再在消息框描述修改。
-8. 消息框上方会显示任务排队、运行、检查预览或待审批等实际状态。任务运行时可点 **停止任务**。切换会话或关闭页面时，已接收的任务继续执行。打开原会话或使用浏览器返回键可继续查看。任务详情和草稿检查在 **会话详情**，请求确认时由发起者打开 **待审批** 处理。
+1. 登录后从侧栏选 Bot。已有对话时会继续最近一段，也可以展开该 Bot 的对话并切换。用 Bot 名旁的 **新建对话** 开始，第一条消息发送后会话才写入历史。在窄屏选择 Bot 或频道后进入会话，用左上角返回或浏览器返回回到列表。
+2. 用 Bots 栏旁的加号创建私有 Bot。填写名称、模型和 Soul，可按需绑定工具与 Skill。在账号菜单的 **我的 Bot** 更新配置。对话中可以用 Composer 中的模型菜单切换已经开放的模型。
+3. 用频道栏旁的加号建频道。创建者从会话标题的 **频道设置** 添加 Bot、邀请成员及管理权限。被邀请的账号从 **频道邀请** 接受。频道中可直接向成员发消息，或输入 `@` 选择 Bot。Bot 的回复在原消息的回复线程中。
+4. 可以直接询问，或在同一个 Composer 要求生成文件，例如「整理一份题为周六读书会通知的 Markdown，写明下午三点在社区阅览室集合」。Bot 在对话中交代结果。正在生成时使用 Composer 的 **停止生成**。需要工具确认时，请发起者在回复中选择 **批准执行** 或 **拒绝**。
+5. 从会话或回复标题打开 **查看内容**。私聊直接显示当前 Bot，多 Bot 频道会使用草稿中唯一的有效提及、当前回复的 Bot，或让你明确选择。用 **MEMORY.md** 看当前场景的交付记录，用 **SOUL.md** 看 Bot 当前的人格配置和场景说明。随后列出这个 Bot 在当前场景的文件。
+6. 选择文件读取资料，切换历史版本，或下载 Markdown、CSV 和 PowerPoint。**引用预览版本** 会把当前版本放入 Composer，可在同一 Bot 的上下文发送修订要求。宽屏同时保留对话和内容；窄屏在全屏面板里查看。**返回会话** 和浏览器返回保留草稿。
 
-窄屏用标题旁的 **切换会话侧栏** 找到私聊、频道和管理入口。选择会话后侧栏自动收起，按 `Escape` 可关闭设置或侧栏。
-
-<img src="docs/screenshots/providers-chat-mobile.png" width="390" alt="手机聊天中展开的模型菜单，当前选择 DeepSeek Flash，同名选项下方显示服务名">
+私聊内容按登录账号、Bot 和具体对话隔离。频道文件按 Bot 和频道共享给有效成员，频道创建者与普通成员分别查看由对应角色发起的交付记录。已绑定 Bot 的配置提供共同的基础人格，服务端根据频道角色追加实际使用的场景说明。旧个人偏好数据保存在数据库，聊天运行时使用本次对话的历史和本场景的文件记录。
 
 ## 进程与数据
 
@@ -205,7 +197,7 @@ flowchart LR
     Web -->|"鉴权预览和下载"| Objects
 ```
 
-Web 在同一 PostgreSQL 事务中提交消息、任务和 pg-boss 作业。Worker 使用心跳和 fencing token，持久化模型检查点、工具账本和 AG-UI 事件。频道浏览器经服务端鉴权和信令协商 WebRTC DataChannel，用户消息由数据库排序并签名。业务事件订阅补齐离线或无法建立 DataChannel 的会话。频道主消息可关联一个回复线程，Bot 的 AG-UI 运行与后续回复都保存在该线程。个人记忆只在私聊上下文读取。文档、表格、SlideSpec 和素材保存为带 hash 的私有对象，预览和下载共用会话授权。
+Web 在同一 PostgreSQL 事务中提交消息、任务和 pg-boss 作业。Worker 使用心跳和 fencing token，持久化模型检查点、工具账本和 AG-UI 事件。频道浏览器经服务端鉴权和信令协商 WebRTC DataChannel，用户消息由数据库排序并签名。业务事件订阅补齐离线或无法建立 DataChannel 的会话。频道主消息可关联一个回复线程，Bot 的 AG-UI 运行与后续回复都保存在该线程。新文件写入私有对象存储中该 Bot 的会话或频道路径。发布来源、任务执行和版本保存在 PostgreSQL。应用先检查登录身份、会话权限和 Bot 对应关系，再取对象并校验 hash。
 
 ## 复现测试与恢复演练
 
@@ -216,29 +208,18 @@ pnpm lint
 pnpm typecheck
 pnpm test
 pnpm build
-BOTBOT_TEST_URL=http://localhost:5300 pnpm test:e2e
+BOTBOT_TEST_URL=http://localhost:5300 BOTBOT_CONTENT_FORMAT_FIXTURE=1 \
+  pnpm test:e2e tests/e2e/bot-content.spec.ts
 ```
 
-模型切换浏览器用例在演示环境启动两个受控路由。启动本机 Web、Worker 和 Playwright 时均设置 `BOTBOT_TEST_PROVIDER_ORIGIN=http://127.0.0.1:5344`，然后运行 `pnpm test:e2e tests/e2e/providers.spec.ts`。截图可通过 `BOTBOT_CAPTURE_DIR` 保存。
+固定 LAN 同一用例使用站内现有模型。该用例只创建合成账号、Bot、频道和文件，可用 `BOTBOT_CONTENT_EVIDENCE` 保存运行截图。
 
-现有 Codex LAN 站可用独立的 Responses 模型和 HTTPS MCP 夹具复测流式回复、任务重试、工具审批及 Skill 版本。[AI 回复与工具 LAN 验收指南](docs/ai-lan-check.md)
+```sh
+BOTBOT_TEST_URL=http://192.168.2.128:3000 BOTBOT_CONTENT_MODEL="Codex Local" \
+  BOTBOT_CONTENT_EVIDENCE=/tmp/botbot-content-screenshots pnpm test:e2e tests/e2e/bot-content.spec.ts
+```
 
-第 2 轮指南覆盖 Assistant UI 的推理和工具审批、会话草稿、实际模型路由，以及两张同名 PNG 的像素验收。也可在项目内复用官方 Assistant UI Skills 和文档 MCP。[第 2 轮 LAN 复测指南](docs/ai-lan-round-2.md)
-
-第 3 轮覆盖 Bot 卡片和配置弹框、Skill 编辑与绑定、MCP、频道邀请、WebRTC、@Bot 回复线程及 AG-UI 批准和拒绝。查看该轮验收表、可重复的浏览器步骤、项目 Skills 清单和实测截图。[第 3 轮验收指南](docs/ai-lan-round-3.md)
-
-竞品升级第一批发布了频道 Composer、Bots 导航和首发后保存的 Chat。[第一批验收与 LAN 实拍](docs/competitive-round-1.md)
-
-竞品升级第二批发布了频道历史搜索、发送回执和 Bot 协作任务。[第二批验收、对照案例与实拍](docs/competitive-round-2.md)
-
-私聊读位与失效链接、历史搜索与分页、窄屏 Bot 身份和四 Bot 文件交付分别有固定 LAN 回归记录。[私聊导航与受控审批](docs/chat-navigation-fixes.md) · [频道历史与窄屏 Bot](docs/history-navigation-fixes.md) · [四 Bot 回执与文件恢复](docs/collaboration-receipts-qa.md)
-
-竞品升级第三批覆盖产物列表、版本比较、原请求定位和按权限取回文件。用 15 人读书会案例核对实际下载、金额和权限。[第三批验收、实拍与复测步骤](docs/competitive-round-3.md)
-
-第 2 轮 LAN 实测截图来自 `pS5c4QFU46LAjigciz1or` 构建。新建隔离 Bot 私聊后选公开摘要模型，发送 `/ai-fixture summary`，可复测 390 px 的流式正文和可展开摘要。审批图来自同一构建的真实 HTTPS MCP。
-
-<img src="docs/screenshots/ai-r2-summary-390.png" width="300" alt="390 px 私聊中，公开推理摘要和正文首段正在输出">
-<img src="docs/screenshots/ai-r2-mcp-approval.png" width="760" alt="桌面工具审批卡显示 HTTPS MCP 连接、实际目标和 marked 字段变化">
+工具批准、拒绝、取消和事件重放通过受控 HTTPS MCP 复测。历史批次的验收记录按当时的构建存档。 [当前验证矩阵](docs/bot-content-qa.md) · [HTTPS 夹具配置](docs/ai-lan-check.md)
 
 负载场景需要单独用 `BOTBOT_TEST_MODEL_DELAY=900 pnpm worker` 启动 Worker，然后运行：
 

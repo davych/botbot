@@ -72,7 +72,7 @@ test("AG-UI interrupts, authorization, resume, cancellation and ordered replay",
         resume: [{ interruptId, status: "resolved", payload: { approved } }] };
       expect((await stranger.request.post("/api/ag-ui", { data: resume })).status()).toBe(404);
       await page.reload();
-      await expect(page.getByText("等待调用审批", { exact: true }).first()).toBeVisible();
+      await expect(page.getByText("等待工具确认", { exact: true })).toBeVisible();
       const same = await stream(member.request, input);
       expect(same.taskId).toBe(first.taskId);
       const resumed = page.waitForRequest(request => request.url().endsWith("/api/ag-ui") && request.postDataJSON()?.resume?.length);
@@ -104,14 +104,11 @@ test("AG-UI interrupts, authorization, resume, cancellation and ordered replay",
     await page.getByRole("textbox", { name: "消息", exact: true }).fill(prompt);
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await expect(page.getByText("公开推理摘要", { exact: true })).toBeVisible();
-    await page.getByRole("textbox", { name: "消息", exact: true }).fill("/ai-fixture no-summary");
-    const queued = page.waitForResponse(response => response.url().endsWith("/api/ag-ui")
-      && response.request().postDataJSON()?.messages?.[0]?.content === "/ai-fixture no-summary");
-    await page.getByRole("button", { name: "加入队列", exact: true }).click();
-    const queuedResult = await (await queued).json();
-    expect(queuedResult.tasks[0].state).toBe("queued");
-    await page.getByRole("button", { name: "停止任务" }).click();
-    await expect(page.getByText("已停止", { exact: true }).first()).toBeVisible();
+    const composer = page.getByRole("textbox", { name: "消息", exact: true });
+    await composer.fill("/ai-fixture no-summary");
+    await page.getByRole("button", { name: "停止生成" }).click();
+    await expect(page.getByText("已停止生成", { exact: true })).toBeVisible();
+    await expect(composer).toHaveValue("/ai-fixture no-summary");
     expect(intercepted).toBe(true);
     const snapshot = await (await member.request.get("/api/threads/" + thread.id)).json();
     const current = snapshot.recent.find((row: { state: string }) => row.state === "cancelled");
@@ -122,9 +119,13 @@ test("AG-UI interrupts, authorization, resume, cancellation and ordered replay",
     expect(RunFinishedEventSchema.parse(replay.events.at(-1)).outcome).toEqual({ type: "cancelled" });
     const sequences = replay.events.map(event => event.metadata?.botbotCursor?.seq);
     expect(sequences).toEqual([...new Set(sequences)].sort((a, b) => a - b));
+    const submitted = page.waitForResponse(response => response.url().endsWith("/api/ag-ui")
+      && response.request().postDataJSON()?.messages?.[0]?.content === "/ai-fixture no-summary");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    const submittedResult = await (await submitted).json();
     await expect.poll(async () => {
       const result = await (await member.request.get("/api/threads/" + thread.id)).json();
-      return result.recent.find((row: { id: string }) => row.id === queuedResult.tasks[0].id)?.state;
+      return result.recent.find((row: { id: string }) => row.id === submittedResult.tasks[0].id)?.state;
     }, { timeout: 25_000 }).toBe("succeeded");
   } finally { await Promise.all([admin.close(), member.close(), stranger.close()]); }
 });

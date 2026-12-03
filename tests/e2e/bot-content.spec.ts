@@ -11,6 +11,7 @@ type Chat = { recent: (Id & { state: string })[]; history: { body: string; reply
 const evidence = process.env.BOTBOT_CONTENT_EVIDENCE;
 const nameA = "栖木";
 const nameB = "远山";
+test.use({ actionTimeout: 15_000, navigationTimeout: 30_000 });
 
 async function api<T>(context: APIRequestContext, path: string, data?: object): Promise<T> {
   const response = data ? await context.post(path, { data }) : await context.get(path);
@@ -21,7 +22,15 @@ async function api<T>(context: APIRequestContext, path: string, data?: object): 
 async function person(context: APIRequestContext, name: string) {
   const email = "content-" + randomUUID() + "@example.test";
   const password = fixturePassword();
-  const result = await api<{ user: Id }>(context, "/api/auth/sign-up/email", { name, email, password });
+  const data = { name, email, password };
+  let response = await context.post("/api/auth/sign-up/email", { data });
+  if (response.status() === 429) {
+    const seconds = Math.min(60, Number(response.headers()["retry-after"]) || 60);
+    await new Promise(resolve => setTimeout(resolve, seconds * 1000 + 500));
+    response = await context.post("/api/auth/sign-up/email", { data });
+  }
+  expect(response.ok(), "signup HTTP " + response.status()).toBe(true);
+  const result = await response.json() as { user: Id };
   return { email, password, id: result.user.id };
 }
 
@@ -49,7 +58,7 @@ async function login(page: Page, account: { email: string; password: string }, w
 async function openFile(page: Page, name: string, bot?: string) {
   await page.getByRole("button", { name: "查看内容", exact: true }).click();
   if (bot) await page.getByRole("menuitem", { name: bot, exact: true }).click();
-  await page.getByRole("button", { name: new RegExp(RegExp.escape(name)) }).click();
+  await page.getByRole("button").filter({ has: page.getByText(name, { exact: true }) }).click();
 }
 
 function sendWithBot(page: Page, bot: string, prompt: string) {
@@ -127,7 +136,8 @@ test("Bot content follows the signed-in member, Bot and initiating conversation"
       expect((await owner.request.get(path)).status()).toBe(404);
     }
 
-    await owner.request.post("/api/auth/sign-out");
+    const signOut = await owner.request.post("/api/auth/sign-out", { headers: { Origin: new URL(baseURL!).origin } });
+    expect(signOut.ok()).toBe(true);
     const page = await owner.newPage();
     await login(page, ownerAccount, 1440);
     const nav = page.getByRole("navigation", { name: "工作区" });
@@ -140,14 +150,21 @@ test("Bot content follows the signed-in member, Bot and initiating conversation"
     await expect(page.getByText("当前场景还没有交付记录。")).toBeVisible();
     await page.getByRole("button", { name: "关闭内容" }).click();
     await nav.getByRole("button", { name: "一月选书讨论", exact: true }).click();
-    const approvalRequest = page.waitForResponse(response => response.url().endsWith("/api/ag-ui") && response.request().method() === "POST");
+    await expect(page.getByRole("heading", { name: "一月选书讨论", exact: true })).toBeVisible();
     await page.getByRole("textbox", { name: "消息", exact: true }).fill("我们定在周六下午三点读书。用一句话确认。");
-    await page.getByRole("button", { name: "发送", exact: true }).click();
-    const [privateRun] = (await (await approvalRequest).json()).tasks;
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    await expect(send).toBeEnabled();
+    const privateRequest = page.waitForResponse(response => response.url().endsWith("/api/ag-ui") && response.request().method() === "POST");
+    await send.click();
+    const [privateRun] = (await (await privateRequest).json()).tasks;
     const text = await finished(owner.request, privateB.id, privateRun.id);
     expect(text.body.length).toBeGreaterThan(0);
     await expect(page.locator('[data-task-id="' + privateRun.id + '"] [data-aui-quote-selectable]').first()).toBeVisible();
     await picture(page, "private-desktop");
+    await page.getByRole("button", { name: "账号和设置" }).click();
+    await page.getByRole("menuitem", { name: "我的 Bot", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "我的 Bot", level: 1 })).toBeVisible();
+    await picture(page, "bot-settings-desktop");
 
     const runId = randomUUID();
     const start = owner.request.post("/api/ag-ui", {
@@ -155,7 +172,7 @@ test("Bot content follows the signed-in member, Bot and initiating conversation"
       timeout: 155_000,
       data: { threadId: privateOtherBot.id, runId, state: {}, context: [], tools: [],
         messages: [{ role: "user", id: runId, content: settings.demo && !modelName ? "请生成 Markdown 文档作为活动通知。"
-          : "请使用 create_document 生成 Markdown 文件「物料核对单」，正文只列出读书会所需的白板和白板笔。" }],
+          : "请制作一份可下载的 Markdown 文件「物料核对单」，正文只列出读书会所需的白板和白板笔。" }],
       },
     });
 
@@ -163,9 +180,15 @@ test("Bot content follows the signed-in member, Bot and initiating conversation"
     await expect(page.getByRole("heading", { name: "读书会", exact: true })).toBeVisible();
     await openFile(page, "SOUL.md", nameB);
     await expect(page.getByText("你是远山，负责核对时间和数字。")).toBeVisible();
+    await picture(page, "soul-desktop");
     await page.getByRole("button", { name: "关闭内容" }).click();
+    await fillMention(page, nameA, "选中当前 Bot 的草稿");
+    await openFile(page, "SOUL.md");
+    await expect(page.getByText("你是栖木，负责记录读书会的决定。")).toBeVisible();
+    await page.getByRole("button", { name: "关闭内容" }).click();
+    await page.getByRole("textbox", { name: "消息", exact: true }).fill("");
     const sent = await sendWithBot(page, nameA, settings.demo && !modelName ? "请生成 Markdown 文档作为活动通知。"
-      : "请用 create_document 交付一份 Markdown 文件。标题请写「周六读书会通知」，正文请写集合时间周六下午三点、地点社区阅览室。");
+      : "请整理一份可下载的 Markdown 文件，标题用「周六读书会通知」。我们星期六下午三点在社区阅览室集合。");
     await nav.getByRole("link", { name: "志愿者值班", exact: true }).click();
     await expect(page.getByRole("heading", { name: "志愿者值班", exact: true })).toBeVisible();
     const first = (await finished(owner.request, sent.replyThreadId, sent.tasks[0].id)).publication!;
@@ -174,10 +197,13 @@ test("Bot content follows the signed-in member, Bot and initiating conversation"
     expect(otherFiles.artifacts).toHaveLength(0);
     const memberPage = await member.newPage();
     await memberPage.goto("/?thread=" + room.threadId);
-    const secondRun = await sendWithBot(memberPage, nameA, settings.demo && !modelName ? "请交付一份可下载的 Markdown 文件，整理本次活动的流程。"
-      : "请调用 create_document，交付 Markdown 文件，标题「图书归还提示」。正文请写周五前归还至社区阅览室。");
+    const secondRun = await sendWithBot(memberPage, nameA, settings.demo && !modelName ? "请把周末读书会会议纪要整理成 Markdown 文档。"
+      : "请写一份可下载的 Markdown，题为「图书归还提示」。告诉大家周五前把书还到社区阅览室。");
     const second = (await finished(member.request, secondRun.replyThreadId, secondRun.tasks[0].id)).publication!;
     expect(second?.versionId).toBeTruthy();
+    await openFile(memberPage, "MEMORY.md", nameA);
+    await expect(memberPage.getByText("频道成员发起的文件", { exact: false })).toBeVisible();
+    await picture(memberPage, "member-memory-desktop");
 
     const streamed = await start;
     const frames = await streamed.text();
@@ -261,7 +287,8 @@ test("Bot content follows the signed-in member, Bot and initiating conversation"
         expect(box!.x + box!.width).toBeLessThanOrEqual(width);
         expect(box!.height).toBeGreaterThanOrEqual(44);
         await send.click();
-        await expect(phone.getByText("草稿：下次请带上书。", { exact: true })).toBeVisible();
+        await expect(phone.getByRole("region", { name: "会话消息" }).getByText("草稿：下次请带上书。", { exact: true }).last()).toBeVisible();
+        await expect(field).toHaveValue("");
         for (const label of ["待处理", "个人记忆", "搜索历史", "搜索 Bot", "会话详情", "协作任务", "加入队列"]) {
           await expect(phone.getByRole("button", { name: label, exact: true })).toHaveCount(0);
         }
@@ -281,8 +308,9 @@ test("channel replies keep AG-UI tool decisions and cancellation inside chat", a
   try {
     await person(owner.request, "顾然");
     const guest = await person(member.request, "程悦");
-    const { models } = await api<{ models: { id: string; modelId: string }[] }>(owner.request, "/api/bots");
-    const model = models.find(row => row.modelId === "botbot-round1-fixture-v1");
+    const { models } = await api<{ models: { id: string; name: string }[] }>(owner.request, "/api/bots");
+    const modelName = process.env.BOTBOT_CONTENT_APPROVAL_MODEL ?? "BotBot AI 验收夹具 · 公开摘要与远程工具协议长名称测试模型";
+    const model = models.find(row => row.name === modelName);
     expect(model, "existing policy-approved fixture model").toBeTruthy();
     const bot = await api<Id>(owner.request, "/api/bots", { name: "值班助手", soul: "核对合成值班表。", modelId: model!.id });
     const room = await api<Id & { threadId: string }>(owner.request, "/api/channels", { name: "志愿者值班" });
@@ -328,4 +356,32 @@ test("channel replies keep AG-UI tool decisions and cancellation inside chat", a
     await expect(page.getByText("已停止生成", { exact: true })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "消息", exact: true })).toBeVisible();
   } finally { await Promise.all([owner.close(), member.close()]); }
+});
+
+test("scoped preview and download reuse the CSV and PowerPoint renderers", async ({ page }) => {
+  test.skip(process.env.BOTBOT_CONTENT_FORMAT_FIXTURE !== "1", "Requires the isolated demo Worker and private object storage");
+  test.setTimeout(155_000);
+  await person(page.request, "文件格式验收");
+  const bot = await api<Id>(page.request, "/api/bots", { name: "活动助理", soul: "整理合成活动资料。" });
+  const thread = await api<Id>(page.request, "/api/threads", { botId: bot.id, name: "活动资料" });
+  await page.goto("/?thread=" + thread.id);
+  for (const [prompt, kind] of [["请制作预算表格，场地 320 元，材料 240 元。", "table"],
+    ["请做 3 页活动提案幻灯片，保留 28 人和 90 分钟。", "slide_deck"]]) {
+    const submission = page.waitForResponse(response => response.url().endsWith("/api/ag-ui") && response.request().method() === "POST");
+    await page.getByRole("textbox", { name: "消息", exact: true }).fill(prompt);
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    const [task] = (await (await submission).json()).tasks;
+    const item = (await finished(page.request, thread.id, task.id)).publication!;
+    expect(item).toMatchObject({ kind });
+    await openFile(page, item.title);
+    await expect(page.getByRole("region", { name: kind === "table" ? "表格数据" : "幻灯片画布" })).toBeVisible();
+    const file = await page.request.get("/api/artifacts/" + item.id + "/download?" + new URLSearchParams({
+      thread: thread.id, bot: bot.id, version: item.versionId,
+    }));
+    expect(file.status()).toBe(200);
+    if (kind === "table") expect(await file.text()).toContain("320");
+    else expect((await file.body()).subarray(0, 2).toString()).toBe("PK");
+    await picture(page, kind === "table" ? "fixture-table" : "fixture-slides");
+    await page.getByRole("button", { name: "关闭内容" }).click();
+  }
 });
