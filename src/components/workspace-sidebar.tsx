@@ -14,7 +14,7 @@ import { WorkSummary } from "./chat/work-summary";
 
 export const threadHref = (id: string) => "/?thread=" + encodeURIComponent(id);
 export const botHref = (id: string) => "/?bot=" + encodeURIComponent(id);
-const threadRow = "relative pl-3 before:absolute before:inset-y-2 before:left-0 before:w-px before:rounded-full data-[active=true]:text-sidebar-primary data-[active=true]:before:bg-sidebar-primary max-md:h-11";
+const threadRow = "relative pl-3 before:absolute before:inset-y-2 before:left-0 before:w-px before:rounded-full data-[active=true]:text-sidebar-primary data-[active=true]:before:bg-sidebar-primary";
 
 export function WorkspaceSidebar({ actor, bots, channels, invites, active, activeChannel, activeBot,
   work, workError, onWorkReload, onWorkOpen,
@@ -63,7 +63,7 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
         </SidebarGroupAction>
         <SidebarMenu aria-label="协作频道">
           {channels.map(channel => <SidebarMenuItem key={channel.id}>
-            <SidebarMenuButton asChild isActive={activeChannel === channel.id || active === channel.threadId} className={threadRow}>
+            <SidebarMenuButton asChild isActive={activeChannel === channel.id || active === channel.threadId} className={threadRow + " max-md:h-11"}>
               <Link href={threadHref(channel.threadId)} aria-current={activeChannel === channel.id || active === channel.threadId ? "page" : undefined}
                 onNavigate={() => navigate("channel")}>
                 <HashIcon /><span className="min-w-0 flex-1 truncate">{channel.name}</span>
@@ -82,11 +82,11 @@ export function WorkspaceSidebar({ actor, bots, channels, invites, active, activ
             const uniqueDescription = bot.description && namesakes.filter(item => item.description === bot.description).length === 1;
             const context = namesakes.length > 1 ? (uniqueDescription ? bot.description : "同名 Bot " + (namesakes.indexOf(bot) + 1)) : undefined;
             return <SidebarMenuItem key={bot.id}>
-              <SidebarMenuButton asChild isActive={activeBot === bot.id} className={threadRow + " h-auto min-h-11 py-1.5"}>
+              <SidebarMenuButton asChild isActive={activeBot === bot.id} className={threadRow + " h-auto min-h-11 items-start py-2"}>
                 <Link href={botHref(bot.id)} title={context ? bot.name + " · " + context : bot.name}
                   aria-current={activeBot === bot.id ? "page" : undefined} onNavigate={() => navigate("bot")}>
                   <BotAvatar compact name={bot.name} url={bot.avatarUrl} />
-                  <span className="min-w-0 !overflow-visible !whitespace-normal">
+                  <span className="min-w-0 flex-1 !overflow-visible !whitespace-normal">
                     <span className="block wrap-anywhere">{bot.name}</span>
                     {context && <span className="block wrap-anywhere text-xs text-muted-foreground">{context}</span>}
                   </span>
