@@ -1,6 +1,5 @@
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { cn } from "cn";
+import { Markdown } from "@/components/markdown";
 import type { ArtifactContent } from "@/shared/contracts/artifacts";
 
 export function ArtifactContentView({ content, embedded = false }: {
@@ -11,10 +10,7 @@ export function ArtifactContentView({ content, embedded = false }: {
       embedded && "my-4 w-[calc(100%-2rem)] rounded-lg border bg-background text-sm @lg:my-5 @lg:w-[calc(100%-2.5rem)]")}
       data-embedded={embedded || undefined}
       aria-label="文档预览">
-      <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} disallowedElements={["img"]}
-        components={{ a: ({ children }) => <span className="underline decoration-dotted">{children}</span> }}>
-        {content.spec.markdown}
-      </ReactMarkdown>
+      <Markdown text={content.spec.markdown} document />
     </article>;
   }
   const { columns, rows } = content.spec;

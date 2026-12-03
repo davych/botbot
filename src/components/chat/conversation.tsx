@@ -4,12 +4,14 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { BotIcon, FilesIcon, HashIcon, ListTodoIcon, Settings2Icon, UserRoundIcon } from "lucide-react";
 import { ArtifactPane } from "@/components/artifacts/pane";
 import { Preview } from "@/components/artifacts/preview";
+import type { ReviewAction } from "@/components/artifacts/review-button";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { ChannelSettings, type ChannelBot } from "../channels";
 import { Memories } from "./memories";
 import { PreviewLink, ThreadDetails } from "./details";
+import type { ReviewDraft } from "./review-composer";
 import { Thread, type Active, type History } from "./thread";
 import type { ArtifactKind, Publication } from "@/shared/contracts/artifacts";
 import type { TaskOptions } from "@/shared/contracts/chat";
@@ -36,11 +38,13 @@ export function Conversation({ snapshot, actor, bindable, models, demo, heading,
   const [generation, setGeneration] = useState(0);
   const [modelChoice, setModelChoice] = useState<ModelChoice>();
   const [panel, setPanel] = useState<Panel>();
+  const [review, setReview] = useState<ReviewDraft>();
   const [docked, setDocked] = useState(false);
   const previewOpenings = useRef(0);
   const body = useRef<HTMLDivElement>(null);
   const catalogButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const reviewOpener = useRef<HTMLElement | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const channel = thread.kind === "channel";
   const defaultModelName = snapshot.defaultModelId === null && demo ? "确定性演示模型"
@@ -74,6 +78,22 @@ export function Conversation({ snapshot, actor, bindable, models, demo, heading,
     onReference(item);
     if (panel) closePanel(composer.current);
     else composer.current?.focus({ preventScroll: true });
+  }
+
+  const reviewAction: ReviewAction | undefined = channel ? { disabled: Boolean(review), open: (item, trigger) => {
+    if (review) return;
+    reviewOpener.current = trigger.closest("#thread-artifacts") ? catalogButton.current : trigger;
+    const clientId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    setPanel(undefined);
+    setReview({ item, clientId });
+  } } : undefined;
+
+  function closeReview(submitted: boolean) {
+    const trigger = reviewOpener.current;
+    setReview(undefined);
+    requestAnimationFrame(() => {
+      (submitted || !trigger?.isConnected ? composer.current : trigger)?.focus({ preventScroll: true });
+    });
   }
 
   return <>
@@ -133,19 +153,19 @@ export function Conversation({ snapshot, actor, bindable, models, demo, heading,
     <div ref={body} className="flex min-h-0 min-w-0 flex-1">
       <Thread key={generation} id={thread.id} history={history} active={active} actorId={actor.id} actorName={actor.name}
         botName={thread.name} bots={bots} channel={channel} models={models} defaultModelName={defaultModelName} modelChoice={modelChoice} onModelChoice={setModelChoice}
-        options={options} onSubmitted={onSubmitted} composer={composer}
+        options={options} onSubmitted={onSubmitted} composer={composer} review={review} reviewAction={reviewAction} onCloseReview={closeReview}
         reload={() => void onRefresh().catch(onReloadError)} onPreview={openPreview} onReference={reference} extras={extras} />
       {panel?.kind === "list" && <ArtifactPane docked={docked} title="产物" subtitle={thread.name}
         closeLabel="关闭产物" onClose={() => closePanel()} bodyLabel="产物列表">
         {artifacts.length ? <ul className="m-4 divide-y rounded-lg border bg-background text-sm">
-          {artifacts.map(item => <li key={item.id}><PreviewLink item={item} kind={item.kind} onPreview={openPreview} onReference={reference} /></li>)}
+          {artifacts.map(item => <li key={item.id}><PreviewLink item={item} kind={item.kind} onPreview={openPreview} onReference={reference} review={reviewAction} /></li>)}
         </ul> : <div className="px-5 py-8 text-sm">
           <p className="font-medium">此会话还没有产物。</p>
           <p className="mt-1.5 leading-relaxed text-muted-foreground">在消息中描述你需要的文档、表格或演示文稿。</p>
         </div>}
       </ArtifactPane>}
       {panel?.kind === "preview" && <Preview key={panel.opening} id={panel.item.id} initialVersion={panel.item.versionId}
-        pane={{ title: panel.item.title, docked, onClose: () => closePanel(), onReference: reference }} />}
+        pane={{ title: panel.item.title, docked, onClose: () => closePanel(), onReference: reference, review: reviewAction }} />}
     </div>
   </>;
 }

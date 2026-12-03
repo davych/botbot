@@ -1,6 +1,6 @@
 import { artifactFormats } from "@/shared/contracts/artifacts";
 import { uuid } from "@/shared/contracts/chat";
-import { csv, powerpoint } from "@/server/artifacts/export";
+import { csv, downloadDisposition, powerpoint } from "@/server/artifacts/export";
 import { actor, requireThread } from "@/server/dal";
 import { assetContent, preview } from "@/server/services/artifacts";
 import { handle } from "@/server/web";
@@ -14,11 +14,9 @@ export function GET(request: Request, { params }: { params: Promise<{ id: string
       : await powerpoint(view.spec, id => assetContent(who.id, id, request.signal));
     await requireThread(who.id, view.threadId);
     const format = artifactFormats[view.kind];
-    const title = view.title.toWellFormed().replace(/[\\\\/<>:"|?*\x00-\x1f\x7f]/g, "_").trim() || "artifact";
-    const filename = encodeURIComponent(title + "." + format.extension).replace(/['()*]/g, char => "%" + char.charCodeAt(0).toString(16));
     return new Response(typeof body === "string" ? body : new Uint8Array(body), { headers: {
       "Content-Type": format.mime,
-      "Content-Disposition": "attachment; filename=\"artifact." + format.extension + "\"; filename*=UTF-8''" + filename,
+      "Content-Disposition": downloadDisposition(view.title, view.version, format.extension),
       "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
     } });

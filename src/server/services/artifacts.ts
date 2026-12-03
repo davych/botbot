@@ -134,7 +134,7 @@ export async function preview(actorId: string, id: string, versionId?: string) {
   if (ids.sort().join(",") !== refs.map(row => row.id).sort().join(",")) throw new Error("Asset manifest does not match spec");
   await requireThread(actorId, artifact.threadId);
   return { ...content, id, threadId: artifact.threadId, title: content.spec.title,
-    currentId: artifact.currentId, versionId: current.id, versions, download: artifactFormats[content.kind] };
+    currentId: artifact.currentId, versionId: current.id, version: current.version, versions, download: artifactFormats[content.kind] };
 }
 
 export async function revisionBase(actorId: string, threadId: string, versionId: string) {

@@ -9,6 +9,22 @@ const palettes = {
   sand: { background: "F8EDDF", text: "3B2923", accent: "84543D" },
 };
 
+export function downloadDisposition(title: string, version: number, extension: string) {
+  const suffix = ` - 第 ${version} 版.${extension}`;
+  const limit = 255 - Buffer.byteLength(suffix);
+  const cleaned = title.toWellFormed().replace(/[\\/<>:"|?*\x00-\x1f\x7f]/g, "_").trim();
+  let name = "";
+  let bytes = 0;
+  for (const character of cleaned) {
+    bytes += Buffer.byteLength(character);
+    if (bytes > limit) break;
+    name += character;
+  }
+  const filename = encodeURIComponent((name.trimEnd() || "artifact") + suffix)
+    .replace(/['()*]/g, character => "%" + character.charCodeAt(0).toString(16).toUpperCase());
+  return `attachment; filename="artifact - v${version}.${extension}"; filename*=UTF-8''${filename}`;
+}
+
 export function csv(spec: Extract<ArtifactContent, { kind: "table" }>["spec"]) {
   function quote(value: string | number | null) {
     const literal = typeof value === "string" && /^[\s\p{Cf}\p{Cc}]*(?:[=+\-@＝＋－＠]|\t|\r|\n)/u.test(value)

@@ -12,10 +12,11 @@ import { SlideRenderer } from "./slide-renderer";
 import { ArtifactContentView } from "./content";
 import { artifactHref, artifactTypes } from "./links";
 import { ArtifactPane } from "./pane";
+import { ReviewButton, type ReviewAction } from "./review-button";
 import type { ArtifactContent, Publication } from "@/shared/contracts/artifacts";
 
 type Preview = ArtifactContent & {
-  id: string; threadId: string; title: string; versionId: string; currentId: string;
+  id: string; threadId: string; title: string; versionId: string; version: number; currentId: string;
   versions: { id: string; version: number }[];
   download: { extension: string; label: string };
 };
@@ -23,7 +24,7 @@ const loadError = "加载预览失败，请重试。";
 
 export function Preview({ id, initialVersion, pane }: {
   id: string; initialVersion?: string;
-  pane?: { title: string; docked: boolean; onClose: () => void; onReference: (item: Publication) => void };
+  pane?: { title: string; docked: boolean; onClose: () => void; onReference: (item: Publication) => void; review?: ReviewAction };
 }) {
   const [data, setData] = useState<Preview>();
   const [version, setVersion] = useState(initialVersion);
@@ -62,6 +63,7 @@ export function Preview({ id, initialVersion, pane }: {
 
   const title = data?.title ?? pane?.title ?? "产物预览";
   const ready = data && !loading && !error;
+  const publication = ready ? { id, title, versionId: data.versionId, version: data.version } : undefined;
   const controls = data && <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
     <Label className="shrink-0 gap-1.5 sm:gap-2">版本<NativeSelect className="max-sm:h-11 max-sm:pl-2" value={version ?? data.versionId} onChange={event => {
       setError("");
@@ -70,12 +72,10 @@ export function Preview({ id, initialVersion, pane }: {
     }}>
       {data.versions.map(item => <option value={item.id} key={item.id}>第 {item.version} 版{item.id === data.currentId ? "（当前）" : ""}</option>)}
     </NativeSelect></Label>
-    {ready && <div className="ml-auto flex items-center gap-1">
+    {publication && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+      {pane?.review && <ReviewButton item={publication} action={pane.review} />}
       {pane && <Button type="button" size="icon" variant="ghost" className="max-sm:size-11" aria-label="引用预览版本" title="引用预览版本"
-        onClick={() => {
-          const selectedVersion = data.versions.find(item => item.id === data.versionId);
-          if (selectedVersion) pane.onReference({ id, title, versionId: data.versionId, version: selectedVersion.version });
-        }}><QuoteIcon /></Button>}
+        onClick={() => pane.onReference(publication)}><QuoteIcon /></Button>}
       <Button asChild variant="outline" size="sm" className="max-sm:min-h-11">
         <a href={"/api/artifacts/" + id + "/download?version=" + data.versionId} aria-label={`下载 ${data.download.label}`}>
           <DownloadIcon />下载<span className={pane ? "hidden sm:inline" : undefined}>{data.download.label}</span>

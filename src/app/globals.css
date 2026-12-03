@@ -111,13 +111,26 @@
 .artifact-document h1 { @apply text-2xl; }
 .artifact-document h2 { @apply text-xl; }
 .artifact-document :is(p, pre, blockquote, table, ol, ul) { @apply my-3; }
-.artifact-document ul { @apply list-disc pl-6; }
-.artifact-document ol { @apply list-decimal pl-6; }
-.artifact-document pre { @apply overflow-x-auto rounded-md bg-muted p-3 text-sm; }
-.artifact-document blockquote { @apply border-l pl-3 text-muted-foreground; }
+:is(.artifact-document, .message-markdown) ul { @apply list-disc pl-6; }
+:is(.artifact-document, .message-markdown) ol { @apply list-decimal pl-6; }
+:is(.artifact-document, .message-markdown) pre { @apply overflow-x-auto rounded-md bg-muted p-3; }
+:is(.artifact-document, .message-markdown) blockquote { @apply border-l pl-3 text-muted-foreground; }
+.artifact-document pre { @apply text-sm; }
 .artifact-document :is(td, th) { @apply border px-2 py-1; }
 .artifact-document[data-embedded] > :first-child { @apply mt-0; }
 .artifact-document[data-embedded] > :last-child { @apply mb-0; }
+
+.message-markdown > * + * { @apply mt-2; }
+.message-markdown :is(h1, h2, h3, h4, h5, h6) { @apply mb-1 font-semibold; }
+.message-markdown :is(h1, h2) { @apply text-base; }
+.message-markdown :is(h1, h2, h3, h4, h5, h6):not(:first-child) { @apply mt-4; }
+.message-markdown p { @apply whitespace-pre-line; }
+.message-markdown li + li { @apply mt-1; }
+.message-markdown pre { @apply text-xs whitespace-pre; }
+.message-markdown :not(pre) > code { @apply rounded-sm bg-muted px-1; }
+.message-markdown th { @apply bg-muted font-semibold; }
+.message-markdown :is(td, th) { @apply min-w-24 max-w-64 border-b px-3 py-1.5 align-top; }
+.message-markdown tbody tr:last-child td { @apply border-b-0; }
 
 @media (prefers-reduced-motion: reduce) {
   [data-slot="sheet-content"], [data-slot="sheet-overlay"], [data-slot="sidebar-container"], [data-slot="sidebar-gap"] {

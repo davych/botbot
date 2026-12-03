@@ -4,6 +4,7 @@ import { expectations } from "./slides";
 export const uuid = z.uuid();
 export const taskOptions = z.object({
   baseVersionId: uuid.optional(),
+  reviewVersionId: uuid.optional(),
   artifact: z.literal("slide_deck").optional(),
   requirements: expectations.optional(),
   assetIds: z.array(uuid).max(8).optional(),

@@ -5,6 +5,7 @@ import { Observable } from "rxjs";
 import type { ProviderSelection, TaskOptions } from "@/shared/contracts/chat";
 
 type Activity = { id: string; state: string };
+type ReviewSubmission = { versionId: string; botId: string; clientId: string };
 
 class ClientError extends Error {}
 const retryDelay = (times: number) => new Promise(resolve => setTimeout(resolve, Math.min(times * 400, 2200)));
@@ -40,8 +41,8 @@ export class PlatformAgUiAgent extends AbstractAgent {
   onActivity: ((activity: Activity | undefined) => void) | undefined;
   onConnection: ((reconnecting: boolean) => void) | undefined;
   onSettled: (() => void) | undefined;
-  onSubmitted: ((botIds: string[]) => void) | undefined;
-  onRejected: ((text: string, reason: string) => void) | undefined;
+  onSubmitted: ((botIds: string[], review?: ReviewSubmission) => void) | undefined;
+  onRejected: ((text: string, reason: string, review?: ReviewSubmission) => void) | undefined;
 
   run(input: RunAgentInput) { return this.subscribeToTask(input, true); }
   protected connect(input: RunAgentInput) { return this.subscribeToTask(input, false); }
@@ -57,9 +58,11 @@ export class PlatformAgUiAgent extends AbstractAgent {
   private async send(input: RunAgentInput, signal: AbortSignal): Promise<Activity | undefined> {
     const last = input.messages.at(-1);
     const text = last?.role === "user" && typeof last.content === "string" ? last.content : "";
-    const submission = this.submission?.(text);
+    const review = input.forwardedProps?.runConfig?.review as ReviewSubmission | undefined;
+    const submission = review ? { options: { reviewVersionId: review.versionId }, botIds: [review.botId] } : this.submission?.(text);
     const prefix = submission?.mentions?.filter(mention => !text.includes(mention)).join(" ");
-    const messages = last?.role === "user" && prefix ? [{ ...last, content: prefix + " " + text }] : input.messages.slice(-1);
+    const messages = last?.role === "user" ? [{ ...last, id: review?.clientId ?? last.id, content: prefix ? prefix + " " + text : text }]
+      : input.messages.slice(-1);
     const body = JSON.stringify({ ...input, messages, forwardedProps: {
       options: submission?.options, botIds: submission?.botIds, providerSelection: submission?.providerSelection,
     } });
@@ -70,10 +73,10 @@ export class PlatformAgUiAgent extends AbstractAgent {
           body, signal, cache: "no-store",
         });
         const result = await response.json();
-        if (response.ok) { this.onSubmitted?.(submission?.botIds ?? []); return result.tasks[0]; }
+        if (response.ok) { this.onSubmitted?.(submission?.botIds ?? [], review); return result.tasks[0]; }
         if (response.status < 500) {
           const reason = result.error ?? "消息发送失败。";
-          this.onRejected?.(text, reason);
+          this.onRejected?.(text, reason, review);
           throw new ClientError(reason);
         }
       } catch (error) {

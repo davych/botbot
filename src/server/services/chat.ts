@@ -29,15 +29,21 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       const previousTasks = await tx.select().from(tasks).where(eq(tasks.messageId, previous.id));
       return { message: previous, tasks: previousTasks };
     }
+    const channelId = thread.channelId;
+    const { baseVersionId, reviewVersionId, artifact, requirements, assetIds } = input.options ?? {};
+    if (reviewVersionId && (!channelId || input.botIds?.length !== 1 || baseVersionId || artifact || requirements || assetIds?.length)) {
+      throw new HttpError(400, "请选择一个频道 Bot 审阅指定的产物版本。");
+    }
     const queued = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.threadId, input.threadId), inArray(tasks.state, openStates))).limit(20);
+    if (reviewVersionId && queued.length) throw new HttpError(409, "请等待当前任务结束后再发送审阅。");
     if (queued.length === 20) throw new HttpError(429, "会话排队任务已满，请等待已有任务完成。");
-    const baseVersionId = input.options?.baseVersionId;
-    const [base] = baseVersionId ? await tx.select({ currentId: artifacts.currentId }).from(artifactVersions)
+    const referenceId = reviewVersionId ?? baseVersionId;
+    const [reference] = referenceId ? await tx.select({ currentId: artifacts.currentId }).from(artifactVersions)
       .innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
-      .where(and(eq(artifactVersions.id, baseVersionId), eq(artifacts.threadId, input.threadId))) : [];
-    if (baseVersionId && !base?.currentId) throw new HttpError(404, "找不到当前会话的基准版本。");
-    const channelId = thread.channelId;
+      .where(and(eq(artifactVersions.id, referenceId), eq(artifacts.threadId, input.threadId))) : [];
+    if (baseVersionId && !reference?.currentId) throw new HttpError(404, "找不到当前会话的基准版本。");
+    if (reviewVersionId && !reference) throw new HttpError(404, "找不到当前频道的产物版本。");
     const selected = channelId ? await Promise.all([...new Set(input.botIds ?? [])].map(id => channelBot(tx, channelId, id)))
       : [thread.botId ? await privateBot(tx, who.id, thread.botId) : null];
     const choice = input.providerSelection;
@@ -56,7 +62,8 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       const [task] = await tx.insert(tasks).values({
         threadId: input.threadId, messageId: message.id, actorId: who.id,
         botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,
-        providerVersionId: model?.providerVersion.id, options: { ...input.options, ...(base?.currentId ? { baseCurrentId: base.currentId } : {}) },
+        providerVersionId: model?.providerVersion.id,
+        options: { ...input.options, ...(baseVersionId && reference?.currentId ? { baseCurrentId: reference.currentId } : {}) },
       }).returning();
       const remote = await pinConnections(tx, task, channelId);
       if (remote && model && !model.modelVersion.capabilities.tools) throw new HttpError(409, "所选模型缺少 MCP 工具调用能力。");

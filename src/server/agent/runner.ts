@@ -155,7 +155,8 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   const demo = !configured && process.env.BOTBOT_DEMO === "true";
   if (!configured && !demo) throw new HttpError(409, "请在 Bot 中配置模型。");
   const remote = await remoteTools(task);
-  const canCreate = demo || configured?.capabilities.tools === true;
+  const review = Boolean(task.options.reviewVersionId);
+  const canCreate = !review && (demo || configured?.capabilities.tools === true);
   const available = await toolsFor(task, demo, remote, canCreate);
   const toolTokens = tokens(Object.keys(available)) + remote.reduce((sum, entry) => sum + tokens(entry.inputSchema), 0);
   const contextWindow = configured?.capabilities.contextWindow ?? 32_768;
@@ -177,10 +178,10 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   for (let step = 0; step < maxSteps; step++) {
     signal.throwIfAborted();
     await requireTaskAccess(task);
-    const fixtureTool = demo && step === 0 && source.body.startsWith("/fixture-mcp ")
+    const fixtureTool = demo && !review && step === 0 && source.body.startsWith("/fixture-mcp ")
       ? remote.find(item => source.body.slice(13).trim() === item.name) : undefined;
     const fixtureCall = fixtureTool ? { name: fixtureTool.alias, input: {} }
-      : demo && step === 0 && !source.body.startsWith("/fixture-interrupt")
+      : demo && !review && step === 0 && !source.body.startsWith("/fixture-interrupt")
         ? demoArtifact(source.body, materials.map(item => item.id), base)
           ?? { name: "record_task_note", input: { note: source.body.slice(0, 1200) } } : undefined;
     const model = configured?.model ?? demoModel(fixtureCall ? [] : fixtureSections(source.body), {
