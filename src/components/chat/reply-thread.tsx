@@ -21,6 +21,7 @@ import { MessageSearch } from "./message-search";
 type Props = {
   id: string; mainId: string; channelId: string; channelName: string; actor: { id: string; name: string };
   models: ChatModel[]; unavailableModels: UnavailableModel[]; demo: boolean;
+  expanded?: boolean;
   focusMessage?: string; focusRequest?: number; onViewLatest: () => void;
   onOpenMessage: (threadId: string, messageId: string, mainThreadId?: string) => void;
   onClose: () => void; onRefresh: () => Promise<void>;
@@ -28,7 +29,7 @@ type Props = {
   onReview: () => void;
 };
 
-export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose, focusMessage, focusRequest, onOpenMessage, ...props }: Props) {
+export function ReplyThread({ id, mainId, channelId, channelName, actor, expanded, onClose, focusMessage, focusRequest, onOpenMessage, ...props }: Props) {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [error, setError] = useState("");
   const [live, setLive] = useState<ChannelMessage[]>([]);
@@ -115,7 +116,8 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose
     !snapshot.focus && !snapshot.variants?.length && !durable.has(row.id))].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)) };
   const participants = snapshot ? new Map(snapshot.history.map(row => [row.authorId ?? row.authorBotId ?? row.authorName, row.authorName])) : undefined;
 
-  return <section aria-labelledby="reply-thread-heading" className="flex min-h-0 w-full shrink-0 flex-col bg-background lg:w-[23rem] lg:border-l 2xl:w-[29rem]"
+  return <section aria-labelledby="reply-thread-heading" className={`flex min-h-0 min-w-0 flex-col bg-background ${expanded
+    ? "flex-1" : "w-full shrink-0 lg:w-[23rem] lg:border-l 2xl:w-[29rem]"}`}
     data-rtc-open={realtime.state.open} data-rtc-sent={realtime.state.sent} data-rtc-received={realtime.state.received}>
     <header className="flex min-h-16 shrink-0 items-center justify-between gap-3 border-b px-4 py-2">
       <div className="min-w-0">

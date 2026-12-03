@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
-import { adminContext, configureStorage, register } from "./fixtures";
+import { adminContext, configureStorage, fillMention, register } from "./fixtures";
 
 async function send(page: Page, text: string) {
   await page.getByRole("textbox", { name: "消息", exact: true }).fill(text);
@@ -205,4 +205,84 @@ test("one composer makes three typed artifacts with working version-specific dow
     await expect(denied.getByRole("alert").filter({ hasText: "无法访问该预览版本。" })).toBeVisible();
     await expect(denied.getByRole("link", { name: /^下载/ })).toHaveCount(0);
   } finally { await stranger.close(); }
+});
+
+test("a channel reply stays readable and editable beside its artifact", async ({ page, browser, context }) => {
+  await page.setViewportSize({ width: 1440, height: 901 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const admin = await adminContext(browser);
+  try { await configureStorage(admin.request, "回复产物并排回归", "reply-preview/" + randomUUID()); }
+  finally { await admin.close(); }
+  await register(context.request, "回复阅读验收");
+  const channel = await (await context.request.post("/api/channels", { data: { name: "回复与活动通知" } })).json();
+  const bot = await (await context.request.post("/api/bots", { data: { name: "回复通知助手" } })).json();
+  const binding = await context.request.post("/api/channels/" + channel.id, { data: { action: "bind", botId: bot.id } });
+  expect(binding.status()).toBe(200);
+  await page.goto("/?thread=" + channel.threadId);
+  await fillMention(page, "回复通知助手", "写一份周六 14:00 在社区教室集合的活动通知。");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await page.locator("[data-reply-id]").click();
+  const reply = page.getByRole("region", { name: "回复线程", exact: true });
+  const viewport = reply.getByRole("region", { name: "回复线程消息", exact: true });
+  const composer = reply.getByRole("textbox", { name: "消息", exact: true });
+  const open = reply.getByRole("link", { name: /^预览 活动通知/ });
+  await expect(open).toBeVisible({ timeout: 30_000 });
+  const thread = new URL(page.url()).searchParams.get("reply");
+  for (let index = 1; index <= 10; index++) {
+    const response = await context.request.post(`/api/threads/${thread}/messages`, { data: {
+      clientId: randomUUID(), text: `历史条目 ${index}。` + "后续需要核对场地和人员，记录当前会话的阅读位置。".repeat(10),
+    } });
+    expect(response.ok()).toBe(true);
+  }
+  await page.reload();
+  await composer.fill("保留原来的回复草稿");
+  const readingPosition = () => viewport.evaluate(view => {
+    const top = view.getBoundingClientRect().top;
+    const first = [...view.querySelectorAll<HTMLElement>("[data-message-id]")].find(node => node.getBoundingClientRect().bottom > top);
+    if (!first) throw new Error("No visible message to use as the reading anchor");
+    return { id: first.dataset.messageId, offset: first.getBoundingClientRect().top - top, scrollTop: view.scrollTop };
+  });
+  await viewport.focus();
+  await page.keyboard.press("Home");
+  await expect.poll(async () => (await readingPosition()).scrollTop).toBeLessThanOrEqual(1);
+  await viewport.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(async () => (await readingPosition()).scrollTop).toBeGreaterThan(50);
+  const before = await readingPosition();
+  await expect(open).toBeInViewport();
+  await open.press("Enter");
+  const preview = page.getByRole("complementary", { name: "活动通知", exact: true });
+  await expect(preview.getByRole("heading", { name: "活动通知", exact: true })).toBeFocused();
+  await expect(preview.getByRole("article", { name: "文档预览", exact: true })).toContainText("周六 14:00");
+  await expect(composer).toBeEditable();
+  await expect(composer).toHaveValue("保留原来的回复草稿");
+  await expect.poll(async () => (await readingPosition()).id).toBe(before.id);
+  await expect.poll(async () => Math.abs((await readingPosition()).offset - before.offset)).toBeLessThanOrEqual(2);
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect.poll(async () => Math.abs((await readingPosition()).offset - before.offset)).toBeLessThanOrEqual(2);
+  await expect(composer).toHaveValue("保留原来的回复草稿");
+
+  await open.press("Enter");
+  await expect(preview).toBeVisible();
+  await composer.fill("并排阅读时发出的回复");
+  await reply.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(reply.getByText("并排阅读时发出的回复", { exact: true })).toBeVisible();
+  await expect(preview).toBeVisible();
+  await preview.getByRole("button", { name: "关闭预览", exact: true }).click();
+  await expect(open).toBeFocused();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await composer.fill("窄屏回复草稿");
+  await open.scrollIntoViewIfNeeded();
+  const mobileBefore = await readingPosition();
+  await open.press("Enter");
+  const sheet = page.getByRole("dialog", { name: "活动通知", exact: true });
+  await expect(sheet).toBeVisible();
+  expect((await sheet.boundingBox())?.width).toBe(390);
+  await sheet.getByRole("button", { name: "返回会话", exact: true }).click();
+  await expect(open).toBeFocused();
+  await expect(composer).toHaveValue("窄屏回复草稿");
+  await expect.poll(async () => (await readingPosition()).id).toBe(mobileBefore.id);
+  await expect.poll(async () => Math.abs((await readingPosition()).offset - mobileBefore.offset)).toBeLessThanOrEqual(2);
 });

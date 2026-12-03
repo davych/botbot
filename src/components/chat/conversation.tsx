@@ -44,7 +44,7 @@ export type ConversationSnapshot = {
 };
 
 type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: number;
-  replyReference?: (item: Publication) => void; replyReview?: ReviewAction };
+  replyId?: string; replyReference?: (item: Publication) => void; replyReview?: ReviewAction };
 
 export function Conversation({ snapshot, actor, canManageChannel, bindable, models, unavailableModels, demo, heading, sidebarTrigger, notice,
   channelName, replyId, replyFocus, messageFocus, focusRequest, onOpenReply, onCloseReply, onOpenMessage, onViewLatest,
@@ -82,6 +82,10 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   const online = realtime?.state.online ?? [];
   const Icon = channel ? HashIcon : BotIcon;
   const settingsLabel = channel ? "频道设置" : "个人记忆";
+  const previewReplyId = panel?.kind === "preview" ? panel.replyId : undefined;
+  if (previewReplyId && previewReplyId !== replyId) setPanel(undefined);
+  const replyPreview = Boolean(previewReplyId && previewReplyId === replyId);
+  const dockedReply = docked && replyPreview;
   const compactHeader = Boolean(replyId || (panel && docked));
   const pendingApproval = active.find(task => task.state === "waiting_approval" && task.actorId === actor.id);
 
@@ -111,9 +115,10 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     (trigger ?? composer.current)?.focus({ preventScroll: true });
   }, [replyId]);
 
-  function rememberReadingPosition() {
-    const view = body.current?.querySelector<HTMLElement>('[aria-label="会话消息"]');
-    if (!view || !docked || replyId || view.scrollHeight - view.clientHeight - view.scrollTop < 40) return;
+  function rememberReadingPosition(inReply = false) {
+    if (!docked || (replyId && !inReply)) return;
+    const view = body.current?.querySelector<HTMLElement>(inReply ? '[aria-label="回复线程消息"]' : '[aria-label="会话消息"]');
+    if (!view?.clientHeight || view.scrollHeight - view.clientHeight - view.scrollTop < 40) return;
     const top = view.getBoundingClientRect().top;
     const item = [...view.querySelectorAll<HTMLElement>("[data-message-id]")].find(node => node.getBoundingClientRect().bottom > top);
     if (item?.dataset.messageId) savedAnchor.current = { view, id: item.dataset.messageId, offset: item.getBoundingClientRect().top - top };
@@ -124,21 +129,31 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     if (!saved) return;
     savedAnchor.current = null;
     const element = saved.view.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(saved.id)}"]`);
-    if (element) saved.view.scrollTop += element.getBoundingClientRect().top - saved.view.getBoundingClientRect().top - saved.offset;
+    if (element && saved.view.clientHeight) {
+      const offset = Math.max(1 - element.offsetHeight, saved.offset);
+      saved.view.scrollTop += element.getBoundingClientRect().top - saved.view.getBoundingClientRect().top - offset;
+    }
   }, [panel]);
 
   function closePanel(focus = opener.current) {
-    rememberReadingPosition();
+    rememberReadingPosition(replyPreview);
     setPanel(undefined);
     requestAnimationFrame(() => {
-      (focus?.isConnected ? focus : catalogButton.current)?.focus({ preventScroll: true });
+      const fallback = replyPreview ? body.current?.querySelector<HTMLElement>('[aria-label="回复线程消息"]') : catalogButton.current;
+      (focus?.isConnected ? focus : fallback)?.focus({ preventScroll: true });
     });
   }
 
   function openPreview(item: Publication, trigger: HTMLAnchorElement | null, replyReference?: (item: Publication) => void, replyReview?: ReviewAction) {
-    rememberReadingPosition();
+    const sourceReply = replyReference ? replyId : undefined;
+    rememberReadingPosition(Boolean(sourceReply));
     opener.current = trigger?.closest("#thread-artifacts") ? catalogButton.current : trigger;
-    setPanel({ kind: "preview", item, opening: ++previewOpenings.current, replyReference, replyReview });
+    setPanel({ kind: "preview", item, opening: ++previewOpenings.current, replyId: sourceReply, replyReference, replyReview });
+  }
+
+  function dismissReplyPreview() {
+    if (dockedReply) rememberReadingPosition(true);
+    setPanel(undefined);
   }
 
   function reference(item: Publication) {
@@ -148,7 +163,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   }
 
   function openSource(threadId: string, messageId: string) {
-    rememberReadingPosition();
+    rememberReadingPosition(replyPreview);
     setPanel(undefined);
     onOpenMessage(threadId, messageId, main ? thread.id : undefined);
   }
@@ -170,7 +185,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   }
 
   return <div ref={body} data-chat-draft={draftChat || undefined} className="flex min-h-0 min-w-0 flex-1">
-    <div className={`${replyId ? "hidden lg:flex" : "flex"} min-h-0 min-w-0 flex-1 flex-col`}>
+    <div className={`${dockedReply ? "hidden" : replyId ? "hidden lg:flex" : "flex"} min-h-0 min-w-0 flex-1 flex-col`}>
     <header className={`grid min-h-16 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1 border-b px-2 py-2 sm:gap-x-2 sm:px-4 ${compactHeader ? "" : "lg:flex"}`}>
       <SidebarTrigger ref={sidebarTrigger} className="size-11 md:size-9" aria-label="切换会话侧栏" />
       <div className="mr-auto flex min-w-0 flex-1 items-center gap-2.5">
@@ -284,21 +299,22 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
           void Promise.all([onRefreshBindable(), onRefresh()]).catch(onReloadError);
         }} onPreview={openPreview} onReference={reference} onSource={openSource} />
     </div>
-    {thread.channelId && replyId && <ReplyThread key={replyId} id={replyId} channelId={thread.channelId} mainId={thread.id}
+    {thread.channelId && replyId && <ReplyThread key={replyId} id={replyId} channelId={thread.channelId} mainId={thread.id} expanded={dockedReply}
       focusMessage={replyFocus} focusRequest={focusRequest} onViewLatest={onViewLatest} onOpenMessage={onOpenMessage}
       channelName={title} actor={actor} models={models} unavailableModels={unavailableModels} demo={demo}
       onClose={() => {
+        if (replyPreview) setPanel(undefined);
         closingReply.current = replyId;
         onCloseReply();
-      }} onRefresh={onRefresh} onPreview={openPreview} onReview={() => setPanel(undefined)} />}
+      }} onRefresh={onRefresh} onPreview={openPreview} onReview={dismissReplyPreview} />}
       {panel?.kind === "list" && <ArtifactPane docked={docked && !replyId} title="产物" subtitle={thread.name}
         closeLabel="关闭产物" onClose={() => closePanel()} bodyLabel="产物列表">
         <ArtifactCatalog items={artifacts} onPreview={openPreview} onReference={reference} review={reviewAction}
           onSource={openSource} />
       </ArtifactPane>}
       {panel?.kind === "preview" && <Preview key={panel.opening} id={panel.item.id} initialVersion={panel.item.versionId}
-        pane={{ title: panel.item.title, docked: docked && !replyId, onClose: () => closePanel(),
-          onReference: panel.replyReference ? item => { setPanel(undefined); panel.replyReference?.(item); } : reference,
+        pane={{ title: panel.item.title, docked: docked && (!replyId || replyPreview), onClose: () => closePanel(),
+          onReference: panel.replyReference ? item => { dismissReplyPreview(); panel.replyReference?.(item); } : reference,
           onSource: openSource,
           review: panel.replyReview ?? reviewAction }} />}
   </div>;
