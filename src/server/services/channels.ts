@@ -41,8 +41,9 @@ export async function channelThread(id: string, database: typeof db | Transactio
 }
 
 export async function channelDirectory(channelId: string, database: typeof db | Transaction = db) {
-  return database.select({ id: bots.id, name: bots.name, kind: bots.kind }).from(channelBots)
-    .innerJoin(bots, eq(channelBots.botId, bots.id)).where(and(eq(channelBots.channelId, channelId), eq(bots.enabled, true),
+  return database.select({ id: bots.id, name: bots.name, kind: bots.kind, modelId: botVersions.modelId }).from(channelBots)
+    .innerJoin(bots, eq(channelBots.botId, bots.id)).innerJoin(botVersions, eq(bots.currentId, botVersions.id))
+    .where(and(eq(channelBots.channelId, channelId), eq(bots.enabled, true),
       or(eq(bots.kind, "private"), eq(bots.published, true)))).orderBy(bots.name);
 }
 

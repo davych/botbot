@@ -14,6 +14,7 @@ export function POST(request: Request) {
     const data = await submit(who, sendMessageInput.parse({
       threadId: input.threadId, clientId: message.id, text: message.content, options: input.forwardedProps?.options,
       botIds: input.forwardedProps?.botIds, providerSelection: input.forwardedProps?.providerSelection,
+      modelRoutes: input.forwardedProps?.modelRoutes,
     }));
     const { tasks } = data;
     if (request.headers.get("accept") === "application/json" || tasks.length === 0) return json(data, 202);

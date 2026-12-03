@@ -5,7 +5,7 @@ import { auditEvents, modelProfiles, modelVersions, providerConnections, provide
 import { HttpError, type Actor } from "../dal";
 import { requireAdmin } from "../storage/config";
 import { readSecret, saveSecret } from "../secrets";
-import { modelInput, providerInput, type ModelChoice } from "@/shared/contracts/config";
+import { modelInput, providerInput, type ChatModel, type UnavailableModel } from "@/shared/contracts/config";
 import { validateEndpoint } from "./network";
 
 export async function putProvider(who: Actor, input: z.infer<typeof providerInput>) {
@@ -78,17 +78,31 @@ export function modelList() {
 const enabledModels = and(eq(modelProfiles.enabled, true), eq(providerConnections.enabled, true));
 const chatCapabilities = sql`${modelVersions.capabilities}->>'text' = 'true' and ${modelVersions.capabilities}->>'stream' = 'true'`;
 
-export async function modelChoices(): Promise<ModelChoice[]> {
-  return db.select({ id: modelProfiles.id, name: modelProfiles.name, providerId: providerConnections.id, provider: providerConnections.name })
-    .from(modelProfiles).innerJoin(modelVersions, eq(modelVersions.id, modelProfiles.currentId))
+export async function modelCatalog() {
+  const rows = await db.select({ id: modelProfiles.id, name: modelProfiles.name, providerId: providerConnections.id, provider: providerConnections.name,
+    modelVersionId: modelVersions.id, providerVersionId: providerVersions.id, capabilities: modelVersions.capabilities,
+    enabled: modelProfiles.enabled, providerEnabled: providerConnections.enabled,
+  }).from(modelProfiles).leftJoin(modelVersions, eq(modelVersions.id, modelProfiles.currentId))
     .innerJoin(providerConnections, eq(providerConnections.id, modelProfiles.providerId))
-    .innerJoin(providerVersions, eq(providerVersions.id, providerConnections.currentId))
-    .where(and(enabledModels, chatCapabilities)).orderBy(asc(providerConnections.name), asc(modelProfiles.name), asc(modelProfiles.id));
+    .leftJoin(providerVersions, eq(providerVersions.id, providerConnections.currentId))
+    .orderBy(asc(providerConnections.name), asc(modelProfiles.name), asc(modelProfiles.id));
+  const models: ChatModel[] = [];
+  const unavailableModels: UnavailableModel[] = [];
+  for (const { capabilities, enabled, providerEnabled, modelVersionId, providerVersionId, ...choice } of rows) {
+    const { id, name } = choice;
+    if (!enabled) unavailableModels.push({ id, name, reason: "model_disabled" });
+    else if (!providerEnabled) unavailableModels.push({ id, name, reason: "provider_disabled" });
+    else if (!modelVersionId || !providerVersionId || !capabilities) unavailableModels.push({ id, name, reason: "unconfigured" });
+    else if (!capabilities.text || !capabilities.stream) unavailableModels.push({ id, name, reason: "chat_unsupported" });
+    else models.push({ ...choice, modelVersionId, providerVersionId, image: capabilities.image === true });
+  }
+  return { models, unavailableModels };
 }
 
 export async function resolveModel(profileId: string, database: typeof db | Transaction = db, providerId?: string) {
   const [result] = await database.select({
     modelVersion: modelVersions, providerVersion: providerVersions, kind: providerConnections.kind,
+    modelName: modelProfiles.name, providerName: providerConnections.name,
   }).from(modelProfiles).innerJoin(modelVersions, eq(modelVersions.id, modelProfiles.currentId))
     .innerJoin(providerConnections, eq(providerConnections.id, modelProfiles.providerId))
     .innerJoin(providerVersions, eq(providerVersions.id, providerConnections.currentId))

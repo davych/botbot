@@ -5,7 +5,7 @@ import { afterAll, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool } from "@/server/db";
 import { tasks, threads, user } from "@/server/db/schema";
-import { modelChoices, providerList, putModel, putProvider } from "@/server/providers/config";
+import { modelCatalog, providerList, putModel, putProvider } from "@/server/providers/config";
 import { validateEndpoint } from "@/server/providers/network";
 import { probeModel } from "@/server/providers/model";
 import { botInput, modelInput, providerInput } from "@/shared/contracts/config";
@@ -87,7 +87,7 @@ test("direct OpenAI and DeepSeek SDKs sign and parse their own HTTP stream and r
   const admin = { id, name: "Fixture", role: "admin" as const };
   try {
     await db.insert(user).values({ id, name: admin.name, email: id + "@example.test", role: "admin" });
-    const profiles: { id: string; connection: { id: string } }[] = [];
+    const profiles: { id: string; versionId: string; connection: { id: string; versionId: string } }[] = [];
     for (const kind of ["openai", "deepseek"] as const) {
       const connection = await putProvider(admin, providerInput.parse({ kind, name: kind, apiKey: "fixture-" + kind, endpoint: origin + "/" + kind }));
       const model = await putModel(admin, modelInput.parse({ name: kind, providerId: connection.id, modelId: kind + "-stream-fixture", capabilities: { tools: true } }));
@@ -101,8 +101,9 @@ test("direct OpenAI and DeepSeek SDKs sign and parse their own HTTP stream and r
     const publicList = JSON.stringify(await providerList(admin));
     expect(publicList).not.toContain("fixture-openai");
     expect(publicList).not.toContain("fixture-deepseek");
-    expect((await modelChoices()).find(choice => choice.id === profiles[1].id)).toEqual({
+    expect((await modelCatalog()).models.find(choice => choice.id === profiles[1].id)).toMatchObject({
       id: profiles[1].id, name: "deepseek", providerId: profiles[1].connection.id, provider: "deepseek",
+      image: false, modelVersionId: profiles[1].versionId, providerVersionId: profiles[1].connection.versionId,
     });
     const props = { name: "Switch Fixture", description: "Reply with OK" };
     const bot = await saveBot(admin, botInput.parse({ ...props, modelId: profiles[0].id }));

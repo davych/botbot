@@ -1,0 +1,41 @@
+{
+  "skills": {
+    "elements": {
+      "commit": "53b2631fa16d2904e10d7cb9382bda4bec04649e",
+      "computedHash": "79b4f6c0c61ebb00be61a485c9c3ac49e08facde92547817b9e2e55e7d36e690",
+      "installMode": "copy",
+      "ref": "53b2631fa16d2904e10d7cb9382bda4bec04649e",
+      "skillPath": "assistant-ui/skills/elements/SKILL.md",
+      "source": "assistant-ui/skills",
+      "sourceType": "github"
+    },
+    "react-mcp": {
+      "commit": "53b2631fa16d2904e10d7cb9382bda4bec04649e",
+      "computedHash": "f706bac0e0f61d83aa87c39542e6a56dc6b9e0636d9a3f8ef20876e4f920c7a9",
+      "installMode": "copy",
+      "ref": "53b2631fa16d2904e10d7cb9382bda4bec04649e",
+      "skillPath": "assistant-ui/skills/react-mcp/SKILL.md",
+      "source": "assistant-ui/skills",
+      "sourceType": "github"
+    },
+    "setup": {
+      "commit": "53b2631fa16d2904e10d7cb9382bda4bec04649e",
+      "computedHash": "65a05a894d74d2d2cd0ddb35b7f99fd42ae0be8a5ddb7361e6235ae6ba6da8ba",
+      "installMode": "copy",
+      "ref": "53b2631fa16d2904e10d7cb9382bda4bec04649e",
+      "skillPath": "assistant-ui/skills/setup/SKILL.md",
+      "source": "assistant-ui/skills",
+      "sourceType": "github"
+    },
+    "tools": {
+      "commit": "53b2631fa16d2904e10d7cb9382bda4bec04649e",
+      "computedHash": "ca670e9129d2b7d7e6f5690477d0d91f4544479128f80dc00676756b381f9e45",
+      "installMode": "copy",
+      "ref": "53b2631fa16d2904e10d7cb9382bda4bec04649e",
+      "skillPath": "assistant-ui/skills/tools/SKILL.md",
+      "source": "assistant-ui/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

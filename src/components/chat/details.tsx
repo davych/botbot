@@ -8,7 +8,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { chatErrorText } from "./chat-error";
 import type { Active } from "./thread";
-import { Approvals } from "./approvals";
 import { DraftChecks } from "./draft-checks";
 import type { ArtifactKind, Publication } from "@/shared/contracts/artifacts";
 
@@ -55,15 +54,8 @@ export function PreviewLink({ item, kind, onPreview, onReference, review }: {
   </div>;
 }
 
-export function ThreadDetails({ active, recent, actorId, onResolved }: {
-  active: Active[]; recent: Active[]; actorId: string; onResolved: () => Promise<void>;
-}) {
-  const approvals = active.filter(task => task.state === "waiting_approval" && task.actorId === actorId);
+export function ThreadDetails({ recent, actorId }: { recent: Active[]; actorId: string }) {
   return <div className="grid gap-5 text-sm">
-    {approvals.length > 0 && <section className="grid gap-2">
-      <h3 className="font-semibold">待审批</h3>
-      {approvals.map(task => <Approvals key={task.id} taskId={task.id} onResolved={onResolved} />)}
-    </section>}
     <section className="grid gap-2">
       <h3 className="font-semibold">近期任务</h3>
       {recent.length > 0 ? <ul className="divide-y">{recent.slice(0, 5).map(task => <li key={task.id} className="grid gap-2 py-2">

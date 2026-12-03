@@ -14,9 +14,9 @@ import { PreviewLink, ThreadDetails } from "./details";
 import type { ReviewDraft } from "./review-composer";
 import { Thread, type Active, type History } from "./thread";
 import type { ArtifactKind, Publication } from "@/shared/contracts/artifacts";
-import type { TaskOptions } from "@/shared/contracts/chat";
-import type { ModelChoice } from "@/shared/contracts/config";
+import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { Execution } from "@/shared/contracts/activity";
+import { useConversationDraft } from "./conversation-inputs";
 
 export type ConversationSnapshot = {
   thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string };
@@ -28,16 +28,15 @@ export type ConversationSnapshot = {
 
 type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: number };
 
-export function Conversation({ snapshot, actor, canManageChannel, bindable, models, demo, heading, sidebarTrigger, notice, options, extras,
-  onReference, onSubmitted, onRefresh, onRefreshBindable, onReloadError, onLeave }: {
+export function Conversation({ snapshot, actor, canManageChannel, bindable, models, unavailableModels, demo, heading, sidebarTrigger, notice,
+  onRefresh, onRefreshBindable, onReloadError, onLeave }: {
   snapshot: ConversationSnapshot; actor: { id: string; name: string }; canManageChannel: boolean; bindable: BindableBot[];
-  models: ModelChoice[]; demo: boolean;
+  models: ChatModel[]; unavailableModels: UnavailableModel[]; demo: boolean;
   heading: Ref<HTMLHeadingElement>; sidebarTrigger: Ref<HTMLButtonElement>; notice?: ReactNode;
-  options?: TaskOptions; extras: ReactNode; onReference: (item: Publication) => void; onSubmitted: () => void;
   onRefresh: () => Promise<void>; onRefreshBindable: () => Promise<void>; onReloadError: (error: unknown) => void; onLeave: () => void;
 }) {
   const { thread, history, active, recent, artifacts, bots } = snapshot;
-  const [modelChoice, setModelChoice] = useState<ModelChoice>();
+  const draft = useConversationDraft(actor.id, thread.id);
   const [panel, setPanel] = useState<Panel>();
   const [review, setReview] = useState<ReviewDraft>();
   const [docked, setDocked] = useState(false);
@@ -51,12 +50,10 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   const composer = useRef<HTMLTextAreaElement>(null);
   const channel = thread.kind === "channel";
   const availableBots = bindable.filter(bot => !bots.some(bound => bound.id === bot.id));
-  const defaultModelName = snapshot.defaultModelId === null && demo ? "确定性演示模型"
-    : models.find(model => model.id === snapshot.defaultModelId)?.name;
   const Icon = channel ? HashIcon : BotIcon;
   const SettingsIcon = channel ? Settings2Icon : UserRoundIcon;
   const settingsLabel = channel ? "频道设置" : "个人记忆";
-  const detailsLabel = active.some(task => task.state === "waiting_approval" && task.actorId === actor.id) ? "待审批" : "会话详情";
+  const pendingApproval = active.find(task => task.state === "waiting_approval" && task.actorId === actor.id);
 
   useEffect(() => {
     const element = body.current;
@@ -79,7 +76,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   }
 
   function reference(item: Publication) {
-    onReference(item);
+    draft.edit(value => ({ ...value, reference: { versionId: item.versionId, title: `${item.title} · 第 ${item.version} 版` } }));
     if (panel) closePanel(composer.current);
     else composer.current?.focus({ preventScroll: true });
   }
@@ -150,16 +147,22 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
             </div>
           </SheetContent>
         </Sheet>}
+        {pendingApproval && <Button type="button" variant="secondary" size="sm" className="max-md:min-h-11"
+          onClick={() => {
+            const card = document.getElementById(`task-${pendingApproval.id}`);
+            card?.scrollIntoView({ block: "center" });
+            (card?.querySelector<HTMLElement>('[data-slot="tool-fallback-trigger"][aria-expanded="true"]') ?? card)?.focus({ preventScroll: true });
+          }}>待审批</Button>}
         <Sheet>
-          <SheetTrigger asChild><Button variant={detailsLabel === "待审批" ? "secondary" : "ghost"} size="sm"
-            className={channel || detailsLabel === "待审批" ? "max-md:min-h-11" : "max-md:size-11 max-md:p-0"} aria-label={detailsLabel} title={detailsLabel}>
-            <ListTodoIcon />{channel && <span className="md:hidden">{detailsLabel === "待审批" ? detailsLabel : "详情"}</span>}
-            <span className={channel || detailsLabel !== "待审批" ? "hidden md:inline" : "max-[360px]:sr-only"}>{detailsLabel}</span>
+          <SheetTrigger asChild><Button variant="ghost" size="sm"
+            className={channel ? "max-md:min-h-11" : "max-md:size-11 max-md:p-0"} aria-label="会话详情" title="会话详情">
+            <ListTodoIcon />{channel && <span className="md:hidden">详情</span>}
+            <span className="hidden md:inline">会话详情</span>
           </Button></SheetTrigger>
           <SheetContent className="w-full gap-0 sm:max-w-md">
-            <SheetHeader><SheetTitle>会话详情</SheetTitle><SheetDescription>查看近期任务、草稿检查与工具审批。</SheetDescription></SheetHeader>
+            <SheetHeader><SheetTitle>会话详情</SheetTitle><SheetDescription>查看近期任务与草稿检查。</SheetDescription></SheetHeader>
             <div className="min-h-0 overflow-y-auto px-4 pb-5">
-              <ThreadDetails active={active} recent={recent} actorId={actor.id} onResolved={onRefresh} />
+              <ThreadDetails recent={recent} actorId={actor.id} />
             </div>
           </SheetContent>
         </Sheet>
@@ -184,13 +187,16 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     {notice}
     <div ref={body} className="flex min-h-0 min-w-0 flex-1">
       <Thread id={thread.id} history={history} executions={snapshot.executions} active={active} recent={recent} actorId={actor.id} actorName={actor.name}
-        botName={thread.name} bots={bots} channel={channel} models={models} defaultModelName={defaultModelName} modelChoice={modelChoice} onModelChoice={setModelChoice}
+        botName={thread.name} botId={thread.botId} bots={bots} channel={channel} models={models} unavailableModels={unavailableModels}
+        defaultModelId={snapshot.defaultModelId} demo={demo} draft={draft}
         canManageBots={canManageChannel} onAddBot={canManageChannel && availableBots.length > 0 ? trigger => {
           bindingOpener.current = trigger;
           setBindingOpen(true);
         } : undefined}
-        options={options} onSubmitted={onSubmitted} composer={composer} review={review} reviewAction={reviewAction} onCloseReview={closeReview}
-        reload={() => onRefresh().catch(onReloadError)} onPreview={openPreview} onReference={reference} extras={extras} />
+        composer={composer} review={review} reviewAction={reviewAction} onCloseReview={closeReview}
+        reload={() => onRefresh().catch(onReloadError)} refreshModels={() => {
+          void Promise.all([onRefreshBindable(), onRefresh()]).catch(onReloadError);
+        }} onPreview={openPreview} onReference={reference} />
       {panel?.kind === "list" && <ArtifactPane docked={docked} title="产物" subtitle={thread.name}
         closeLabel="关闭产物" onClose={() => closePanel()} bodyLabel="产物列表">
         {artifacts.length ? <ul className="m-4 divide-y rounded-lg border bg-background text-sm">

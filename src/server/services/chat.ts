@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { EventType } from "@ag-ui/core";
 import { db } from "../db";
-import { artifacts, artifactVersions, botTools, channelEvents, messages, taskEvents, tasks } from "../db/schema";
+import { artifacts, artifactVersions, assets, botTools, channelEvents, messageAssets, messages, taskEvents, tasks } from "../db/schema";
 import { type Actor, HttpError, requireThread } from "../dal";
 import { webQueue } from "../queue";
 import { finalStates, lockThread, nextTask, openStates } from "../agent/state";
@@ -10,9 +10,9 @@ import { channelBot, channelDirectory } from "./channels";
 import { channelEvent } from "./channel-events";
 import { resolveModel } from "../providers/config";
 import { pinConnections } from "../mcp/config";
-import { listArtifacts } from "./artifacts";
+import { assetInfo, listArtifacts, referenceForThread, scopedAssets } from "./artifacts";
 import { conversationExecutions } from "../agent/executions";
-import type { SendMessage } from "@/shared/contracts/chat";
+import { isImageAsset, type ChatAsset, type SendMessage } from "@/shared/contracts/chat";
 import { publicToolEvent } from "@/shared/contracts/activity";
 
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
@@ -40,9 +40,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     if (reviewVersionId && queued.length) throw new HttpError(409, "请等待当前任务结束后再发送审阅。");
     if (queued.length === 20) throw new HttpError(429, "会话排队任务已满，请等待已有任务完成。");
     const referenceId = reviewVersionId ?? baseVersionId;
-    const [reference] = referenceId ? await tx.select({ currentId: artifacts.currentId }).from(artifactVersions)
-      .innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
-      .where(and(eq(artifactVersions.id, referenceId), eq(artifacts.threadId, input.threadId))) : [];
+    const reference = referenceId ? await referenceForThread(tx, input.threadId, referenceId) : undefined;
     if (baseVersionId && !reference?.currentId) throw new HttpError(404, "找不到当前会话的基准版本。");
     if (reviewVersionId && !reference) throw new HttpError(404, "找不到当前频道的产物版本。");
     const selected = channelId ? await Promise.all([...new Set(input.botIds ?? [])].map(id => channelBot(tx, channelId, id)))
@@ -50,12 +48,33 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     const choice = input.providerSelection;
     if (choice && !selected.length) throw new HttpError(400, "请先 @ 要使用该模型的 Bot。");
     const override = choice && await resolveModel(choice.modelProfileId, tx, choice.providerId);
+    const materials = await scopedAssets(who.id, input.threadId, [...new Set(assetIds ?? [])], tx);
+    const hasImages = materials.some(asset => isImageAsset(asset.type));
+    const routes = await Promise.all(selected.map(async target => ({ target,
+      model: override || (target?.version.modelId ? await resolveModel(target.version.modelId, tx) : null),
+    })));
+    const expected = input.modelRoutes;
+    if (expected && (routes.length !== expected.length || routes.some(({ target, model }) => !expected.some(route =>
+      route.botId === (target?.bot.id ?? null) && route.modelVersionId === (model?.modelVersion.id ?? null)
+      && route.providerVersionId === (model?.providerVersion.id ?? null))))) {
+      throw new HttpError(409, "模型或连接配置已更新。请确认当前模型后重新发送。");
+    }
+    for (const { target, model } of routes) {
+      if (model && (!model.modelVersion.capabilities.text || !model.modelVersion.capabilities.stream)) {
+        throw new HttpError(409, "Bot 默认模型无法用于聊天。请选择其他模型。");
+      }
+      if (hasImages && !(model ? model.modelVersion.capabilities.image : process.env.BOTBOT_DEMO === "true")) {
+        throw new HttpError(409, `${model?.modelName ?? target?.bot.name ?? "当前模型"} 不支持图片输入。请切换模型或移除图片。`);
+      }
+    }
     const [message] = await tx.insert(messages).values({
       threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
     }).returning();
+    if (materials.length) await tx.insert(messageAssets).values(materials.map((asset, position) => ({
+      messageId: message.id, threadId: input.threadId, assetId: asset.id, position,
+    })));
     const planned = [];
-    for (const target of selected) {
-      const model = override ?? (target?.version.modelId ? await resolveModel(target.version.modelId, tx) : null);
+    for (const { target, model } of routes) {
       if (override && !override.modelVersion.capabilities.tools && target) {
         const [tool] = await tx.select({ id: botTools.toolId }).from(botTools).where(eq(botTools.botVersionId, target.version.id)).limit(1);
         if (tool) throw new HttpError(409, "所选模型无法调用这个 Bot 的工具。请选择支持工具调用的模型。");
@@ -63,8 +82,9 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       const [task] = await tx.insert(tasks).values({
         threadId: input.threadId, messageId: message.id, actorId: who.id,
         botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,
-        providerVersionId: model?.providerVersion.id,
-        options: { ...input.options, ...(baseVersionId && reference?.currentId ? { baseCurrentId: reference.currentId } : {}) },
+        providerVersionId: model?.providerVersion.id, modelName: model?.modelName, providerName: model?.providerName,
+        options: { ...input.options, ...(assetIds ? { assetIds: materials.map(asset => asset.id) } : {}),
+          ...(baseVersionId && reference?.currentId ? { baseCurrentId: reference.currentId } : {}) },
       }).returning();
       const remote = await pinConnections(tx, task, channelId);
       if (remote && model && !model.modelVersion.capabilities.tools) throw new HttpError(409, "所选模型缺少 MCP 工具调用能力。");
@@ -106,8 +126,18 @@ export async function snapshot(actorId: string, threadId: string) {
       .where(inArray(artifactVersions.taskId, replies)) : [];
     const executions = await conversationExecutions(tx, actorId, threadId, history);
     const items = await listArtifacts(actorId, threadId, tx);
-    return { thread, defaultModelId: defaultBot?.version.modelId, history: history.map(row => ({
-      ...row, publication: published.find(item => item.taskId === row.replyTaskId),
+    const userMessages = history.filter(row => row.role === "user").map(row => row.id);
+    const attachments = userMessages.length ? await tx.select({ messageId: messageAssets.messageId, asset: assetInfo }).from(messageAssets)
+      .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(and(eq(messageAssets.threadId, threadId), inArray(messageAssets.messageId, userMessages)))
+      .orderBy(asc(messageAssets.position)) : [];
+    const byMessage = new Map<string, ChatAsset[]>();
+    for (const row of attachments) {
+      const group = byMessage.get(row.messageId);
+      if (group) group.push(row.asset);
+      else byMessage.set(row.messageId, [row.asset]);
+    }
+    return { thread, defaultModelId: thread.botId ? defaultBot?.version.modelId : null, history: history.map(row => ({
+      ...row, publication: published.find(item => item.taskId === row.replyTaskId), attachments: byMessage.get(row.id),
     })), executions, active, recent, channelCursor: cursor?.seq ?? 0, bots, artifacts: items };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

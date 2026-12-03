@@ -5,6 +5,8 @@ export const providerEndpoints = { openai: "https://api.openai.com/v1", deepseek
 export const deepSeekModelIds = ["deepseek-flash", "deepseek-v4-pro"] as const;
 export type ProviderKind = keyof typeof providerEndpoints;
 export type ModelChoice = { id: string; name: string; providerId: string; provider: string };
+export type ChatModel = ModelChoice & { image: boolean; modelVersionId: string; providerVersionId: string };
+export type UnavailableModel = { id: string; name: string; reason: "model_disabled" | "provider_disabled" | "chat_unsupported" | "unconfigured" };
 
 export const providerInput = z.object({
   id: z.uuid().optional(), name, kind: z.enum(["openai", "deepseek"]),

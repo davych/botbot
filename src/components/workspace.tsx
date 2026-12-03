@@ -5,12 +5,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { TaskOptions } from "@/shared/contracts/chat";
-import type { Publication } from "@/shared/contracts/artifacts";
+import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import { ApiError, message, post, request } from "./api";
 import { BotPanel, type BotSettings } from "./bots";
 import { ChannelsPanel, type Channel, type Invite } from "./channels";
-import { Attachments } from "./chat/attachments";
 import { Conversation, type ConversationSnapshot } from "./chat/conversation";
 import { authClient, WorkspaceLogin } from "./workspace-login";
 import { threadHref, WorkspaceSidebar } from "./workspace-sidebar";
@@ -18,6 +16,7 @@ import { threadHref, WorkspaceSidebar } from "./workspace-sidebar";
 type Space = BotSettings & {
   actor: { id: string; name: string; role: "admin" | "user" };
   threads: { id: string; name: string }[]; channels: Channel[]; invites: Invite[];
+  models: ChatModel[]; unavailableModels: UnavailableModel[];
 };
 export function WorkspaceLoading() {
   return <main className="grid min-h-dvh place-items-center px-4" role="status" aria-label="正在加载工作区">
@@ -38,7 +37,6 @@ export function Workspace() {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
-  const [draft, setDraft] = useState<{ threadId: string; options: TaskOptions; referenceTitle?: string }>();
   const selected = useRef<string | null>(null);
   const cursor = useRef(0);
   const requestedRead = useRef(0);
@@ -124,13 +122,11 @@ export function Workspace() {
       } else setError(message(error));
     });
     return () => controller.abort();
-  }, [authenticated, requested, refreshThread, leave]);
+  }, [actorId, authenticated, requested, refreshThread, leave]);
 
   const thread = requested && snapshot?.thread.id === requested ? snapshot : undefined;
   const channelId = thread?.thread.channelId;
   const threadId = thread?.thread.id;
-  const currentDraft = draft?.threadId === threadId ? draft : undefined;
-  const options = currentDraft?.options;
 
   useEffect(() => {
     if (!shouldFocus.current || newItem || (view === "chat" && !threadId)) return;
@@ -166,10 +162,6 @@ export function Workspace() {
 
   const refresh = () => refreshSpace().then(() => {});
   const notice = error && <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pt-3"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>;
-  function reference(item: Publication) {
-    if (!threadId) return;
-    setDraft({ threadId, options: { ...options, baseVersionId: item.versionId }, referenceTitle: item.title + " · 第 " + item.version + " 版" });
-  }
 
   return <SidebarProvider className="h-dvh min-h-0 overflow-hidden">
     <WorkspaceSidebar actor={space.actor} threads={space.threads} channels={space.channels} invites={space.invites.length}
@@ -211,15 +203,11 @@ export function Workspace() {
       {view === "chat" && !thread && !error && <div className="mx-auto grid w-full max-w-3xl gap-4 p-6" role="status" aria-label="正在读取会话">
         <Skeleton className="h-14 w-2/3" /><Skeleton className="h-20 w-3/4" />
       </div>}
-      {thread && <Conversation key={thread.thread.id} snapshot={thread} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
+      {thread && <Conversation key={`${space.actor.id}:${thread.thread.id}`} snapshot={thread} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
         canManageChannel={space.channels.some(channel => channel.id === thread.thread.channelId && channel.ownerId === space.actor.id)}
-        bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]} models={space.models} demo={space.demo} options={options}
-        onSubmitted={() => setDraft(undefined)} onRefresh={() => refreshThread(thread.thread.id)} onRefreshBindable={refresh}
-        onReloadError={error => setError(message(error))}
-        onLeave={leave} onReference={reference}
-        extras={<Attachments threadId={thread.thread.id} options={options} referenceTitle={currentDraft?.referenceTitle}
-          onAssets={assetIds => setDraft({ threadId: thread.thread.id, options: { ...options, assetIds }, referenceTitle: currentDraft?.referenceTitle })}
-          clearReference={() => setDraft({ threadId: thread.thread.id, options: { assetIds: options?.assetIds } })} />} />}
+        bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]} models={space.models}
+        unavailableModels={space.unavailableModels} demo={space.demo} onRefresh={() => refreshThread(thread.thread.id)} onRefreshBindable={refresh}
+        onReloadError={error => setError(message(error))} onLeave={leave} />}
     </SidebarInset>
   </SidebarProvider>;
 }

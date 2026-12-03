@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { db, type Transaction } from "../db";
-import { bots, messages, taskEvents, taskMcp, tasks, toolApprovals, toolCalls } from "../db/schema";
+import { bots, messages, modelProfiles, modelVersions, providerConnections, providerVersions, taskEvents, taskMcp, tasks, toolApprovals,
+  toolCalls, usageRecords } from "../db/schema";
 import { HttpError, requireThread } from "../dal";
 import { webQueue } from "../queue";
 import { channelEvent } from "../services/channel-events";
@@ -30,9 +31,9 @@ export async function retryExecution(actorId: string, id: string) {
     const queued = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.threadId, source.threadId), inArray(tasks.state, openStates))).limit(20);
     if (queued.length === 20) throw new HttpError(429, "会话排队任务已满，请等待已有任务完成。");
-    const { threadId, messageId, botId, botVersionId, modelVersionId, providerVersionId, options, storageVersionId } = current;
+    const { threadId, messageId, botId, botVersionId, modelVersionId, providerVersionId, modelName, providerName, options, storageVersionId } = current;
     const [task] = await tx.insert(tasks).values({ threadId, messageId, actorId, botId, botVersionId, modelVersionId,
-      providerVersionId, options, storageVersionId, retryOf: id }).returning({ id: tasks.id, state: tasks.state });
+      providerVersionId, modelName, providerName, options, storageVersionId, retryOf: id }).returning({ id: tasks.id, state: tasks.state });
     const connections = await tx.select({ versionId: taskMcp.versionId }).from(taskMcp).where(eq(taskMcp.taskId, id));
     if (connections.length) await tx.insert(taskMcp).values(connections.map(row => ({ ...row, taskId: task.id })));
     await channelEvent(tx, threadId, { kind: "task", id: task.id, state: task.state });
@@ -44,17 +45,25 @@ export async function retryExecution(actorId: string, id: string) {
 export async function conversationExecutions(tx: Transaction, actorId: string, threadId: string, history: typeof messages.$inferSelect[]) {
   const sources = history.filter(row => row.role === "user").map(row => row.id);
   const replies = new Map(history.flatMap(row => row.replyTaskId ? [[row.replyTaskId, row.id]] : []));
-  const rows = await tx.select({ id: tasks.id, messageId: tasks.messageId, actorId: tasks.actorId, botName: bots.name,
+  const rows = await tx.select({ id: tasks.id, messageId: tasks.messageId, actorId: tasks.actorId, botId: tasks.botId, botName: bots.name,
     retryOf: tasks.retryOf, detail: tasks.detail, state: tasks.state,
-  }).from(tasks).leftJoin(bots, eq(tasks.botId, bots.id)).where(and(eq(tasks.threadId, threadId), or(
+    modelName: sql<string | null>`coalesce(${tasks.modelName}, ${modelProfiles.name})`, modelId: modelVersions.modelId,
+    providerName: sql<string | null>`coalesce(${tasks.providerName}, ${providerConnections.name})`,
+    modelVersion: modelVersions.version, providerVersion: providerVersions.version,
+    used: sql<boolean>`exists (select 1 from ${usageRecords} where ${usageRecords.taskId} = ${tasks.id})`,
+  }).from(tasks).leftJoin(bots, eq(tasks.botId, bots.id)).leftJoin(modelVersions, eq(tasks.modelVersionId, modelVersions.id))
+    .leftJoin(modelProfiles, eq(modelVersions.profileId, modelProfiles.id)).leftJoin(providerVersions, eq(tasks.providerVersionId, providerVersions.id))
+    .leftJoin(providerConnections, eq(providerVersions.providerId, providerConnections.id)).where(and(eq(tasks.threadId, threadId), or(
     inArray(tasks.messageId, sources), inArray(tasks.id, [...replies.keys()]), inArray(tasks.state, openStates),
   ))).orderBy(asc(tasks.createdAt), asc(tasks.id));
   if (!rows.length) return [];
   const ids = rows.map(row => row.id);
   const writes = new Set((await startedWrites(tx, ids)).map(row => row.taskId));
   const retried = new Set(rows.map(row => row.retryOf).filter(Boolean));
-  const executions = new Map(rows.map(({ state, ...row }) => [row.id, {
+  const executions = new Map(rows.map(({ state, modelName, modelId, modelVersion, providerName, providerVersion, used, ...row }) => [row.id, {
     ...row, replyId: replies.get(row.id), progress: initialProgress(state),
+    model: modelName && modelId && providerName && modelVersion && providerVersion
+      ? { name: modelName, modelId, provider: providerName, modelVersion, providerVersion, used } : undefined,
     canRetry: row.actorId === actorId && !writes.has(row.id) && !retried.has(row.id) && retryable.some(value => state === value),
   } satisfies Execution]));
   const events = await tx.select({ taskId: taskEvents.taskId, event: taskEvents.event, seq: taskEvents.seq }).from(taskEvents)
@@ -66,12 +75,21 @@ export async function conversationExecutions(tx: Transaction, actorId: string, t
     const execution = executions.get(taskId)!;
     execution.progress = applyTaskEvent(execution.progress, seq, event);
   }
-  const toolStates = await tx.select({ id: toolCalls.id, taskId: toolCalls.taskId, state: toolCalls.state }).from(toolCalls)
+  const toolStates = await tx.select({ id: toolCalls.id, taskId: toolCalls.taskId, state: toolCalls.state, decision: {
+    id: toolApprovals.id, state: toolApprovals.state, expiresAt: toolApprovals.expiresAt,
+  } }).from(toolCalls)
+    .leftJoin(toolApprovals, eq(toolApprovals.callId, toolCalls.id))
     .where(and(inArray(toolCalls.taskId, ids), inArray(toolCalls.state, ["succeeded", "denied", "failed", "waiting_approval", "started"])));
-  for (const { id, taskId, state } of toolStates) {
+  for (const { id, taskId, state, decision } of toolStates) {
     // Older events carry less status information than the versioned call row.
     const tool = executions.get(taskId)?.progress.tools.find(tool => tool.id === id);
-    if (tool && state !== "pending") tool.state = state;
+    if (tool && state !== "pending") {
+      tool.state = state;
+      if (decision) {
+        tool.approval = true;
+        if (executions.get(taskId)?.actorId === actorId) tool.decision = { ...decision, expiresAt: decision.expiresAt.toISOString() };
+      }
+    }
   }
   for (const { id, state } of rows) {
     const execution = executions.get(id)!;

@@ -222,6 +222,8 @@ BOTBOT_TEST_URL=http://localhost:5300 pnpm test:e2e
 
 现有 Codex LAN 站可用独立的 Responses 模型和 HTTPS MCP 夹具复测流式回复、任务重试、工具审批及 Skill 版本。[AI 回复与工具 LAN 验收指南](docs/ai-lan-check.md)
 
+第 2 轮指南覆盖 Assistant UI 的推理和工具审批、会话草稿、实际模型路由，以及两张同名 PNG 的像素验收。也可在项目内复用官方 Assistant UI Skills 和文档 MCP。[第 2 轮 LAN 复测指南](docs/ai-lan-round-2.md)
+
 负载场景需要单独用 `BOTBOT_TEST_MODEL_DELAY=900 pnpm worker` 启动 Worker，然后运行：
 
 ```sh

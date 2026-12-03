@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@import "tw-shimmer";
 @import "./slides.css";
 
 @custom-variant dark (&:is(.dark *));
@@ -98,7 +99,6 @@
   .disclosure summary { @apply cursor-pointer rounded-sm font-medium focus-visible:outline-2; }
   .disclosure[open] summary { @apply mb-3; }
   .versions { @apply mt-2 list-disc pl-5 text-sm text-muted-foreground; }
-  .approval-panel pre { @apply my-2 rounded-md bg-muted p-2 text-xs whitespace-pre-wrap wrap-anywhere; }
   .draft-check ul { @apply list-disc pl-4; }
   .error { @apply text-sm text-destructive; }
   .muted { @apply text-sm text-muted-foreground; }

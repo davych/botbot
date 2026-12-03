@@ -70,6 +70,7 @@ export const tasks = pgTable("agent_tasks", {
   botVersionId: uuid("bot_version_id").references((): AnyPgColumn => botVersions.id),
   modelVersionId: uuid("model_version_id").references((): AnyPgColumn => modelVersions.id),
   providerVersionId: uuid("provider_version_id").references((): AnyPgColumn => providerVersions.id),
+  modelName: text("model_name"), providerName: text("provider_name"),
   jobId: uuid("job_id"), runId: uuid("run_id"), fence: integer("fence").notNull().default(0),
   startedAt: timestamp("started_at", { withTimezone: true }), detail: text("detail"),
   options: jsonb("options").$type<import("@/shared/contracts/chat").TaskOptions>().notNull().default({}),
@@ -140,7 +141,17 @@ export const assets = pgTable("assets", {
   width: integer("width").notNull(), height: integer("height").notNull(), hash: text("hash").notNull(),
   storageId: uuid("storage_id").notNull().references(() => storageVersions.id), objectKey: text("object_key").notNull(),
   createdAt: created(),
-}, t => [index("asset_thread").on(t.threadId), unique("asset_immutable_object").on(t.storageId, t.objectKey)]);
+}, t => [index("asset_thread").on(t.threadId), unique("asset_immutable_object").on(t.storageId, t.objectKey),
+  unique("asset_scope").on(t.id, t.threadId)]);
+
+export const messageAssets = pgTable("message_asset_refs", {
+  messageId: uuid("message_id").notNull(), threadId: uuid("thread_id").notNull(),
+  assetId: uuid("asset_id").notNull(), position: integer("position").notNull(),
+}, t => [
+  unique("message_asset_unique").on(t.messageId, t.assetId),
+  foreignKey({ columns: [t.messageId, t.threadId], foreignColumns: [messages.id, messages.threadId] }),
+  foreignKey({ columns: [t.assetId, t.threadId], foreignColumns: [assets.id, assets.threadId] }),
+]);
 
 export const artifactAssets = pgTable("artifact_asset_refs", {
   versionId: uuid("version_id").notNull().references(() => artifactVersions.id),
@@ -321,6 +332,7 @@ export const toolApprovals = pgTable("tool_approvals", {
   callId: uuid("call_id").notNull().unique().references(() => toolCalls.id),
   state: text("state", { enum: ["pending", "approved", "denied"] }).notNull().default("pending"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  preview: jsonb("preview").$type<import("@/shared/contracts/mcp").McpApprovalPreview>(),
   createdAt: created(), updatedAt: updated(),
 }, t => [index("task_approval_state").on(t.taskId, t.state)]);
 

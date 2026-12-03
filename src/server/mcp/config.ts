@@ -6,7 +6,7 @@ import { HttpError, requireThread, type Actor } from "../dal";
 import { requireAdmin } from "../storage/config";
 import { readSecret, saveSecret } from "../secrets";
 import { channelThread } from "../services/channels";
-import { mcpAuth, type McpAuth, type McpInput, type RemoteTool } from "@/shared/contracts/mcp";
+import { mcpAuth, mcpPublicResult, round1RecordId, type McpApprovalPreview, type McpAuth, type McpInput, type RemoteTool } from "@/shared/contracts/mcp";
 import { discoverTools, invokeTool } from "./transport";
 import { mcpUrl } from "./network";
 import { requireTaskAccess, type Task } from "../agent/state";
@@ -125,6 +125,35 @@ export async function callRemote(task: Task, alias: string, input: Record<string
   const auth = await authFor(entry.version);
   signal.throwIfAborted();
   return invokeTool(entry.version.url, auth, entry, input, signal);
+}
+
+export async function callPreview(tool: ScopedTool, args: unknown): Promise<McpApprovalPreview> {
+  const auth = await authFor(tool.version);
+  const name = auth.kind === "none" || !tool.connection.includes(auth.token) ? tool.connection : "[名称已隐藏]";
+  const connection = { name, version: tool.version.version };
+  const operation = tool.name;
+  // Discovery describes the input. Only an explicitly trusted operation defines public preview fields.
+  if (tool.version.url === process.env.BOTBOT_MCP_ROUND1_PREVIEW_URL && auth.kind === "none") {
+    const recordId = round1RecordId.safeParse(args && typeof args === "object" && Object.hasOwn(args, "recordId")
+      ? (args as Record<string, unknown>).recordId : undefined);
+    if (recordId.success && operation === "mark_round1_checked") {
+      return { kind: "round1_mark_checked", operation, connection, target: { recordId: recordId.data }, changes: { marked: true } };
+    }
+    if (recordId.success && (operation === "lookup_round1_record" || operation === "fail_round1_once")) {
+      return { kind: "round1_read", operation, connection, target: { recordId: recordId.data } };
+    }
+  }
+  return { kind: "unavailable", operation, connection };
+}
+
+export async function publicRemoteResult(tool: ScopedTool, args: unknown, text: string) {
+  if (tool.version.url !== process.env.BOTBOT_MCP_ROUND1_PREVIEW_URL || tool.version.authKind !== "none") return;
+  const preview = await callPreview(tool, args);
+  if (preview.kind === "unavailable") return;
+  try {
+    const result = mcpPublicResult.safeParse(JSON.parse(text)).data;
+    if (result?.recordId === preview.target.recordId) return result;
+  } catch { /* Unrecognized results have no public fields. */ }
 }
 
 export async function testConnection(who: Actor, id: string, name: string, input: Record<string, unknown>, signal: AbortSignal) {

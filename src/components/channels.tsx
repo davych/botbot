@@ -10,7 +10,7 @@ import { ConnectionsPanel } from "./connections";
 
 export type Channel = { id: string; threadId: string; name: string; description: string; ownerId: string };
 export type Invite = { id: string; channelId: string; name: string; from: string };
-export type ChannelBot = { id: string; name: string; kind: "private" | "system" };
+export type ChannelBot = { id: string; name: string; kind: "private" | "system"; modelId?: string | null };
 export type BindableBot = Pick<ChannelBot, "id" | "name">;
 
 export function ChannelsPanel({ channels, invites, open, refresh, focusForm }: {

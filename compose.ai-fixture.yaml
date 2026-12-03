@@ -19,6 +19,7 @@ services:
     environment:
       <<: *ai-fixture-app
       BOTBOT_WEB_URL: http://lan-web:3000
+      BOTBOT_MCP_ROUND1_PREVIEW_URL: https://botbot-ai-fixture.test:8443/mcp
     networks: [default, ai-fixture]
     volumes:
       - ${BOTBOT_AI_FIXTURE_CERTS:?generate the fixture certificates}/ca.pem:/run/botbot-fixture-ca.pem:ro

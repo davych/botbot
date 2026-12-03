@@ -1,5 +1,6 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { z } from "zod";
+import { mcpApprovalPreview, mcpPublicResult, type McpApprovalPreview, type McpPublicResult } from "./mcp";
 
 export const taskStates = ["queued", "running", "waiting_approval", "waiting_tool", "cancel_requested",
   "succeeded", "failed", "cancelled", "needs_attention"] as const;
@@ -14,9 +15,12 @@ const activity = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("skills"), skills: z.array(skill).max(10) }),
   z.object({ kind: z.literal("summary"), id: z.string().max(200), delta: z.string().max(2000) }),
   z.object({ kind: z.literal("tool"), id: z.string(), state: toolStatus }),
+  z.object({ kind: z.literal("approval_preview"), id: z.uuid(), preview: mcpApprovalPreview }),
+  z.object({ kind: z.literal("public_tool_result"), id: z.uuid(), result: mcpPublicResult }),
 ]);
 
-type ProgressTool = { id: string; name: string; state: z.infer<typeof toolStatus> };
+export type ProgressTool = { id: string; name: string; state: z.infer<typeof toolStatus>; approval?: boolean; preview?: McpApprovalPreview;
+  result?: McpPublicResult; decision?: { id: string; state: "pending" | "approved" | "denied"; expiresAt: string } };
 export type TaskProgress = {
   seq: number;
   state: TaskState;
@@ -27,13 +31,14 @@ export type TaskProgress = {
   text?: { id: string; body: string };
 };
 export type Execution = {
-  id: string; messageId: string; actorId: string; botName?: string | null;
+  id: string; messageId: string; actorId: string; botId?: string | null; botName?: string | null;
   replyId?: string; retryOf?: string | null; canRetry: boolean; detail?: string | null;
+  model?: { name: string; modelId: string; provider: string; modelVersion: number; providerVersion: number; used: boolean };
   progress: TaskProgress;
 };
 
 export function activityEvent(value: z.infer<typeof activity>): BaseEvent {
-  return { type: EventType.CUSTOM, name: activityName, value };
+  return { type: EventType.CUSTOM, name: activityName, value: activity.parse(value) };
 }
 
 export function initialProgress(state: TaskState): TaskProgress {
@@ -89,7 +94,11 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
           if (item.step === 0) next.summaries = [];
           break;
         case "skills": next.skills = item.skills; break;
-        case "tool": next.tools = next.tools.map(tool => tool.id === item.id ? { ...tool, state: item.state } : tool); break;
+        case "tool": next.tools = next.tools.map(tool => tool.id === item.id ? {
+          ...tool, state: item.state, approval: tool.approval || item.state === "waiting_approval",
+        } : tool); break;
+        case "approval_preview": next.tools = next.tools.map(tool => tool.id === item.id ? { ...tool, preview: item.preview } : tool); break;
+        case "public_tool_result": next.tools = next.tools.map(tool => tool.id === item.id ? { ...tool, result: item.result } : tool); break;
         case "summary": {
           const remaining = 2000 - next.summaries.reduce((size, row) => size + row.text.length, 0);
           const delta = item.delta.slice(0, remaining > 0 ? remaining : 0);
@@ -107,7 +116,17 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
 }
 
 export function publicToolEvent(event: BaseEvent) {
-  if (event.type === EventType.TOOL_CALL_ARGS) return { ...event, delta: "{}" };
-  if (event.type === EventType.TOOL_CALL_RESULT) return { ...event, content: "调用已处理" };
+  if (event.type === EventType.TOOL_CALL_ARGS) {
+    const { toolCallId } = event as BaseEvent & { toolCallId: string };
+    return { type: event.type, toolCallId, delta: "{}" };
+  }
+  if (event.type === EventType.TOOL_CALL_RESULT) {
+    const { toolCallId, messageId } = event as BaseEvent & { toolCallId: string; messageId: string };
+    return { type: event.type, toolCallId, messageId, role: "tool", content: "调用已处理" };
+  }
+  if (event.type === EventType.CUSTOM) {
+    const { name, value } = event as BaseEvent & { name: string; value: unknown };
+    if (name === activityName) return { type: event.type, name, value: activity.safeParse(value).data ?? null };
+  }
   return event;
 }

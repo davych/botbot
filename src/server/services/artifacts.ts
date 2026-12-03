@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import sharp from "sharp";
 import { db, type Transaction } from "../db";
-import { artifactAssets, artifacts, artifactVersions, assets } from "../db/schema";
+import { artifactAssets, artifacts, artifactVersions, assets, storageVersions } from "../db/schema";
 import { HttpError, requireThread } from "../dal";
 import { defaultStorage } from "../storage/config";
 import { commitObject, imageLimit, jsonLimit, readObject, stageObject } from "../storage/objects";
@@ -21,12 +21,22 @@ export async function listArtifacts(actorId: string, threadId: string, database:
     .where(eq(artifacts.threadId, threadId)).orderBy(desc(artifacts.createdAt));
 }
 
-export async function scopedAssets(actorId: string, threadId: string, ids: string[]) {
-  await requireThread(actorId, threadId);
+export async function scopedAssets(actorId: string, threadId: string, ids: string[], database: typeof db | Transaction = db) {
+  await requireThread(actorId, threadId, database);
   if (!ids.length) return [];
-  const found = await db.select().from(assets).where(and(eq(assets.threadId, threadId), inArray(assets.id, ids)));
+  const found = await database.select({ asset: assets }).from(assets)
+    .innerJoin(storageVersions, eq(storageVersions.id, assets.storageId))
+    .where(and(eq(assets.threadId, threadId), inArray(assets.id, ids), eq(storageVersions.readEnabled, true)));
   if (found.length !== ids.length) throw new HttpError(404, "找不到可用于此会话的素材。");
-  return found;
+  const byId = new Map(found.map(({ asset }) => [asset.id, asset]));
+  return ids.map(id => byId.get(id)!);
+}
+
+export async function referenceForThread(database: typeof db | Transaction, threadId: string, versionId: string) {
+  const [reference] = await database.select({ currentId: artifacts.currentId }).from(artifactVersions)
+    .innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
+    .where(and(eq(artifactVersions.id, versionId), eq(artifacts.threadId, threadId)));
+  return reference;
 }
 
 export function assetIds(spec: SlideSpec) {
@@ -184,6 +194,18 @@ export async function saveAsset(actorId: string, threadId: string, file: File, s
 
 export async function listAssets(actorId: string, threadId: string) {
   await requireThread(actorId, threadId);
-  return db.select({ id: assets.id, name: assets.name, type: assets.type, width: assets.width, height: assets.height })
-    .from(assets).where(eq(assets.threadId, threadId)).orderBy(desc(assets.createdAt)).limit(30);
+  return db.select(assetInfo).from(assets).innerJoin(storageVersions, eq(storageVersions.id, assets.storageId))
+    .where(and(eq(assets.threadId, threadId), eq(storageVersions.readEnabled, true))).orderBy(desc(assets.createdAt)).limit(30);
+}
+
+export const assetInfo = { id: assets.id, name: assets.name, type: assets.type, width: assets.width, height: assets.height };
+
+export async function draftMaterials(actorId: string, threadId: string, ids: string[], reference?: string) {
+  return db.transaction(async tx => {
+    await requireThread(actorId, threadId, tx);
+    const found = ids.length ? await tx.select(assetInfo).from(assets).innerJoin(storageVersions, eq(storageVersions.id, assets.storageId))
+      .where(and(eq(assets.threadId, threadId), inArray(assets.id, ids), eq(storageVersions.readEnabled, true))) : [];
+    const base = reference ? await referenceForThread(tx, threadId, reference) : null;
+    return { assets: found, referenceAvailable: !reference || Boolean(base?.currentId) };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

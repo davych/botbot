@@ -5,6 +5,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Badge } from "@/components/ui/badge";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { AuiConfig, AuiProvider, useAui } from "@assistant-ui/react";
+import { McpManagerPrimitive, McpServerPrimitive, type MCPManagerMethods, type MCPServerMethods, type MCPServerState } from "@assistant-ui/react-mcp";
+import { useClientLookup } from "@assistant-ui/store";
+import { resource, withKey } from "@assistant-ui/tap";
+import { PlugIcon, ServerIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { message, post, request } from "./api";
 
@@ -12,6 +19,33 @@ export type Connection = {
   id: string; name: string; scope: "private" | "system" | "channel"; url: string; enabled: boolean;
   kind: "none" | "bearer" | "api-key"; version: number; tools: { name: string; readOnly: boolean }[];
 };
+
+// Use the official primitives against the server-owned catalog. Remote HTTP, credentials and
+// scope authorization remain in /api/mcp and its worker, outside the browser MCP manager.
+const ServerView = resource(({ row }: { row: Connection }): MCPServerMethods => {
+  const state: MCPServerState = {
+    id: row.id, kind: "custom", name: row.name, url: row.url, connectionState: row.enabled ? "connected" : "disconnected",
+    lastError: null, tools: row.tools.map(tool => ({ name: tool.name, inputSchema: undefined })),
+    pendingElicitations: [], authorizationUrl: null,
+  };
+  return { getState: () => state, connect: unavailable, disconnect: unavailable, remove: unavailable, callTool: unavailable,
+    listResources: unavailable, readResource: unavailable, completeAuth: unavailable, answerElicitation: () => undefined };
+});
+
+async function unavailable(): Promise<never> { throw new Error("请使用 BotBot 的服务器授权操作。"); }
+
+function useServerCatalog({ rows }: { rows?: Connection[] }): MCPManagerMethods {
+  const { state: servers, get } = useClientLookup((rows ?? []).map(row => withKey(row.id, ServerView({ row }))));
+  const server: MCPManagerMethods["server"] = query => {
+    if ("id" in query) return get({ key: query.id });
+    if (query.kind === "custom") return get({ index: query.index });
+    throw new Error("找不到此 MCP 连接。");
+  };
+  return { getState: () => ({ servers, connectors: [], customServers: servers, isHydrated: !!rows }), server,
+    connector: ({ index }) => server({ kind: "connector", index }), customServer: ({ index }) => server({ kind: "custom", index }),
+    addCustomServer: unavailable, removeServer: unavailable };
+}
+const ServerCatalog = resource(useServerCatalog);
 
 export function ConnectionsPanel({ scope, channelId, onSaved }: {
   scope: Connection["scope"]; channelId?: string; onSaved?: () => Promise<void>;
@@ -21,6 +55,7 @@ export function ConnectionsPanel({ scope, channelId, onSaved }: {
   const [kind, setKind] = useState<Connection["kind"]>("none");
   const [feedback, setFeedback] = useState<{ value: string; error?: boolean }>();
   const [busy, setBusy] = useState(false);
+  const aui = useAui();
   const url = "/api/mcp" + (channelId ? "?channel=" + channelId : "");
   const refresh = useCallback(async () => {
     const rows = await request<Connection[]>(url);
@@ -32,16 +67,39 @@ export function ConnectionsPanel({ scope, channelId, onSaved }: {
     setFeedback(undefined);
     try { await action(); } catch (error) { setFeedback({ value: message(error), error: true }); } finally { setBusy(false); }
   }
-  return <details className="disclosure">
-    <summary>{scope === "channel" ? "频道 MCP 授权" : scope === "system" ? "系统 MCP" : "私有 MCP"}</summary>
-    <p className="muted">连接使用服务器允许的 HTTPS 地址。写操作需要任务发起者批准。</p>
+  const title = scope === "channel" ? "频道 MCP 授权" : scope === "system" ? "系统 MCP" : "私有 MCP";
+  return <Sheet>
+    <SheetTrigger asChild><Button type="button" variant="outline" size="sm" className="max-md:min-h-11"><PlugIcon />{title}</Button></SheetTrigger>
+    <SheetContent className="w-full gap-0 sm:max-w-xl">
+      <SheetHeader><SheetTitle>{title}</SheetTitle>
+        <SheetDescription>添加获准的 HTTPS 连接并发现工具。远程写操作需要任务发起者批准。</SheetDescription>
+      </SheetHeader>
+      <div className="grid min-h-0 gap-4 overflow-y-auto px-4 pb-5">
     {feedback && <p role={feedback.error ? "alert" : "status"} className={feedback.error ? "error" : undefined}>{feedback.value}</p>}
-    <ul className="settings-list">{rows?.map(row => <li key={row.id}>
-      <div><strong>{row.name}</strong><p className="muted">v{row.version} · {row.enabled ? "启用" : "停用"} · {row.tools.length} 个工具</p>
-        {row.tools.length > 0 && <ul>{row.tools.map(tool => <li key={tool.name}>{tool.name} · {tool.readOnly ? "只读" : "需审批"}</li>)}</ul>}
-      </div>
-      <Button variant="outline" onClick={() => { setEdit(row); setKind(row.kind); }}>编辑连接</Button>
-    </li>)}</ul>
+    <AuiProvider extends={aui} config={AuiConfig({ mcp: ServerCatalog({ rows }) })}>
+      <McpManagerPrimitive.Root className="grid gap-2 text-sm" aria-label="MCP 连接">
+        {rows?.length === 0 && <p className="text-muted-foreground">还没有 MCP 连接。</p>}
+        <McpManagerPrimitive.CustomServers>{({ server }) => {
+          const row = rows?.find(row => row.id === server.id);
+          if (!row) return null;
+          return <McpServerPrimitive.Root className="grid gap-2 rounded-lg border p-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <ServerIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <McpServerPrimitive.Name className="min-w-0 font-medium wrap-anywhere" />
+              <Badge variant="secondary">{row.enabled ? "启用" : "停用"}</Badge>
+              <span className="text-xs text-muted-foreground">v{row.version}</span>
+              <Button variant="outline" size="sm" className="ml-auto max-md:min-h-11"
+                onClick={() => { setEdit(row); setKind(row.kind); }}>编辑连接</Button>
+            </div>
+            {row.tools.length > 0 && <ul className="grid gap-1 text-xs text-muted-foreground" aria-label="已发现的工具">
+              <McpServerPrimitive.Tools>{tool => <li className="wrap-anywhere"><McpServerPrimitive.ToolName /> · {
+                row.tools.find(entry => entry.name === tool.name)?.readOnly ? "只读" : "需审批"
+              }</li>}</McpServerPrimitive.Tools>
+            </ul>}
+          </McpServerPrimitive.Root>;
+        }}</McpManagerPrimitive.CustomServers>
+      </McpManagerPrimitive.Root>
+    </AuiProvider>
     <form className="settings-form" key={edit?.id ?? "new"} onSubmit={event => {
       event.preventDefault();
       const element = event.currentTarget;
@@ -90,5 +148,7 @@ export function ConnectionsPanel({ scope, channelId, onSaved }: {
         <option key={row.id + tool.name} value={row.id + "/" + tool.name}>{row.name} · {tool.name}</option>) : [])}</NativeSelect></Label>
       <Label className="field">JSON 参数<Input name="input" defaultValue="{}" required /></Label><Button disabled={busy} variant="outline">测试只读调用</Button>
     </form>}
-  </details>;
+      </div>
+    </SheetContent>
+  </Sheet>;
 }

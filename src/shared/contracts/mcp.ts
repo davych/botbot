@@ -22,3 +22,22 @@ export const mcpAuth = auth;
 export const safeToolName = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 export type RemoteTool = { name: string; description: string; inputSchema: Record<string, unknown>; readOnly: boolean };
 export const remoteToolInput = z.object({ name: safeToolName, input: z.record(z.string(), z.unknown()) });
+
+export const round1RecordId = z.string().regex(/^[a-z0-9-]{1,48}$/);
+const approvalOperation = {
+  operation: safeToolName,
+  connection: z.object({ name: z.string().min(1).max(80), version: z.number().int().positive() }).optional(),
+};
+export const mcpApprovalPreview = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("unavailable"), ...approvalOperation }),
+  z.object({ kind: z.literal("round1_mark_checked"), ...approvalOperation, operation: z.literal("mark_round1_checked"),
+    target: z.object({ recordId: round1RecordId }), changes: z.object({ marked: z.literal(true) }) }),
+  z.object({ kind: z.literal("round1_read"), ...approvalOperation, operation: z.enum(["lookup_round1_record", "fail_round1_once"]),
+    target: z.object({ recordId: round1RecordId }) }),
+]);
+export type McpApprovalPreview = z.infer<typeof mcpApprovalPreview>;
+export const mcpPublicResult = z.object({
+  recordId: round1RecordId, marked: z.boolean(), morning: z.number().int().nonnegative(),
+  afternoon: z.array(z.number().int().nonnegative()).max(3),
+});
+export type McpPublicResult = z.infer<typeof mcpPublicResult>;

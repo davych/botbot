@@ -8,16 +8,16 @@ import type { ModelChoice } from "@/shared/contracts/config";
 const defaultLabel = "Bot 默认";
 const itemClass = "flex min-h-8 items-center gap-2 rounded-sm px-2.5 py-1.5 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-60 max-md:min-h-11";
 
-export function ModelSwitcher({ models, defaultModelName, choice, channel, onChange }: {
-  models: ModelChoice[]; defaultModelName?: string; choice?: ModelChoice; channel: boolean;
-  onChange: (choice?: ModelChoice) => void;
+export function ModelSwitcher({ models, defaultModelName, choice, channel, onChange, onOpen }: {
+  models: ModelChoice[]; defaultModelName?: string; choice?: Pick<ModelChoice, "id" | "name">; channel: boolean;
+  onChange: (choice?: ModelChoice) => void; onOpen: () => void;
 }) {
   const selected = models.find(model => model.id === choice?.id);
-  const currentName = selected?.name ?? choice?.name ?? defaultModelName ?? defaultLabel;
+  const currentName = selected?.name ?? defaultModelName ?? defaultLabel;
   const nameCounts = new Map<string, number>();
   for (const { name } of models) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
 
-  return <DropdownMenu.Root>
+  return <DropdownMenu.Root onOpenChange={open => { if (open) onOpen(); }}>
     <DropdownMenu.Trigger asChild>
       <Button type="button" variant="ghost" size="sm" className="ml-auto min-w-0 max-w-[min(16rem,65%)] max-md:min-h-11"
         aria-label={"切换模型，当前为 " + currentName} title={currentName}>

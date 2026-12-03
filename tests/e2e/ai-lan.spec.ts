@@ -4,17 +4,23 @@ import { join } from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { Execution, TaskState } from "@/shared/contracts/activity";
 import type { Publication } from "@/shared/contracts/artifacts";
-import { register } from "./fixtures";
+import { fixturePassword, register } from "./fixtures";
 
 test.skip(process.env.BOTBOT_AI_LAN !== "true", "Requires the LAN TLS fixture and a test admin account");
 
 const fixtureOrigin = "https://botbot-ai-fixture.test:8443";
 const modelName = "BotBot AI 验收夹具 · 公开摘要与远程工具协议长名称测试模型";
+const imageModelName = "BotBot 图像像素验收";
+const imageModelId = "botbot-round2-image-pixels-v1";
+const sampleHashes = {
+  a: "207ad5df91a2669fc1f32b16ea99b7f0f0cbf2188df3797afa1fe315fb2db9f2",
+  b: "2feaf015a879f04c49db7f3e354ef0e370de3e858742e04815fbacfbaadc9b12",
+};
 type Id = { id: string };
-type Model = Id & { name: string; providerId: string; modelId: string };
+type Model = Id & { name: string; providerId: string; modelId: string; image: boolean; modelVersionId: string; providerVersionId: string };
 type Turn = { id: string; state: TaskState; modelVersionId: string; providerVersionId: string };
 type Snapshot = {
-  history: { id: string; body: string; replyTaskId?: string; publication?: Publication }[];
+  history: { id: string; body: string; replyTaskId?: string; publication?: Publication; attachments?: { id: string; name: string }[] }[];
   executions: Execution[];
 };
 type Mcp = Id & { name: string; version: number; tools: { name: string; readOnly: boolean }[] };
@@ -59,13 +65,49 @@ async function models(request: APIRequestContext) {
   const model = await api<Id>(request, "/api/admin/models", { name: modelName, providerId: provider.id, modelId,
     capabilities: { text: true, stream: true, tools: true, publicReasoningSummary: true } });
   expect(await api(request, "/api/admin/models", { action: "probe", id: model.id })).toEqual({ textAndStream: true });
-  return { codex: codex!, fixture: { ...model, name: modelName, providerId: provider.id, modelId } };
+  const listed = await api<{ models: Model[] }>(request, "/api/bots");
+  return { codex: codex!, fixture: listed.models.find(entry => entry.id === model.id)! };
 }
 
 async function privateThread(request: APIRequestContext, modelId: string, name: string, fields?: object) {
   const bot = await api<Id>(request, "/api/bots", { modelId, name, description: "仅用于 BotBot 合成数据验收。", ...fields });
   const thread = await api<Id>(request, "/api/threads", { botId: bot.id });
   return { bot, thread };
+}
+
+async function imageModel(request: APIRequestContext) {
+  const settings = () => api<{ models: Model[] }>(request, "/api/bots");
+  const current = (await settings()).models.find(model => model.name === imageModelName);
+  if (current) return current;
+  const keyFile = process.env.BOTBOT_AI_IMAGE_KEY_FILE;
+  if (!keyFile) throw new Error("Set BOTBOT_AI_IMAGE_KEY_FILE to the generated image fixture model-key file");
+  const providerName = "AI Round 2 · 隔离像素协议夹具";
+  const connections = await api<{ name: string; id: string }[]>(request, "/api/admin/providers");
+  const provider = connections.find(row => row.name === providerName) ?? await api<Id>(request, "/api/admin/providers", {
+    name: providerName, kind: "openai", endpoint: "https://botbot-ai-image-fixture.test:8443/v1", apiKey: (await readFile(keyFile, "utf8")).trim(),
+  });
+  const created = await api<Id>(request, "/api/admin/models", { name: imageModelName, providerId: provider.id, modelId: imageModelId,
+    capabilities: { text: true, stream: true, image: true, tools: false } });
+  expect(await api(request, "/api/admin/models", { action: "probe", id: created.id })).toEqual({ textAndStream: true });
+  return (await settings()).models.find(model => model.id === created.id)!;
+}
+
+async function chooseModel(page: Page, name: string) {
+  await page.getByRole("button", { name: /^切换模型，当前为/ }).click();
+  await page.getByRole("menuitemradio", { name, exact: true }).click();
+}
+
+async function uploadSample(page: Page, key: keyof typeof sampleHashes) {
+  await page.getByRole("button", { name: "添加素材", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "添加素材" });
+  await dialog.getByLabel("上传图片").setInputFiles(`docs/fixtures/round2/${key}/sample.png`);
+  const pending = page.waitForResponse(response => /\/assets$/.test(response.url()) && response.request().method() === "POST");
+  await dialog.getByRole("button", { name: "上传并选中" }).click();
+  const response = await pending;
+  expect(response.status()).toBe(201);
+  await dialog.getByRole("button", { name: "关闭" }).click();
+  const asset: Id = await response.json();
+  return asset;
 }
 
 const snapshot = (page: Page, id: string) => api<Snapshot>(page.request, "/api/threads/" + id);
@@ -92,11 +134,14 @@ async function send(page: Page, text: string): Promise<Turn> {
 }
 
 const card = (page: Page, task: Id) => page.locator(`[data-task-id='${task.id}']`);
+const toolTrigger = (page: Page, task: Id, name: string) => card(page, task).locator('[data-slot="tool-fallback-trigger"]').filter({ hasText: name });
+const reasoningTrigger = (page: Page, task: Id) => card(page, task).getByRole("button", { name: /^公开推理摘要/ });
+const privateToolFields = /AI_FIXTURE_PRIVATE|AI_FIXTURE_INTERNAL|encrypted_content|"(?:probe|privateProbe|nested|authorization|args|secret)"/i;
 async function events(page: Page, task: Id) {
   const response = await page.request.get(`/api/tasks/${task.id}/events`);
   expect(response.ok()).toBe(true);
   const text = await response.text();
-  expect(text).not.toMatch(/AI_FIXTURE_PRIVATE|AI_FIXTURE_INTERNAL|encrypted_content|"recordId"/);
+  expect(text).not.toMatch(privateToolFields);
   return text;
 }
 
@@ -142,21 +187,19 @@ test("ISSUE-012/013/006 public summary, real deltas, replay, model keyboard and 
   await expect(card(page, live).getByText("先核对合成记录中的人数。", { exact: true })).toBeVisible();
   const body = card(page, live).locator("[data-streamed-reply]");
   await expect(body).toHaveText("【受控模型】第一段。");
-  await card(page, live).locator("summary").click();
-  await expect(card(page, live).getByText("公开推理摘要")).toBeHidden();
-  await card(page, live).locator("summary").click();
-  await expect(card(page, live).getByText("公开推理摘要")).toBeVisible();
+  await expect(reasoningTrigger(page, live)).toHaveAttribute("aria-expanded", "false");
+  await reasoningTrigger(page, live).click();
+  await expect(reasoningTrigger(page, live)).toHaveAttribute("aria-expanded", "true");
   await picture(page, "summary-stream-390");
   const first = await settled(page, thread.id, live.id);
   expect(first.reply?.body).toBe("【受控模型】第一段。第二段核对合成记录。最终标记 BOTBOT_AI_FIXTURE_V1。");
   expect(first.execution.progress.summaries.map(row => row.text)).toEqual(["先核对合成记录中的人数。再确认各时段合计。"]);
   expect(await events(page, live)).toContain("TEXT_MESSAGE_CONTENT");
   await page.reload();
-  await card(page, live).locator("summary").click();
+  await expect(reasoningTrigger(page, live)).toHaveAttribute("aria-expanded", "false");
+  await reasoningTrigger(page, live).click();
   await expect(card(page, live).getByText("先核对合成记录中的人数。再确认各时段合计。", { exact: true })).toBeVisible();
-  await expect(trigger).toHaveAttribute("title", "Codex Local");
-  await trigger.click();
-  await page.getByRole("menuitemradio", { name: modelName }).click();
+  await expect(trigger).toHaveAttribute("title", modelName);
 
   const cursors: number[] = [];
   await page.route(/\/api\/tasks\/[^/]+\/events\?follow=true/, async route => {
@@ -199,48 +242,59 @@ test("ISSUE-012/013/006 public summary, real deltas, replay, model keyboard and 
   expect(fixture.id).not.toBe(codex.id);
 });
 
-test("ISSUE-014 real HTTPS MCP discovery, approval gate, denial, cancellation and failure retry", async ({ page, browser }) => {
+test("ISSUE-014/017 real HTTPS MCP and Assistant UI approval, denial, cancellation and failure retry", async ({ page, browser }) => {
   test.setTimeout(140_000);
   await signIn(page.request);
   const { fixture } = await models(page.request);
   const prefix = suffix();
-  const mcp = await api<Mcp>(page.request, "/api/mcp", { name: "AI R1 HTTPS MCP " + prefix, scope: "system", url: fixtureOrigin + "/mcp",
-    enabled: true, allowRead: true, auth: { kind: "none" } });
-  expect(mcp.tools).toEqual([{ name: "lookup_round1_record", readOnly: true }, { name: "fail_round1_once", readOnly: true },
+  const connections = await api<Mcp[]>(page.request, "/api/mcp");
+  const mcp = connections.find(entry => entry.name === "AI R1 HTTPS MCP 254d21b2") ?? await api<Mcp>(page.request, "/api/mcp", {
+    name: "AI R1 HTTPS MCP " + prefix, scope: "system", url: fixtureOrigin + "/mcp", enabled: true, allowRead: true, auth: { kind: "none" },
+  });
+  expect(mcp.tools).toMatchObject([{ name: "lookup_round1_record", readOnly: true }, { name: "fail_round1_once", readOnly: true },
     { name: "mark_round1_checked", readOnly: false }]);
-  const name = "AI R1 MCP 测试 Bot " + prefix;
+  const name = "[R2-DEV] MCP Bot " + prefix;
   const { bot, thread } = await privateThread(page.request, fixture.id, name, { kind: "system", published: true, mcpIds: [mcp.id] });
   const remoteRecord = async (id: string) => {
     const result = await api<{ preview: string }>(page.request, "/api/mcp", { action: "test", id: mcp.id,
       tool: { name: "lookup_round1_record", input: { recordId: id } } });
     return JSON.parse(result.preview) as { marker: string; marked: boolean; morning: number; afternoon: number[] };
   };
-  const waiting = async (task: Turn) => {
-    await expect(card(page, task).getByText(/mark_round1_checked.*需审批/)).toBeVisible();
-    const items = await api<{ id: string; name: string }[]>(page.request, `/api/tasks/${task.id}/approvals`);
+  const waiting = async (task: Turn, recordId: string) => {
+    const tool = card(page, task).locator('[data-slot="tool-fallback-root"]');
+    await expect(toolTrigger(page, task, "mark_round1_checked")).toContainText("等待审批");
+    await expect(tool).toContainText(recordId);
+    await expect(tool).toContainText(mcp.name + " · v" + mcp.version);
+    await expect(tool).toContainText("marked → true");
+    await expect(tool.getByRole("button", { name: "批准执行" })).toBeVisible();
+    const items = await api<{ id: string; name: string; preview: unknown }[]>(page.request, `/api/tasks/${task.id}/approvals`);
     expect(items).toHaveLength(1);
-    expect(items[0]).not.toHaveProperty("args");
+    expect(items[0].preview).toEqual({ kind: "round1_mark_checked", operation: "mark_round1_checked",
+      connection: { name: mcp.name, version: mcp.version }, target: { recordId }, changes: { marked: true } });
+    expect(JSON.stringify(items)).not.toMatch(privateToolFields);
+    expect(JSON.stringify(await snapshot(page, thread.id))).not.toMatch(privateToolFields);
     return items[0];
   };
-  const resolve = async (approved: boolean) => {
+  const resolve = async (task: Turn, approved: boolean) => {
     await page.getByRole("button", { name: "待审批", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "会话详情" });
-    await dialog.getByRole("button", { name: approved ? "批准执行" : "拒绝", exact: true }).click();
-    await expect(dialog.getByRole("button", { name: "批准执行" })).toHaveCount(0);
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(toolTrigger(page, task, "mark_round1_checked")).toBeFocused();
+    await card(page, task).getByRole("button", { name: approved ? "批准执行" : "拒绝", exact: true }).click();
+    await expect(card(page, task).getByRole("button", { name: "批准执行" })).toHaveCount(0);
   };
   try {
     await page.goto("/?thread=" + thread.id);
     const read = await send(page, "/ai-fixture mcp-read " + prefix + "-read");
-    await expect(card(page, read).getByText(/lookup_round1_record.*调用中/)).toBeVisible();
+    await expect(toolTrigger(page, read, "lookup_round1_record")).toContainText("调用中");
     const response = await settled(page, thread.id, read.id);
     expect(response.reply?.body).toContain("AI_R1_READ_OK_V1");
     expect(await remoteRecord(prefix + "-read")).toMatchObject({ marker: "AI_R1_READ_OK_V1", morning: 5, afternoon: [3, 2, 2], marked: false });
     expect(await events(page, read)).toContain('"state":"started"');
+    await toolTrigger(page, read, "lookup_round1_record").click();
+    await expect(card(page, read).locator('[data-slot="tool-fallback-result"]')).toContainText('"marked": false');
 
     const writeId = prefix + "-approve";
     const write = await send(page, "/ai-fixture mcp-write " + writeId);
-    const approval = await waiting(write);
+    const approval = await waiting(write, writeId);
     expect((await remoteRecord(writeId)).marked).toBe(false);
     const guest = await browser.newContext({ baseURL: process.env.BOTBOT_TEST_URL });
     try {
@@ -249,16 +303,19 @@ test("ISSUE-014 real HTTPS MCP discovery, approval gate, denial, cancellation an
       expect(forbidden.status()).toBe(404);
     } finally { await guest.close(); }
     await page.reload();
-    await waiting(write);
+    await waiting(write, writeId);
     await picture(page, "mcp-waiting-approval");
-    await resolve(true);
+    await resolve(write, true);
     expect((await settled(page, thread.id, write.id)).reply?.body).toContain("AI_R1_WRITE_OK_V1");
     expect((await remoteRecord(writeId)).marked).toBe(true);
+    expect((await page.request.post(`/api/tasks/${write.id}/approvals`, { data: { id: approval.id, approved: true } })).status()).toBe(409);
 
     const denyId = prefix + "-deny";
     const denied = await send(page, "/ai-fixture mcp-write " + denyId);
-    await waiting(denied);
-    await resolve(false);
+    await waiting(denied, denyId);
+    await expect(card(page, denied)).not.toContainText(writeId);
+    await picture(page, "mcp-second-target");
+    await resolve(denied, false);
     const afterDenial = await settled(page, thread.id, denied.id);
     expect(afterDenial.execution.progress.tools[0].state).toBe("denied");
     expect(afterDenial.reply?.body).toBe("远程操作未执行。");
@@ -266,7 +323,7 @@ test("ISSUE-014 real HTTPS MCP discovery, approval gate, denial, cancellation an
 
     const stopId = prefix + "-stop";
     const stopped = await send(page, "/ai-fixture mcp-write " + stopId);
-    await waiting(stopped);
+    await waiting(stopped, stopId);
     await page.getByRole("button", { name: "停止任务" }).click();
     await settled(page, thread.id, stopped.id, "cancelled");
     expect((await remoteRecord(stopId)).marked).toBe(false);
@@ -274,26 +331,37 @@ test("ISSUE-014 real HTTPS MCP discovery, approval gate, denial, cancellation an
     const failure = await send(page, "/ai-fixture mcp-fail " + prefix + "-fail");
     await settled(page, thread.id, failure.id, "needs_attention");
     await page.reload();
-    await card(page, failure).locator("summary").click();
-    await expect(card(page, failure).getByText(/fail_round1_once.*失败/)).toBeVisible();
-    const retry = await api<Id>(page.request, `/api/tasks/${failure.id}/retry`, {});
+    await expect(toolTrigger(page, failure, "fail_round1_once")).toContainText("工具失败");
+    await toolTrigger(page, failure, "fail_round1_once").click();
+    const retryResponse = page.waitForResponse(response => response.url().endsWith(`/api/tasks/${failure.id}/retry`));
+    await card(page, failure).getByRole("button", { name: "重试同一请求" }).click();
+    const retry: Id = await (await retryResponse).json();
     expect((await settled(page, thread.id, retry.id)).reply?.body).toContain("AI_R1_READ_OK_V1");
     const interrupted = await send(page, "/ai-fixture mcp-slow " + prefix + "-abort-read");
-    await expect(card(page, interrupted).getByText(/lookup_round1_record.*调用中/)).toBeVisible();
+    await expect(toolTrigger(page, interrupted, "lookup_round1_record")).toContainText("调用中");
     await page.getByRole("button", { name: "停止任务" }).click();
     await settled(page, thread.id, interrupted.id, "cancelled");
-    await expect(card(page, interrupted).getByText(/lookup_round1_record.*已停止/)).toBeVisible();
+    await expect(toolTrigger(page, interrupted, "lookup_round1_record")).toContainText("已停止");
     const dispatchedId = prefix + "-abort-write";
     const dispatched = await send(page, "/ai-fixture mcp-slow-write " + dispatchedId);
-    await waiting(dispatched);
-    await resolve(true);
-    await expect(card(page, dispatched).getByText(/mark_round1_checked.*调用中/)).toBeVisible();
+    await waiting(dispatched, dispatchedId);
+    await resolve(dispatched, true);
+    await expect(toolTrigger(page, dispatched, "mark_round1_checked")).toContainText("调用中");
     await page.getByRole("button", { name: "停止任务" }).click();
     await settled(page, thread.id, dispatched.id, "cancelled");
     expect((await remoteRecord(dispatchedId)).marked).toBe(false);
     expect((await page.request.post(`/api/tasks/${dispatched.id}/retry`, { data: {} })).status()).toBe(409);
     for (const task of [write, denied, stopped, failure, retry, interrupted, dispatched]) await events(page, task);
-    console.info("ISSUE-014 MCP", { threadId: thread.id, version: mcp.version, recordPrefix: prefix, read: read.id, write: write.id,
+    await page.reload();
+    await toolTrigger(page, denied, "mark_round1_checked").click();
+    await expect(card(page, denied)).toContainText(denyId);
+    await toolTrigger(page, stopped, "mark_round1_checked").click();
+    await expect(card(page, stopped)).toContainText(stopId);
+    await page.goto("/admin");
+    await page.getByRole("button", { name: "系统 MCP", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "系统 MCP" }).locator("[data-server-id]").filter({ hasText: mcp.name })).toBeVisible();
+    await picture(page, "mcp-managed-connections");
+    console.info("ISSUE-014/017 MCP", { threadId: thread.id, connectionId: mcp.id, version: mcp.version, recordPrefix: prefix, read: read.id, write: write.id,
       denied: denied.id, stopped: stopped.id, failure: failure.id, retry: retry.id, interrupted: interrupted.id, dispatched: dispatched.id });
   } finally {
     await api(page.request, "/api/bots", { id: bot.id, modelId: fixture.id, name, description: "仅用于 BotBot 合成数据验收。",
@@ -325,11 +393,11 @@ test("ISSUE-015 pinned Skill versions and an unbound request", async ({ page }) 
   expect((await settled(page, thread.id, clean.id)).reply?.body).toBe("BOTBOT_AI_SKILL_UNBOUND");
   await page.reload();
   for (const [task, version] of [[one, 1], [two, 2]] as const) {
-    await card(page, task).locator("summary").click();
     await expect(card(page, task).getByText(`${skillName} · v${version}`)).toBeVisible();
-    await expect(card(page, task).getByRole("list", { name: "工具调用" })).toHaveCount(0);
+    await expect(card(page, task).locator('[data-slot="tool-fallback-root"]')).toHaveCount(0);
   }
   expect((await snapshot(page, thread.id)).executions.find(row => row.id === clean.id)?.progress.skills).toEqual([]);
+  await expect(card(page, clean).getByText("本次未加载 Skill", { exact: true })).toBeVisible();
   await picture(page, "skill-history");
   console.info("ISSUE-015", { threadId: thread.id, skillName, one: one.id, two: two.id, clean: clean.id });
 });
@@ -541,4 +609,258 @@ test("ISSUE-001–003/007/011 and default Codex Local without a public summary",
   await expect(input).toBeEditable();
   await picture(page, "codex-artifact-review");
   console.info("ISSUE-001/002/003/007/011", { threadId: room.threadId, ordinary: ordinary.id, v1, v2, review: reviewTask.id });
+});
+
+test("Round 2 old LAN baseline reproduces live draft loss, model reset and metadata-only images", async ({ page }) => {
+  test.skip(process.env.BOTBOT_AI_OLD_BASELINE !== "true", "Run only on the prior LAN release");
+  await signIn(page.request);
+  const { codex } = await models(page.request);
+  const { thread } = await privateThread(page.request, codex.id, "[R2-DEV] 基线复现 " + suffix());
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/?thread=" + thread.id);
+  await chooseModel(page, modelName);
+  const slow = await send(page, "/ai-fixture slow");
+  await expect(card(page, slow).locator("[data-streamed-reply]")).toBeVisible();
+  await page.getByRole("textbox", { name: "消息" }).fill("[R2-DEV] 运行中刷新草稿");
+  await picture(page, "baseline-live-draft-before");
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "消息" })).toHaveValue("");
+  await expect(page.getByRole("button", { name: /^切换模型/ })).toHaveAttribute("title", "Codex Local");
+  await picture(page, "baseline-live-draft-after");
+  await page.getByRole("button", { name: "停止任务" }).click();
+  await settled(page, thread.id, slow.id, "cancelled");
+  await chooseModel(page, modelName);
+  await uploadSample(page, "a");
+  const task = await send(page, "/ai-fixture no-summary");
+  const { execution, result } = await settled(page, thread.id, task.id);
+  expect(result.history.find(row => row.id === execution.messageId)?.attachments).toBeUndefined();
+  console.info("Round 2 baseline", { threadId: thread.id, oldBuild: "rnmbYMEmLALW1D-gcafVQ", draftLost: true, modelReset: true, messageHasImage: false });
+});
+
+test("ISSUE-016/018 same URL draft restoration, model recovery and two-tab idempotency", async ({ page, context }) => {
+  test.setTimeout(130_000);
+  await signIn(page.request);
+  const { codex, fixture } = await models(page.request);
+  const image = await imageModel(page.request);
+  const { thread } = await privateThread(page.request, codex.id, "[R2-DEV] 草稿和模型 " + suffix());
+  const other = await privateThread(page.request, fixture.id, "[R2-DEV] 独立会话 " + suffix());
+  const href = "/?thread=" + thread.id;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(href);
+  await chooseModel(page, modelName);
+  const slow = await send(page, "/ai-fixture slow");
+  await expect(card(page, slow).locator("[data-streamed-reply]")).toBeVisible();
+  await chooseModel(page, image.name);
+  const asset = await uploadSample(page, "a");
+  const field = page.getByRole("textbox", { name: "消息" });
+  const button = page.getByRole("button", { name: "发送", exact: true });
+  const trigger = page.getByRole("button", { name: /^切换模型/ });
+  const draftText = "[R2-DEV] 运行中刷新草稿 " + suffix();
+  await field.fill(draftText);
+  await field.press("Enter");
+  await expect(button).toBeDisabled();
+  await page.reload();
+  await expect(field).toHaveValue(draftText);
+  await expect(trigger).toHaveAttribute("title", image.name);
+  await expect(page.getByRole("button", { name: "移除 sample.png" })).toBeVisible();
+  await expect(page.getByText("草稿会保留，任务结束后可手动发送。")).toBeVisible();
+  await picture(page, "draft-running-reload-390");
+  await page.getByRole("button", { name: "停止任务" }).click();
+  await settled(page, thread.id, slow.id, "cancelled");
+  await page.goto(`/?thread=${other.thread.id}`);
+  await expect(field).toHaveValue("");
+  await expect(trigger).toHaveAttribute("title", modelName);
+  await expect(page.getByRole("button", { name: "移除 sample.png" })).toHaveCount(0);
+  await page.goto(href);
+  await expect(field).toHaveValue(draftText);
+  await expect(page.getByText("可以手动发送草稿。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "移除 sample.png" })).toBeVisible();
+  await chooseModel(page, "Bot 默认");
+  await expect(trigger).toHaveAttribute("title", "Codex Local");
+  await expect(button).toBeDisabled();
+  await page.getByRole("button", { name: "移除 sample.png" }).click();
+  await chooseModel(page, modelName);
+
+  const peer = await context.newPage();
+  try {
+    await peer.goto(href);
+    await expect(peer.getByRole("textbox", { name: "消息" })).toHaveValue(draftText);
+    const ids: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await context.route("**/api/ag-ui", async route => {
+      ids.push(route.request().postDataJSON().messages[0].id);
+      if (ids.length === 2) release();
+      await gate;
+      return route.continue();
+    });
+    try {
+      const submissions = [page, peer].map(tab => tab.waitForResponse(response => response.url().endsWith("/api/ag-ui")));
+      await Promise.all([button.click(), peer.getByRole("button", { name: "发送", exact: true }).click()]);
+      const outcomes = await Promise.all(submissions);
+      const results: { tasks: Turn[] }[] = await Promise.all(outcomes.map(response => response.json()));
+      expect(new Set(ids).size).toBe(1);
+      expect(results[0].tasks[0].id).toBe(results[1].tasks[0].id);
+      await settled(page, thread.id, results[0].tasks[0].id);
+    } finally { release(); await context.unroute("**/api/ag-ui"); }
+    await expect(field).toHaveValue("");
+    await expect(peer.getByRole("textbox", { name: "消息" })).toHaveValue("");
+    expect((await snapshot(page, thread.id)).history.filter(row => row.body === draftText)).toHaveLength(1);
+  } finally { await peer.close(); }
+
+  const sendReached = new Promise<() => void>(resolve => {
+    void page.route("**/api/ag-ui", async route => {
+      const response = await route.fetch();
+      await new Promise<void>(release => resolve(release));
+      await route.fulfill({ response });
+    }, { times: 1 });
+  });
+  await field.fill("/ai-fixture no-summary");
+  await button.click();
+  const release = await sendReached;
+  await field.fill("提交期间新增的草稿 " + suffix());
+  const edited = await field.inputValue();
+  release();
+  await expect(page.getByText("BOTBOT_AI_FIXTURE_V1", { exact: false }).last()).toBeVisible();
+  await page.reload();
+  await expect(field).toHaveValue(edited);
+
+  const tempName = "[R2-DEV] 临时停用模型 " + suffix();
+  const temporary = await api<Id>(page.request, "/api/admin/models", { name: tempName, providerId: fixture.providerId,
+    modelId: "botbot-round1-fixture-v1", capabilities: { text: true, stream: true, tools: true, publicReasoningSummary: true } });
+  await page.goto(`/?thread=${other.thread.id}`);
+  await Promise.all([page.waitForResponse(response => response.url().endsWith("/api/workspace")), chooseModel(page, tempName)]);
+  await api(page.request, "/api/admin/models", { id: temporary.id, name: tempName, providerId: fixture.providerId,
+    modelId: "botbot-round1-fixture-v1", enabled: false, capabilities: { tools: true, publicReasoningSummary: true } });
+  await field.fill("/ai-fixture no-summary");
+  const rejected = page.waitForResponse(response => response.url().endsWith("/api/ag-ui"));
+  await button.click();
+  expect((await rejected).status()).toBe(409);
+  await expect(field).toHaveValue("/ai-fixture no-summary");
+  await expect(page.getByText(/模型已停用。下一条将使用 Bot 默认模型/)).toBeVisible();
+  await expect(trigger).toHaveAttribute("title", modelName);
+  await picture(page, "model-fallback-390");
+  const fallback = await send(page, "/ai-fixture no-summary");
+  expect(fallback.modelVersionId).toBe(fixture.modelVersionId);
+  expect(fallback.providerVersionId).toBe(fixture.providerVersionId);
+  const executed = await settled(page, other.thread.id, fallback.id);
+  expect(executed.execution.model).toMatchObject({ name: modelName, modelId: "botbot-round1-fixture-v1", used: true });
+  await expect(card(page, fallback).getByText(/执行模型.*botbot-round1-fixture-v1/)).toBeVisible();
+  console.info("ISSUE-016/018", { threadId: thread.id, other: other.thread.id, assetId: asset.id, stopped: slow.id, fallback: fallback.id, sameDraftPosts: 1 });
+});
+
+test("ISSUE-019 sends two same-name PNGs to the image model and validates channel and private access", async ({ page, context, browser }) => {
+  test.setTimeout(105_000);
+  await signIn(page.request);
+  const { codex } = await models(page.request);
+  const image = await imageModel(page.request);
+  expect(image.image).toBe(true);
+  expect(codex.image).toBe(false);
+  const name = "[R2-DEV] 图像像素 " + suffix();
+  const { bot, thread } = await privateThread(page.request, codex.id, name);
+  await page.goto(`/?thread=${thread.id}`);
+  const input = page.getByRole("textbox", { name: "消息" });
+  const trigger = page.getByRole("button", { name: /^切换模型/ });
+  const button = page.getByRole("button", { name: "发送", exact: true });
+  await expect(page.getByText("Codex Local 不支持图片输入。", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "添加素材", exact: true }).click();
+  await expect(page.getByLabel("上传图片")).toBeDisabled();
+  await page.getByRole("dialog", { name: "添加素材" }).getByRole("button", { name: "关闭" }).click();
+  await chooseModel(page, image.name);
+  const a = await uploadSample(page, "a");
+  const phrase = "请回显图片像素校验值。";
+  await input.fill(phrase);
+  await chooseModel(page, "Bot 默认");
+  await expect(trigger).toHaveAttribute("title", "Codex Local");
+  await expect(button).toBeDisabled();
+  await expect(page.getByRole("button", { name: "移除 sample.png" })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await picture(page, "image-blocked-390");
+  const sendRoute = `/api/threads/${thread.id}/messages`;
+  const direct = await page.request.post(sendRoute, { data: { clientId: randomUUID(), text: phrase, options: { assetIds: [a.id] } } });
+  expect(direct.status()).toBe(409);
+  const staleRoute = await page.request.post(sendRoute, { data: { clientId: randomUUID(), text: phrase, options: { assetIds: [a.id] },
+    modelRoutes: [{ botId: bot.id, modelVersionId: image.modelVersionId, providerVersionId: image.providerVersionId }] } });
+  expect(staleRoute.status()).toBe(409);
+  const temporaryName = "[R2-DEV] 临时图片模型 " + suffix();
+  const temporaryConfig = { name: temporaryName, providerId: image.providerId, modelId: imageModelId, capabilities: { image: true } };
+  const temporary = await api<Id>(page.request, "/api/admin/models", temporaryConfig);
+  await Promise.all([page.waitForResponse(response => response.url().endsWith("/api/workspace")), chooseModel(page, temporaryName)]);
+  await api(page.request, "/api/admin/models", { ...temporaryConfig, id: temporary.id, enabled: false });
+  const invalid = page.waitForResponse(response => response.url().endsWith("/api/ag-ui"));
+  await button.click();
+  expect((await invalid).status()).toBe(409);
+  await expect(page.getByText(/模型已停用。下一条将使用 Bot 默认模型 Codex Local/)).toBeVisible();
+  await expect(button).toBeDisabled();
+  await expect(page.getByRole("button", { name: "移除 sample.png" })).toBeVisible();
+  await chooseModel(page, image.name);
+  const first = await send(page, phrase);
+  expect((await settled(page, thread.id, first.id)).reply?.body).toBe("BOTBOT_IMAGE_PIXELS_V1 " + sampleHashes.a);
+  const b = await uploadSample(page, "b");
+  const second = await send(page, phrase);
+  const secondResult = await settled(page, thread.id, second.id);
+  expect(secondResult.reply?.body).toBe("BOTBOT_IMAGE_PIXELS_V1 " + sampleHashes.b);
+  expect(secondResult.result.history.find(row => row.id === secondResult.execution.messageId)?.attachments).toEqual([expect.objectContaining({ id: b.id })]);
+  expect([first, second].every(task => task.modelVersionId === image.modelVersionId && task.providerVersionId === image.providerVersionId)).toBe(true);
+  await page.reload();
+  const pictures = page.getByRole("img", { name: "sample.png", exact: true });
+  await expect(pictures).toHaveCount(2);
+  for (const picture of await pictures.all()) await expect.poll(() => picture.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(32);
+  await picture(page, "images-in-history-390");
+  const channel = await api<Id & { threadId: string }>(context.request, "/api/channels", { name });
+  await api(context.request, `/api/channels/${channel.id}`, { action: "bind", botId: bot.id });
+  const { actor: owner } = await api<{ actor: Id }>(context.request, "/api/workspace");
+  await page.goto(`/?thread=${channel.threadId}`);
+  await page.evaluate(({ ownerId, threadId, assetId }) => {
+    const key = `botbot.draft.v1.${ownerId}.${threadId}`;
+    const id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    localStorage.setItem(`${key}.${id}`, JSON.stringify({ id, text: "保留文字并恢复素材", assetIds: [assetId], botIds: [] }));
+    localStorage.setItem(key, id);
+  }, { ownerId: owner.id, threadId: channel.threadId, assetId: a.id });
+  await page.reload();
+  await expect(page.getByText(/部分草稿素材不存在或已失去访问权限/)).toBeVisible();
+  await expect(button).toBeDisabled();
+  await page.getByRole("button", { name: "移除 素材 1 不可用" }).click();
+  await expect(input).toHaveValue("保留文字并恢复素材");
+  await expect(button).toBeEnabled();
+  const password = fixturePassword();
+  const member = await browser.newContext({ baseURL: process.env.BOTBOT_TEST_URL });
+  try {
+    const { email } = await register(member.request, "[R2-DEV] 图像频道成员", { password });
+    const denied = await member.request.get(`/api/assets/${a.id}/content`);
+    expect(denied.status()).toBe(404);
+    await api(context.request, `/api/channels/${channel.id}`, { action: "invite", email });
+    const { invites } = await api<{ invites: { id: string }[] }>(member.request, "/api/workspace");
+    await api(member.request, "/api/channels/invitations", { id: invites[0].id, accept: true });
+    const memberPage = await member.newPage();
+    await memberPage.goto(`/?thread=${channel.threadId}`);
+    const memberAsset = await uploadSample(memberPage, "a");
+    const membershipPost = memberPage.waitForResponse(response => response.url().endsWith("/api/ag-ui"));
+    await memberPage.getByRole("textbox", { name: "消息" }).fill("仅发给频道成员");
+    await memberPage.getByRole("button", { name: "发送", exact: true }).click();
+    expect((await (await membershipPost).json()).tasks).toEqual([]);
+    expect((await context.request.get(`/api/assets/${memberAsset.id}/content`)).status()).toBe(200);
+    expect((await member.request.post(`/api/threads/${channel.threadId}/messages`, { data: { clientId: randomUUID(), text: phrase,
+      options: { assetIds: [a.id] }, botIds: [bot.id] } })).status()).toBe(404);
+    await memberPage.getByRole("button", { name: `@${name}`, exact: true }).click();
+    await memberPage.getByRole("textbox", { name: "消息" }).fill(phrase);
+    await expect(memberPage.getByText("Codex Local 不支持图片输入。", { exact: true })).toBeVisible();
+    await chooseModel(memberPage, image.name);
+    await uploadSample(memberPage, "b");
+    const channelTask = await send(memberPage, phrase);
+    expect((await settled(memberPage, channel.threadId, channelTask.id)).reply?.body).toBe("BOTBOT_IMAGE_PIXELS_V1 " + sampleHashes.b);
+    await page.goto(`/?thread=${channel.threadId}`);
+    await page.getByRole("textbox", { name: "消息" }).fill("频道所有者保留的草稿 " + suffix());
+    await page.getByRole("button", { name: "退出", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "登录工作区" })).toBeVisible();
+    await page.getByLabel("邮箱").fill(email);
+    await page.getByLabel("密码").fill(password);
+    await page.getByRole("button", { name: "登录", exact: true }).click();
+    await expect(page.getByRole("button", { name: "退出", exact: true })).toBeVisible();
+    await page.goto(`/?thread=${channel.threadId}`);
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "消息" })).toHaveValue("");
+    console.info("ISSUE-019", { threadId: thread.id, channelThreadId: channel.threadId, first: first.id, second: second.id,
+      channelTask: channelTask.id, model: imageModelId, profileId: image.id, route: image.providerVersionId, checksums: sampleHashes });
+  } finally { await member.close(); }
 });

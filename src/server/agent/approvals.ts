@@ -7,15 +7,18 @@ import { webQueue } from "../queue";
 import { channelEvent } from "../services/channel-events";
 import { checkRun, lockThread, nextTask, requireTaskAccess, saveEvents, type RunningTask } from "./state";
 import { activityEvent } from "@/shared/contracts/activity";
+import { mcpApprovalPreview } from "@/shared/contracts/mcp";
+import { callPreview, type ScopedTool } from "../mcp/config";
 
-export async function prepareRemote(task: RunningTask, callId: string, readOnly: boolean, label: string) {
+export async function prepareRemote(task: RunningTask, callId: string, tool: ScopedTool) {
   return db.transaction(async tx => {
     await checkRun(tx, task);
     const call = await tx.query.toolCalls.findFirst({ where: eq(toolCalls.id, callId) });
-    if (!call || call.taskId !== task.id || ["succeeded", "denied"].includes(call.state)) return "done" as const;
-    if (readOnly) {
+    if (!call || call.taskId !== task.id || call.name !== tool.alias || ["succeeded", "denied"].includes(call.state)) return "done" as const;
+    if (tool.readOnly) {
       await tx.update(toolCalls).set({ state: "started", updatedAt: new Date() }).where(eq(toolCalls.id, callId));
-      await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id: callId, state: "started" })]);
+      await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id: callId, state: "started" }),
+        activityEvent({ kind: "approval_preview", id: callId, preview: await callPreview(tool, call.args) })]);
       return "execute" as const;
     }
     if (call.state === "started") return "unknown" as const;
@@ -27,17 +30,21 @@ export async function prepareRemote(task: RunningTask, callId: string, readOnly:
     }
     if (existing?.state === "denied") return "done" as const;
     const expiresAt = new Date(Date.now() + 24 * 60 * 60_000);
-    const approval = existing ?? (await tx.insert(toolApprovals).values({ taskId: task.id, callId: call.id, expiresAt }).returning())[0];
+    const approval = existing ?? (await tx.insert(toolApprovals).values({ taskId: task.id, callId: call.id, expiresAt,
+      preview: mcpApprovalPreview.parse(await callPreview(tool, call.args)),
+    }).returning())[0];
+    const preview = mcpApprovalPreview.safeParse(approval.preview).data;
     await tx.update(toolCalls).set({ state: "waiting_approval", updatedAt: new Date() }).where(eq(toolCalls.id, call.id));
     await tx.update(tasks).set({ state: "waiting_approval", updatedAt: new Date() }).where(eq(tasks.id, task.id));
     await tx.update(agentRuns).set({ state: "waiting_approval", updatedAt: new Date() }).where(eq(agentRuns.id, task.runId));
     await saveEvents(tx, task.id, [
       activityEvent({ kind: "tool", id: callId, state: "waiting_approval" }),
+      ...(preview ? [activityEvent({ kind: "approval_preview", id: callId, preview })] : []),
       { type: EventType.STATE_SNAPSHOT, snapshot: { taskId: task.id, state: "waiting_approval" } },
       {
         type: EventType.RUN_FINISHED, threadId: task.threadId, runId: task.runId,
         outcome: { type: "interrupt", interrupts: [{
-          id: approval.id, reason: "tool_call", message: "确认执行 " + label, toolCallId: call.id, expiresAt: expiresAt.toISOString(),
+          id: approval.id, reason: "tool_call", message: "确认执行 " + tool.name, toolCallId: call.id, expiresAt: approval.expiresAt.toISOString(),
         }] },
       },
     ]);
@@ -57,10 +64,13 @@ export async function approvals(actorId: string, taskId: string) {
   const task = await actorTask(actorId, taskId);
   if (task.state !== "waiting_approval") return [];
   const rows = await db.select({
-    id: toolApprovals.id, expiresAt: toolApprovals.expiresAt, name: toolCalls.name,
+    id: toolApprovals.id, expiresAt: toolApprovals.expiresAt, name: toolCalls.name, preview: toolApprovals.preview,
   }).from(toolApprovals).innerJoin(toolCalls, eq(toolApprovals.callId, toolCalls.id))
     .where(and(eq(toolApprovals.taskId, taskId), eq(toolApprovals.state, "pending")));
-  return rows.map(row => ({ ...row, name: row.name.replace(/^mcp_[0-9a-f]{16}_/, "") }));
+  return rows.map(({ preview: stored, ...row }) => {
+    const preview = mcpApprovalPreview.safeParse(stored).data;
+    return { ...row, name: preview?.operation ?? row.name.replace(/^mcp_[0-9a-f]{16}_/, ""), preview };
+  });
 }
 
 export async function respond(actorId: string, taskId: string, approvalId: string, approved: boolean) {

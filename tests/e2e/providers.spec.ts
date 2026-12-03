@@ -179,15 +179,14 @@ test("administrators open two configured routes and members select a real route 
     await switchModel.click();
     await deepseekModel.click();
     await page.reload();
-    await expect(switchModel).toHaveText(gateway.label);
+    await expect(switchModel).toHaveText(deepseek.label);
     await expect(page.getByText(deepseek.answer, { exact: true })).toBeVisible();
-    await switchModel.click();
-    await deepseekModel.click();
     await create(admin.request, "/api/admin/models", {
       id: routeB.modelProfileId, providerId: routeB.providerId, name: deepseek.label, modelId: deepseek.model, enabled: false, capabilities: { tools: true },
     });
     await send(page, "保留这段待发文字。");
     await expect(page.getByRole("alert").filter({ hasText: "请选择其他模型或切回 Bot 默认" })).toBeVisible();
+    await expect(page.getByText(/模型已停用。下一条将使用 Bot 默认模型/)).toBeVisible();
     await expect(page.getByRole("textbox", { name: "消息", exact: true })).toHaveValue("保留这段待发文字。");
     await create(admin.request, "/api/admin/models", {
       id: routeB.modelProfileId, providerId: routeB.providerId, name: deepseek.label, modelId: deepseek.model, capabilities: { tools: true },
@@ -211,9 +210,11 @@ test("administrators open two configured routes and members select a real route 
     await expect(page.getByText(deepseek.answer, { exact: true })).toBeVisible();
     expect(seen.at(-1)).toMatchObject({ path: deepseek.path + "/chat/completions", text: expect.stringContaining("@演示助手") });
     await page.goto(threadPath);
-    await expect(switchModel).toHaveText(gateway.label);
+    await expect(switchModel).toHaveText(deepseek.label);
     await expect(page.getByText(gateway.answer, { exact: true })).toHaveCount(2);
 
+    await switchModel.click();
+    await defaultModel.click();
     showModels = false;
     await page.reload();
     await expect(switchModel).toHaveText("Bot 默认");

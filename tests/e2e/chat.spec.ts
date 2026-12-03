@@ -13,6 +13,7 @@ test("official runtime renders a durable streamed message and service tool", asy
   await expect(page.getByRole("heading", { name: "演示会话" })).toBeVisible();
   await page.getByRole("textbox", { name: "消息" }).fill("一起梳理社区活动");
   await page.getByRole("button", { name: "发送" }).click();
+  await page.getByRole("button", { name: /已调用.*整理需求/ }).click();
   await expect(page.getByText("需求已读取", { exact: false })).toBeVisible();
   await expect(page.getByText("我们可以先整理目标与约束", { exact: false })).toBeVisible();
   await page.reload();

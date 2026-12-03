@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { streamText, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
+import { streamText, type ImagePart, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
 import { and, eq } from "drizzle-orm";
 import type { Job, PgBoss } from "pg-boss";
 import { db } from "../db";
@@ -10,14 +10,15 @@ import { demoModel, fixtureSections } from "../providers/demo";
 import { pinnedModel } from "../providers/model";
 import { buildContext } from "./context";
 import { tokens } from "./summary";
-import { callRemote, remoteTools, type ScopedTool } from "../mcp/config";
+import { callRemote, publicRemoteResult, remoteTools, type ScopedTool } from "../mcp/config";
 import { prepareRemote } from "./approvals";
 import { remoteToolInput } from "@/shared/contracts/mcp";
 import { generateSlides, scheduleSlides } from "../artifacts/generate";
 import { deliverArtifact } from "../artifacts/delivery";
 import { artifactTools, isArtifactTool } from "@/shared/contracts/artifacts";
 import { activityEvent } from "@/shared/contracts/activity";
-import { listArtifacts, revisionBase, scopedAssets } from "../services/artifacts";
+import { assetContent, listArtifacts, revisionBase, scopedAssets } from "../services/artifacts";
+import { isImageAsset } from "@/shared/contracts/chat";
 import { demoArtifact, demoRevision } from "../providers/demo-artifacts";
 import type { JobData } from "../queue";
 import { Cancelled, NeedsAttention, StaleRun, checkRun, claim, emit, finish, requireTaskAccess, saveEvents, type RunningTask } from "./state";
@@ -204,6 +205,21 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   const selected = task.options.baseVersionId
     ?? (demo && demoRevision(source.body) ? items[0]?.versionId : undefined);
   const materials = await scopedAssets(task.actorId, task.threadId, task.options.assetIds ?? []);
+  const images = materials.filter(asset => isImageAsset(asset.type));
+  if (images.length && configured && !configured.capabilities.image) {
+    throw new HttpError(409, "此任务固定的模型不支持图片输入。请切换支持图片的模型后重新发送。");
+  }
+  const parts: ImagePart[] = [];
+  if (configured) for (const asset of images) {
+    const { bytes, type } = await assetContent(task.actorId, asset.id, signal).catch((error: unknown) => {
+      if (signal.aborted || error instanceof HttpError) throw error;
+      throw new NeedsAttention("无法读取此消息关联的图片。请检查素材后重试。");
+    });
+    parts.push({ type: "image", image: new Uint8Array(bytes), mediaType: type });
+  }
+  const sourceIndex = transcript.length - 1;
+  const sourceMessage = transcript[sourceIndex];
+  const sourceText = sourceMessage.role === "user" && typeof sourceMessage.content === "string" ? sourceMessage.content : undefined;
   const base = demo && selected ? await revisionBase(task.actorId, task.threadId, selected) : undefined;
   const system = canCreate ? context + "\n\n判断用户想交付什么。普通问答直接回答；用户需要成品时，使用 create_document、create_table 或 create_presentation 中最合适的一个工具。同一次回复发布一件产物。先用 read_artifact 读取修订基准，再提交同一类型与 baseVersionId。只有实际发布后才会显示预览。" +
     "用户明确要求在聊天中交代预算、审阅或其他交接信息时，在文档或表格工具的 handoff 字段按要求回答。交接中的事实、数字及审阅对象要与即将交付的 spec 一致。" +
@@ -231,8 +247,12 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
     if (tokens(system) + tokens(transcript) + toolTokens + outputTokens > contextWindow) {
       throw new NeedsAttention("当前材料超过模型上下文额度，请缩短请求或选择更大的模型窗口。");
     }
+    const modelMessages = parts.length && sourceText !== undefined
+      ? transcript.map((entry, index): ModelMessage => index === sourceIndex
+        ? { role: "user", content: [{ type: "text", text: sourceText }, ...parts] } : entry)
+      : transcript;
     const checkpoint = await db.query.checkpoints.findFirst({ where: and(eq(checkpoints.taskId, task.id), eq(checkpoints.step, step)) })
-      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, transcript, modelSignal, outputTokens, configured?.providerOptions),
+      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, modelMessages, modelSignal, outputTokens, configured?.providerOptions),
         remote, configured?.apiKey, configured?.publicSummary);
     const pending = await readCalls(task.id, step);
     if (!pending.length) {
@@ -247,7 +267,7 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
       if (isArtifactTool(call.name)) continue;
       const external = remote.find(entry => entry.alias === call.name);
       if (external) {
-        const action = await prepareRemote(task, call.id, external.readOnly, external.name);
+        const action = await prepareRemote(task, call.id, external);
         if (action === "wait") return;
         if (action === "unknown") throw new NeedsAttention("上次 MCP 写操作结果不明，请查看远程系统状态。");
         if (action === "execute") {
@@ -256,10 +276,12 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
             if (signal.aborted || error instanceof HttpError) throw error;
             throw new NeedsAttention(external.readOnly ? "MCP 只读调用失败。" : "MCP 写操作结果不明，请查看远程系统状态。");
           });
+          const result = await publicRemoteResult(external, call.args, text);
           await db.transaction(async tx => {
             await checkRun(tx, task);
             await tx.update(toolCalls).set({ state: "succeeded", output: { text }, updatedAt: new Date() }).where(eq(toolCalls.id, call.id));
-            await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id: call.id, state: "succeeded" }), {
+            await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id: call.id, state: "succeeded" }),
+              ...(result ? [activityEvent({ kind: "public_tool_result", id: call.id, result })] : []), {
               type: EventType.TOOL_CALL_RESULT, messageId: call.id + "-result", toolCallId: call.id, role: "tool", content: "调用已完成",
             }]);
           });
