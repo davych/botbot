@@ -13,6 +13,7 @@ import { PreviewLink, ThreadDetails } from "./details";
 import { Thread, type Active, type History } from "./thread";
 import type { ArtifactKind, Publication } from "@/shared/contracts/artifacts";
 import type { TaskOptions } from "@/shared/contracts/chat";
+import type { ModelChoice } from "@/shared/contracts/config";
 
 export type ConversationSnapshot = {
   thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string };
@@ -22,15 +23,17 @@ export type ConversationSnapshot = {
 
 type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: number };
 
-export function Conversation({ snapshot, actor, bindable, heading, sidebarTrigger, notice, options, extras,
+export function Conversation({ snapshot, actor, bindable, models, heading, sidebarTrigger, notice, options, extras,
   onReference, onSubmitted, onRefresh, onReloadError, onLeave }: {
   snapshot: ConversationSnapshot; actor: { id: string; name: string }; bindable: { id: string; name: string }[];
+  models: ModelChoice[];
   heading: Ref<HTMLHeadingElement>; sidebarTrigger: Ref<HTMLButtonElement>; notice?: ReactNode;
   options?: TaskOptions; extras: ReactNode; onReference: (item: Publication) => void; onSubmitted: () => void;
   onRefresh: () => Promise<void>; onReloadError: (error: unknown) => void; onLeave: () => void;
 }) {
   const { thread, history, active, recent, artifacts, bots } = snapshot;
   const [generation, setGeneration] = useState(0);
+  const [modelChoice, setModelChoice] = useState<ModelChoice>();
   const [panel, setPanel] = useState<Panel>();
   const [docked, setDocked] = useState(false);
   const previewOpenings = useRef(0);
@@ -126,7 +129,8 @@ export function Conversation({ snapshot, actor, bindable, heading, sidebarTrigge
     {notice}
     <div ref={body} className="flex min-h-0 min-w-0 flex-1">
       <Thread key={generation} id={thread.id} history={history} active={active} actorId={actor.id} actorName={actor.name}
-        botName={thread.name} bots={bots} channel={channel} options={options} onSubmitted={onSubmitted} composer={composer}
+        botName={thread.name} bots={bots} channel={channel} models={models} modelChoice={modelChoice} onModelChoice={setModelChoice}
+        options={options} onSubmitted={onSubmitted} composer={composer}
         reload={() => void onRefresh().catch(onReloadError)} onPreview={openPreview} onReference={reference} extras={extras} />
       {panel?.kind === "list" && <ArtifactPane docked={docked} title="产物" subtitle={thread.name}
         closeLabel="关闭产物" onClose={() => closePanel()} bodyLabel="产物列表">

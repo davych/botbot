@@ -1,6 +1,11 @@
 import { z } from "zod";
 
 const name = z.string().trim().min(1).max(80);
+export const providerEndpoints = { openai: "https://api.openai.com/v1", deepseek: "https://api.deepseek.com" } as const;
+export const deepSeekModelIds = ["deepseek-flash", "deepseek-v4-pro"] as const;
+export type ProviderKind = keyof typeof providerEndpoints;
+export type ModelChoice = { id: string; name: string; providerId: string; provider: string };
+
 export const providerInput = z.object({
   id: z.uuid().optional(), name, kind: z.enum(["openai", "deepseek"]),
   apiKey: z.string().min(8).max(500).optional(), endpoint: z.url().optional(), enabled: z.boolean().default(true),

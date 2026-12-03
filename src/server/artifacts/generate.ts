@@ -133,7 +133,7 @@ export async function generateSlides(boss: PgBoss, task: RunningTask, signal: Ab
           abortSignal: AbortSignal.any([signal, AbortSignal.timeout(configured?.timeoutMs ?? 60_000)]),
           system: context.system + "\n制作结构化幻灯片。保留用户明确的数值和来源。只能引用给出的素材 ID。避免长段落。",
           messages: [...context.transcript, { role: "user" as const, content: JSON.stringify({ requirements: expected, materials, base: previous, checks: feedback }) }],
-          providerOptions: { openai: { strictJsonSchema: false } },
+          providerOptions: { ...configured?.providerOptions, openai: { strictJsonSchema: false } },
         };
         let candidate = attempt === 0 ? initial : undefined;
         if (!candidate && call && configured) {

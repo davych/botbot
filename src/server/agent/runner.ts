@@ -25,6 +25,7 @@ import { builtInTools, executeLocalTool, readCalls, toolsFor } from "./tools";
 const maxSteps = 20;
 const maxElapsed = 600_000;
 type ModelCall = { modelId: string; name: string; args: unknown };
+class ProviderStreamError extends Error {}
 
 function testCrash(phase: string) {
   if (process.env.BOTBOT_DEMO === "true" && process.env.BOTBOT_TEST_CRASH_PHASE === phase) process.kill(process.pid, "SIGKILL");
@@ -52,8 +53,9 @@ function redact(text: string, secret?: string) {
   return secret ? text.replaceAll(secret, "[已隐藏]") : text;
 }
 
-function modelReplyOptions(model: LanguageModel, tools: ToolSet, system: string, transcript: ModelMessage[], signal: AbortSignal, maxOutputTokens?: number) {
-  return { model, tools, system, messages: transcript, abortSignal: signal, maxOutputTokens, maxRetries: 0, onError: () => {} };
+function modelReplyOptions(model: LanguageModel, tools: ToolSet, system: string, transcript: ModelMessage[], signal: AbortSignal,
+  maxOutputTokens: number, providerOptions?: Parameters<typeof streamText>[0]["providerOptions"]) {
+  return { model, tools, system, messages: transcript, abortSignal: signal, maxOutputTokens, providerOptions, maxRetries: 0, onError: () => {} };
 }
 
 async function runModelStep(task: RunningTask, step: number, options: ReturnType<typeof modelReplyOptions>, remote: ScopedTool[], secret?: string) {
@@ -109,6 +111,7 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
     options.abortSignal.throwIfAborted();
     if (partial || !streamEnded || openTexts.size || !["stop", "tool-calls"].includes(finishReason ?? "") ||
         (finishReason === "tool-calls" && !calls.length) || (!calls.length && !body.trim())) {
+      if (secret) throw new ProviderStreamError("Provider 响应未完成，请检查连接或切换 Provider 后重试。");
       throw new Error("Incomplete model stream");
     }
     await flush(true);
@@ -189,7 +192,7 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
       throw new NeedsAttention("当前材料超过模型上下文额度，请缩短请求或选择更大的模型窗口。");
     }
     const checkpoint = await db.query.checkpoints.findFirst({ where: and(eq(checkpoints.taskId, task.id), eq(checkpoints.step, step)) })
-      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, transcript, modelSignal, outputTokens), remote, configured?.apiKey);
+      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, transcript, modelSignal, outputTokens, configured?.providerOptions), remote, configured?.apiKey);
     const pending = await readCalls(task.id, step);
     if (!pending.length) {
       await finish(boss, task, "succeeded", undefined, { id: checkpoint.messageId, text: checkpoint.text });
@@ -264,7 +267,8 @@ export async function runJob(boss: PgBoss, job: Job<JobData>) {
     if (cause instanceof StaleRun) return;
     const state = cause instanceof Cancelled || (cause instanceof HttpError && cause.status === 404) ? "cancelled"
       : cause instanceof NeedsAttention || cause instanceof HttpError ? "needs_attention" : "failed";
-    const detail = cause instanceof HttpError || cause instanceof NeedsAttention ? cause.message : "流或工具未完成，请重新发送。";
+    const detail = cause instanceof HttpError || cause instanceof NeedsAttention || cause instanceof ProviderStreamError
+      ? cause.message : "流或工具未完成，请重新发送。";
     if (state === "failed") console.warn("Agent task incomplete", { taskId: task.id, runId: task.runId });
     await finish(boss, task, state, detail).catch(failure => { if (!(failure instanceof StaleRun)) throw failure; });
   } finally {

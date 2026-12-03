@@ -6,15 +6,19 @@ import { db } from "../db";
 import { auditEvents, modelProfiles, modelVersions, providerConnections, providerVersions } from "../db/schema";
 import { HttpError, type Actor } from "../dal";
 import { requireAdmin } from "../storage/config";
-import { providerSecret, resolveModel, validateEndpoint } from "./config";
+import { deepSeekModelIds, type ProviderKind } from "@/shared/contracts/config";
+import { providerSecret, resolveModel } from "./config";
+import { providerFetch, validateEndpoint } from "./network";
 
-export async function instantiate(kind: "openai" | "deepseek", config: typeof providerVersions.$inferSelect, modelId: string) {
+async function instantiate(kind: ProviderKind, config: typeof providerVersions.$inferSelect, modelId: string) {
   const baseURL = validateEndpoint({ kind, endpoint: config.endpoint });
   const apiKey = await providerSecret(config.secretId);
-  const guardedFetch: typeof fetch = (request, init) => fetch(request, { ...init, redirect: "error" });
-  const options = { apiKey, baseURL, fetch: guardedFetch };
+  const options = { apiKey, baseURL, fetch: providerFetch(kind, baseURL) };
   const model: LanguageModel = kind === "openai" ? createOpenAI(options).chat(modelId) : createDeepSeek(options)(modelId);
-  return { model, apiKey, timeoutMs: config.timeoutMs };
+  // Persisted checkpoints store tool calls and answer text. DeepSeek thinking mode expects prior reasoning with tools.
+  const providerOptions = kind === "deepseek" && deepSeekModelIds.some(id => id === modelId)
+    ? { deepseek: { thinking: { type: "disabled" } } } : undefined;
+  return { model, apiKey, timeoutMs: config.timeoutMs, providerOptions };
 }
 
 export async function pinnedModel(modelVersionId: string, providerVersionId: string) {
@@ -36,10 +40,10 @@ export async function pinnedModel(modelVersionId: string, providerVersionId: str
 export async function probeModel(who: Actor, profileId: string) {
   requireAdmin(who);
   const { kind, modelVersion, providerVersion } = await resolveModel(profileId);
-  const { model } = await instantiate(kind, providerVersion, modelVersion.modelId);
   let textAndStream = false;
   try {
-    const result = streamText({ model, prompt: "Reply with exactly OK.", maxRetries: 0, maxOutputTokens: 128,
+    const { model, providerOptions } = await instantiate(kind, providerVersion, modelVersion.modelId);
+    const result = streamText({ model, providerOptions, prompt: "Reply with exactly OK.", maxRetries: 0, maxOutputTokens: 128, onError: () => {},
       abortSignal: AbortSignal.timeout(providerVersion.timeoutMs) });
     let data = "";
     for await (const fragment of result.textStream) data += fragment;

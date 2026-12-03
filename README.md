@@ -1,6 +1,6 @@
 # botbot
 
-botbot 是一个多用户 Web Agent 工作区。普通账号可以创建私有 Bot、继续私聊或邀请同事进入频道，频道成员可以显式 @Bot，并预览或下载权限范围内的文档、表格和演示文稿。管理员独立管理 OpenAI、DeepSeek、模型、系统 Bot 和私有对象存储。
+botbot 是一个多用户 Web Agent 工作区。普通账号可以创建私有 Bot、继续私聊或邀请同事进入频道，并在聊天中选择已开放的 Provider 和模型。频道成员可以显式 @Bot，并预览或下载权限范围内的文档、表格和演示文稿。管理员独立管理 OpenAI 兼容连接、DeepSeek、模型、系统 Bot 和私有对象存储。
 
 **桌面并排预览**
 
@@ -125,7 +125,7 @@ bash scripts/codex-local.sh status
 | MinIO API 与控制台 | `http://127.0.0.1:58900` 和 `http://127.0.0.1:58901`，私有桶为 `botbot-codex-local` |
 | PostgreSQL | `127.0.0.1:58432` |
 
-在 botbot 中选择已初始化的 **Codex Local** 私有 Bot，开始私聊并提出普通问题。再要求生成一份可下载的 Markdown 活动通知，从聊天卡片打开预览和下载。平台管理中使用 OpenAI 类型连接，Web 和 Worker 只允许访问部署明示的兼容地址 `http://litellm:4000/v1`，两者都以 `http://minio:9000` 访问默认存储。
+在 botbot 中选择已初始化的 **Codex Local** 私有 Bot，开始私聊并提出普通问题。再要求生成一份可下载的 Markdown 活动通知，从聊天卡片打开预览和下载。这个部署为 OpenAI 兼容连接授权了内网地址 `http://litellm:4000/v1`，Web 和 Worker 以 `http://minio:9000` 访问默认存储。
 
 宿主机桥接只监听用户运行目录中的私有 Unix socket。Docker 内网中的转发容器通过只读挂载连接此 socket，桥接用独立 Bearer 凭据认证。每次请求以 stdin 将聊天与应用函数声明交给只读、禁审批的临时 Codex 会话。CLI 禁用 shell、Web 搜索、插件、MCP 等本机工具，产物等应用函数由 botbot Worker 执行。Codex CLI 的 JSONL 在消息完成时给出正文，桥接在等候期间维持 SSE 连接，并在结果就绪时发送正文或函数调用及结束事件。
 
@@ -163,10 +163,12 @@ bash scripts/codex-local.sh lan-stop
 
 ## 管理员配置
 
-![平台管理页的分区导航和 OpenAI 连接及模型表单，API Key 字段留空](docs/screenshots/admin.png)
+![平台管理页的 Provider 连接、API Base URL、模型和探测结果](docs/screenshots/providers-admin.png)
 
-1. 用引导账号登录，打开 **平台管理**。在 **Provider 与模型** 中添加 OpenAI 或 DeepSeek 连接。分别填写各自的 API Key，留空 API 地址会使用官方地址。保存后添加模型，填入该账户实际可调用的 API 模型 ID。
-2. 按模型支持情况开放文本、流式、工具调用和结构化输出。**探测模型** 发送固定测试提示验证文本流。产物和 MCP 等工具需要声明工具调用能力。
+Provider 部分的截图使用隔离演示环境里的合成连接和凭据。
+
+1. 用管理员账号登录，从侧栏进入 **平台管理 → Provider 与模型**，也可以直接打开 `/admin#providers`。选择 **OpenAI / 兼容接口** 后，填写服务的 HTTPS **API Base URL** 和 API Key，例如 `https://gateway.example.com/v1`。基础地址填到 API 前缀。留空使用官方地址。部署明示的内网连接仍可使用，更换已配置地址时要重新填写 Key。
+2. 使用 **DeepSeek** 类型时，默认地址是 `https://api.deepseek.com`。保存连接后添加模型，点 `deepseek-flash` 或 `deepseek-v4-pro` 可填入预设，也可以手动填写账户可调用的 API 模型 ID。勾选 **启用连接**、**开放给用户**、**文本** 和 **流式** 后，模型会出现在聊天选择器中。点已保存模型旁的 **探测模型** 验证文本流。产物和 MCP 等工具需要模型支持并开启 **工具调用**。 [DeepSeek 官方 API 文档](https://api-docs.deepseek.com/)
 3. 在 **对象存储** 添加 MinIO。宿主机使用 `http://127.0.0.1:59000`，容器使用 `http://minio:9000`。填写区域、私有桶名和访问凭据，勾选路径式寻址及默认写入。**测试读写** 会分别显示 put、get、head、hash 和 delete。腾讯云 COS 使用对应区域和含 APPID 的完整桶名，默认按虚拟主机方式寻址。
 4. 需要公开 Bot 时进入 **我的 Bot**，类型选 **系统 Bot**，保存时勾选 **启用** 和 **发布到系统 Bot 目录**。普通账号可从系统目录开始私聊或将开放 Bot 加入自己管理的频道。
 
@@ -175,15 +177,17 @@ bash scripts/codex-local.sh lan-stop
 ## 普通账号操作
 
 1. 在登录页点 **创建账号**，填写姓名、邮箱和密码。已有账号可直接登录。点侧栏私聊旁的 **新建 Bot**，或在 **我的 Bot** 填写名称、说明和 Soul，选模型后点 **创建 Bot**。可选绑定 Skill、内置工具或自己授权的 MCP。
-2. 在 Bot 对应行或 **系统 Bot** 目录点 **开始私聊**。会话会出现在左侧，之后可以直接打开。发送消息可看到流式回复和工具进度。带 Bot 的私聊可用标题旁的 **个人记忆** 管理偏好。
+2. 在 Bot 对应行或 **系统 Bot** 目录点 **开始私聊**。会话会出现在左侧，之后可以直接打开。发消息前可在输入框旁的 **Provider** 中选择连接及模型，或选 **Bot 默认**。选择用于当前会话接下来的 Bot 消息，任务入队时会保存本次选择。带 Bot 的私聊可用标题旁的 **个人记忆** 管理偏好。
 3. 点侧栏频道旁的 **新建频道**。打开 **频道设置**，选择自己的 Bot 或已发布的系统 Bot 后点 **加入 Bot**。输入对方已注册邮箱，点 **发送邀请**。
-4. 在另一个浏览器配置文件或隐身窗口登录第二个账号。进入侧栏 **频道**，在 **站内邀请** 点 **加入频道**。两人可看到同一份消息、状态和产物。用鼠标点击或按 `Tab`、`Space` 在消息框上方选择一个或多个 **@Bot**，再发送任务。同一个 Bot 每条消息触发一次。只和成员讨论时直接发送文字。
+4. 在另一个浏览器配置文件或隐身窗口登录第二个账号。进入侧栏 **频道**，在 **站内邀请** 点 **加入频道**。两人可看到同一份消息、状态和产物。用鼠标点击或按 `Tab`、`Space` 在消息框上方选择一个或多个 **@Bot**，再发送任务。同一个 Bot 每条消息触发一次。Provider 选择适用于这条消息调用的 Bot。只和成员讨论时直接发送文字。
 5. 用同一个消息框描述想要的成果，例如「周六 14:00 在社区教室集合，整理一份通知发给同事」「把场地 320 元、宣传 180 元、材料 240 元做成一个表格」或「做三页活动提案，保留 28 人和 90 分钟」。要随消息发送图片时，点输入框旁的 **添加素材**，上传或勾选图片后关闭面板。频道中同时选择 **@Bot**。普通问答保持在会话里，产物准备好后才出现预览卡片。
 6. 在聊天卡片点 **预览**，也可以从标题栏的 **产物** 找回当前会话已经生成的内容。空间充足时，预览和聊天并排，可各自滚动并继续写消息。窄屏会全屏预览，点 **返回会话** 回到原来的聊天位置和输入内容。并排时点关闭按钮，或在预览中按 `Escape`。
 7. 预览根据内容提供 Markdown（`.md`）、CSV（`.csv`）或 PowerPoint（`.pptx`）下载。选择历史版本时，正文和下载一起切换。点 **独立打开** 可在新标签页访问所选版本。幻灯片支持目录、聚焦画布后的左右键及全屏。修订时点卡片上的 **引用此版本** 或预览中的 **引用预览版本**，再在消息框描述修改。
 8. 消息框上方会显示任务排队、运行、检查预览或待审批等实际状态。任务运行时可点 **停止任务**。切换会话或关闭页面时，已接收的任务继续执行。打开原会话或使用浏览器返回键可继续查看。任务详情和草稿检查在 **会话详情**，请求确认时由发起者打开 **待审批** 处理。
 
 窄屏用标题旁的 **切换会话侧栏** 找到私聊、频道和管理入口。选择会话后侧栏自动收起，按 `Escape` 可关闭设置或侧栏。
+
+<img src="docs/screenshots/providers-chat-mobile.png" width="390" alt="普通账号在手机聊天输入框的 Provider 选择器，可见已选择 DeepSeek 示例模型">
 
 ## 进程与数据
 
@@ -192,7 +196,7 @@ flowchart LR
     UI["浏览器 · assistant-ui"] <-->|"AG-UI 与持久 SSE"| Web["Next.js · Better Auth"]
     Web <-->|"授权、消息、状态和事件"| DB[("PostgreSQL")]
     DB <-->|"事务内入队 · pg-boss"| Worker["Node.js Worker"]
-    Worker --> Models["OpenAI / DeepSeek"]
+    Worker --> Models["OpenAI 兼容 / DeepSeek"]
     Worker --> MCP["白名单内的远程 MCP"]
     Worker --> Chromium["Chromium 版面检查"]
     Chromium --> Web
@@ -213,6 +217,8 @@ pnpm test
 pnpm build
 BOTBOT_TEST_URL=http://localhost:5300 pnpm test:e2e
 ```
+
+Provider 浏览器用例在演示环境启动两个受控路由。启动本机 Web、Worker 和 Playwright 时均设置 `BOTBOT_TEST_PROVIDER_ORIGIN=http://127.0.0.1:5344`，然后运行 `pnpm test:e2e tests/e2e/providers.spec.ts`。截图可通过 `BOTBOT_CAPTURE_DIR` 保存。
 
 负载场景需要单独用 `BOTBOT_TEST_MODEL_DELAY=900 pnpm worker` 启动 Worker，然后运行：
 

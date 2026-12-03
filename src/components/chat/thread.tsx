@@ -7,10 +7,13 @@ import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
 import { ActivityIcon, BotIcon, CornerDownLeftIcon, SquareIcon, WrenchIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { Toggle } from "@/components/ui/toggle";
 import type { ChannelBot } from "../channels";
 import type { TaskOptions } from "@/shared/contracts/chat";
+import type { ModelChoice } from "@/shared/contracts/config";
 import { PlatformAgUiAgent } from "./platform-agent";
 import { PreviewLink, type Publication } from "./details";
 export type History = {
@@ -52,9 +55,10 @@ function SyncHistory({ runtime, initial, history }: { runtime: AssistantRuntime;
   return null;
 }
 
-export function Thread({ id, history, active, actorId, actorName, botName, bots, channel, reload, options,
+export function Thread({ id, history, active, actorId, actorName, botName, bots, channel, models, modelChoice, onModelChoice, reload, options,
   onSubmitted, extras, composer, onPreview, onReference }: {
   id: string; history: History[]; active: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
+  models: ModelChoice[]; modelChoice?: ModelChoice; onModelChoice: (choice?: ModelChoice) => void;
   actorName: string; botName: string; reload: () => void; options?: TaskOptions; onSubmitted: () => void; extras?: ReactNode;
   composer: Ref<HTMLTextAreaElement>; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void;
   onReference: (item: Publication) => void;
@@ -65,9 +69,10 @@ export function Thread({ id, history, active, actorId, actorName, botName, bots,
   const [running, setRunning] = useState<{ id: string; state: string }>();
   const [reconnecting, setReconnecting] = useState(false);
   const [mentions, setMentions] = useState<string[]>([]);
-  const details = useRef({ reload, bots, mentions, options, onSubmitted, onPreview, onReference });
-  useEffect(() => { details.current = { reload, bots, mentions, options, onSubmitted, onPreview, onReference }; },
-    [reload, bots, mentions, options, onSubmitted, onPreview, onReference]);
+  const runtimeRef = useRef<AssistantRuntime>(null);
+  const details = useRef({ reload, bots, mentions, options, modelChoice, onSubmitted, onPreview, onReference });
+  useEffect(() => { details.current = { reload, bots, mentions, options, modelChoice, onSubmitted, onPreview, onReference }; },
+    [reload, bots, mentions, options, modelChoice, onSubmitted, onPreview, onReference]);
 
   const agent = useMemo(() => {
     const agent = new PlatformAgUiAgent({ threadId: id });
@@ -76,21 +81,34 @@ export function Thread({ id, history, active, actorId, actorName, botName, bots,
     agent.onActivity = setRunning;
     agent.onConnection = setReconnecting;
     agent.onSettled = () => details.current.reload();
-    agent.onSubmitted = () => { setMentions([]); details.current.onSubmitted(); };
+    agent.onSubmitted = botIds => {
+      if (botIds.length) setMentions(values => values.filter(id => !botIds.includes(id)));
+      details.current.onSubmitted();
+    };
+    agent.onRejected = (text, reason) => {
+      setError(reason);
+      runtimeRef.current?.thread.composer.setText(text);
+      details.current.reload();
+    };
     agent.submission = text => {
-      const { options, bots, mentions } = details.current;
+      const { options, bots, mentions, modelChoice } = details.current;
       const selected = bots.filter(bot => {
         const mention = "@" + bot.name;
         return mentions.includes(bot.id) || text.split(mention).slice(1).some(suffix => !suffix || /^[\s.,，。:：！!？?]/.test(suffix));
       });
-      return { options, botIds: selected.map(bot => bot.id), mentions: selected.map(bot => "@" + bot.name) };
+      const providerSelection = modelChoice && (!channel || selected.length) ? { providerId: modelChoice.providerId, modelProfileId: modelChoice.id } : undefined;
+      return { options, providerSelection, botIds: selected.map(bot => bot.id), mentions: selected.map(bot => "@" + bot.name) };
     };
     return agent;
-  }, [id, initial]);
+  }, [id, initial, channel]);
   const adapter = useMemo(() => ({ load: async () => repository(initial.history, Boolean(agent.activeTask)), append: async () => {} }), [agent, initial]);
   const runtime = useAgUiRuntime({ agent, adapters: { history: adapter }, showThinking: false,
     onError: error => setError(error.message || "连接或任务未完成，打开会话查看状态。"),
   });
+  useEffect(() => {
+    runtimeRef.current = runtime;
+    return () => { runtimeRef.current = null; };
+  }, [runtime]);
   const current = running ?? activeTask;
   const activity = current && activityLabels[current.state];
   const owner = active.find(task => task.id === current?.id)?.actorId ?? (initial.active?.id === current?.id ? initial.active?.actorId : undefined);
@@ -126,7 +144,23 @@ export function Thread({ id, history, active, actorId, actorName, botName, bots,
               onClick={() => { void agent.cancel(current.id).catch(() => setError("无法停止任务。")); }}><SquareIcon />停止任务</Button>}
           </div>}
           <ComposerPrimitive.Root className="grid min-w-0 gap-2 rounded-lg border bg-background p-2.5 focus-within:border-ring">
-            {extras}
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              {extras}
+              {(models.length > 0 || modelChoice) && (!channel || bots.length > 0) &&
+                <Label className="ml-auto min-w-0 flex-1 justify-end text-xs text-muted-foreground [&>span]:min-w-0"
+                  title={channel ? "此选择用于本频道发送的 @Bot 消息" : "为当前会话选择 Provider 和模型"}>
+                  Provider
+                  <NativeSelect size="sm" value={modelChoice?.id ?? ""} className="max-w-[min(16rem,61vw)] truncate max-md:h-11!"
+                    onChange={event => {
+                      setError("");
+                      onModelChoice(models.find(model => model.id === event.target.value));
+                    }}>
+                    <option value="">Bot 默认</option>
+                    {modelChoice && !models.some(model => model.id === modelChoice.id) && <option value={modelChoice.id} disabled>所选 Provider 已不可用</option>}
+                    {models.map(model => <option key={model.id} value={model.id}>{model.provider} · {model.name}</option>)}
+                  </NativeSelect>
+                </Label>}
+            </div>
             {channel && bots.length > 0 && <div className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto p-1" role="group" aria-label="选择要调用的 Bot">
               {bots.map(bot => <Toggle type="button" variant="outline" size="sm" className="max-w-full max-md:min-h-10"
                 key={bot.id} pressed={mentions.includes(bot.id)}

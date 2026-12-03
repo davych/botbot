@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { EventType } from "@ag-ui/core";
 import { db } from "../db";
-import { artifacts, artifactVersions, channelEvents, messages, taskEvents, tasks, toolCalls } from "../db/schema";
+import { artifacts, artifactVersions, botTools, channelEvents, messages, taskEvents, tasks, toolCalls } from "../db/schema";
 import { type Actor, HttpError, requireThread } from "../dal";
 import { webQueue } from "../queue";
 import { finalStates, lockThread, nextTask, openStates } from "../agent/state";
@@ -37,15 +37,22 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       .innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
       .where(and(eq(artifactVersions.id, baseVersionId), eq(artifacts.threadId, input.threadId))) : [];
     if (baseVersionId && !base?.currentId) throw new HttpError(404, "找不到当前会话的基准版本。");
-    const [message] = await tx.insert(messages).values({
-      threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
-    }).returning();
     const channelId = thread.channelId;
     const selected = channelId ? await Promise.all([...new Set(input.botIds ?? [])].map(id => channelBot(tx, channelId, id)))
       : [thread.botId ? await privateBot(tx, who.id, thread.botId) : null];
+    const choice = input.providerSelection;
+    if (choice && !selected.length) throw new HttpError(400, "请先 @ 要使用此 Provider 的 Bot。");
+    const override = choice && await resolveModel(choice.modelProfileId, tx, choice.providerId);
+    const [message] = await tx.insert(messages).values({
+      threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
+    }).returning();
     const planned = [];
     for (const target of selected) {
-      const model = target?.version.modelId ? await resolveModel(target.version.modelId, tx) : null;
+      const model = override ?? (target?.version.modelId ? await resolveModel(target.version.modelId, tx) : null);
+      if (override && !override.modelVersion.capabilities.tools && target) {
+        const [tool] = await tx.select({ id: botTools.toolId }).from(botTools).where(eq(botTools.botVersionId, target.version.id)).limit(1);
+        if (tool) throw new HttpError(409, "所选模型无法调用这个 Bot 的工具。请选择支持工具调用的模型。");
+      }
       const [task] = await tx.insert(tasks).values({
         threadId: input.threadId, messageId: message.id, actorId: who.id,
         botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,

@@ -195,7 +195,7 @@ export function Workspace() {
         <Skeleton className="h-14 w-2/3" /><Skeleton className="h-20 w-3/4" />
       </div>}
       {thread && <Conversation key={thread.thread.id} snapshot={thread} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
-        bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]} options={options}
+        bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]} models={space.models} options={options}
         onSubmitted={() => setDraft(undefined)} onRefresh={() => refreshThread(thread.thread.id)} onReloadError={error => setError(message(error))}
         onLeave={leave} onReference={reference}
         extras={<Attachments threadId={thread.thread.id} options={options} referenceTitle={currentDraft?.referenceTitle}

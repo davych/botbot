@@ -1,132 +1,216 @@
 "use client";
 
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
-import { Checkbox } from "@/components/ui/checkbox";
-import { useCallback, useEffect, useState } from "react";
-import { message, post, request } from "../api";
+import { Skeleton } from "@/components/ui/skeleton";
+import { deepSeekModelIds, providerEndpoints, type ModelChoice, type ProviderKind } from "@/shared/contracts/config";
 import type { ModelCapabilities } from "@/server/db/schema";
-import type { ModelChoice } from "../bots";
+import { message, post, request } from "../api";
 
 type Provider = {
-  id: string; name: string; kind: "openai" | "deepseek"; enabled: boolean; endpoint: string;
+  id: string; name: string; kind: ProviderKind; enabled: boolean; endpoint: string;
   version: number; timeoutMs: number; concurrency: number;
 };
-type Model = ModelChoice & { providerId: string; enabled: boolean; capabilities: ModelCapabilities };
+type Model = ModelChoice & { modelId: string; enabled: boolean; capabilities: ModelCapabilities };
+type Feedback = { target: string; text: string; failed: boolean };
+const typeLabels = { openai: "OpenAI / 兼容接口", deepseek: "DeepSeek" };
+
+function Result({ feedback, target }: { feedback?: Feedback; target: string }) {
+  if (feedback?.target !== target) return null;
+  return <p className={feedback.failed ? "error" : "muted"} role={feedback.failed ? "alert" : "status"}>{feedback.text}</p>;
+}
 
 export function ProviderPanel() {
-  const [providers, setProviders] = useState<Provider[]>([]);
-  const [models, setModels] = useState<Model[]>([]);
+  const [settings, setSettings] = useState<{ providers: Provider[]; models: Model[] }>();
   const [providerEdit, setProviderEdit] = useState<Provider>();
   const [modelEdit, setModelEdit] = useState<Model>();
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [kind, setKind] = useState<ProviderKind>("openai");
+  const [modelProviderId, setModelProviderId] = useState("");
+  const [modelId, setModelId] = useState("");
+  const [feedback, setFeedback] = useState<Feedback>();
+  const [busy, setBusy] = useState<string>();
+  const providerName = useRef<HTMLInputElement>(null);
+  const modelName = useRef<HTMLInputElement>(null);
+
   const load = useCallback(async () => {
     const [providers, models] = await Promise.all([request<Provider[]>("/api/admin/providers"), request<Model[]>("/api/admin/models")]);
-    setProviders(providers);
-    setModels(models);
+    setSettings({ providers, models });
   }, []);
+  useEffect(() => {
+    void Promise.resolve().then(load).catch(error => setFeedback({ target: "load", text: message(error), failed: true }));
+  }, [load]);
+  useEffect(() => { if (providerEdit) providerName.current?.focus(); }, [providerEdit]);
+  useEffect(() => { if (modelEdit) modelName.current?.focus(); }, [modelEdit]);
 
-  useEffect(() => { void Promise.resolve().then(load).catch(error => setError(message(error))); }, [load]);
+  async function run(target: string, action: () => Promise<string>) {
+    setBusy(target);
+    setFeedback(undefined);
+    try { setFeedback({ target, text: await action(), failed: false }); }
+    catch (error) { setFeedback({ target, text: message(error), failed: true }); }
+    finally { setBusy(undefined); }
+  }
 
-  const run = async (action: () => Promise<void>) => {
-    setBusy(true);
-    setError("");
-    setStatus("");
-    try { await action(); }
-    catch (error) { setError(message(error)); }
-    finally { setBusy(false); }
-  };
+  const providers = settings?.providers ?? [];
+  const models = settings?.models ?? [];
+  const modelProvider = providers.find(provider => provider.id === modelProviderId);
 
-  return <section id="providers" className="settings-section" aria-labelledby="provider-heading">
-    <div className="settings-heading"><h2 id="provider-heading">Provider 与模型</h2><p className="muted">分别配置 OpenAI、DeepSeek 的 API Key，再开放模型给 Bot 使用。</p></div>
-    {error && <p className="error" role="alert">{error}</p>}
-    {status && <p role="status">{status}</p>}
-    <ul className="settings-list">{providers.map(provider => <li key={provider.id}>
-      <div><strong>{provider.name}</strong><p className="muted">{provider.kind} · v{provider.version} · {provider.enabled ? "启用" : "停用"} · 密钥已配置</p></div>
-      <Button variant="outline" type="button" onClick={() => setProviderEdit(provider)}>编辑连接</Button>
-    </li>)}</ul>
-    <form className="settings-form" key={providerEdit?.id ?? "new-provider"} onSubmit={event => {
-      event.preventDefault();
-      const element = event.currentTarget;
-      const fields = new FormData(element);
-      void run(async () => {
-        await post("/api/admin/providers", {
-          id: providerEdit?.id, name: fields.get("name"), kind: fields.get("kind"), enabled: fields.has("enabled"),
-          endpoint: fields.get("endpoint") || undefined, apiKey: fields.get("apiKey") || undefined,
-          timeoutMs: Number(fields.get("timeoutMs")), concurrency: Number(fields.get("concurrency")),
-        });
-        element.reset();
-        setProviderEdit(undefined);
-        await load();
-        setStatus("Provider 连接已保存。");
-      });
-    }}>
-      <h3>{providerEdit ? "编辑连接" : "添加连接"}</h3>
-      <div className="settings-grid">
-        <Label className="field">连接名称<Input name="name" defaultValue={providerEdit?.name} required /></Label>
-        <Label className="field">Provider<NativeSelect name="kind" defaultValue={providerEdit?.kind ?? "openai"}><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option></NativeSelect></Label>
-        <Label className="field">API 地址<Input name="endpoint" type="url" defaultValue={providerEdit?.endpoint} placeholder="留空使用官方默认地址" /></Label>
-        <Label className="field">API Key<Input name="apiKey" type="password" autoComplete="new-password" minLength={8} required={!providerEdit} /></Label>
-        <Label className="field">超时（毫秒）<Input name="timeoutMs" type="number" defaultValue={providerEdit?.timeoutMs ?? 60000} min={2000} max={180000} required /></Label>
-        <Label className="field">并发上限<Input name="concurrency" type="number" defaultValue={providerEdit?.concurrency ?? 5} min={1} max={20} required /></Label>
-      </div>
-      <Label className="check"><Checkbox name="enabled" defaultChecked={providerEdit?.enabled ?? true} />启用连接</Label>
-      <div className="row-actions"><Button variant="default" disabled={busy}>保存连接</Button>
-        {providerEdit && <Button variant="outline" type="button" onClick={() => setProviderEdit(undefined)}>取消编辑</Button>}</div>
-    </form>
-    <ul className="settings-list">{models.map(model => <li key={model.id}>
-      <div><strong>{model.name}</strong><p className="muted">{model.provider} · {model.modelId} · {model.enabled ? "开放" : "停用"}</p></div>
-      <div className="row-actions">
-        <Button type="button" variant="outline" onClick={() => setModelEdit(model)}>编辑模型</Button>
-        <Button type="button" variant="outline" disabled={busy || !model.enabled} onClick={() => void run(async () => {
-          const result = await post<{ textAndStream: boolean }>("/api/admin/models", { action: "probe", id: model.id });
-          setStatus(result.textAndStream ? "文本和流式探测通过。" : "探测未通过，请检查凭据、模型 ID 和服务状态。");
-        })}>探测模型</Button>
-      </div>
-    </li>)}</ul>
-    <form className="settings-form" key={modelEdit?.id ?? "new-model"} onSubmit={event => {
-      event.preventDefault();
-      const element = event.currentTarget;
-      const fields = new FormData(element);
-      void run(async () => {
-        await post("/api/admin/models", {
-          id: modelEdit?.id, name: fields.get("name"), providerId: fields.get("providerId"), modelId: fields.get("modelId"),
-          enabled: fields.has("enabled"), capabilities: {
-            text: fields.has("text"), stream: fields.has("stream"), tools: fields.has("tools"),
-            image: fields.has("image"), structured: fields.has("structured"),
-            contextWindow: Number(fields.get("contextWindow")), outputTokens: Number(fields.get("outputTokens")),
-          },
-        });
-        element.reset();
-        setModelEdit(undefined);
-        await load();
-        setStatus("模型配置已保存。");
-      });
-    }}>
-      <h3>{modelEdit ? "编辑模型" : "添加模型"}</h3>
-      <div className="settings-grid">
-        <Label className="field">模型名称<Input name="name" defaultValue={modelEdit?.name} required /></Label>
-        <Label className="field">所属连接<NativeSelect name="providerId" defaultValue={modelEdit?.providerId ?? ""} required>
-          <option value="">选择 Provider</option>{providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
-        </NativeSelect></Label>
-        <Label className="field">API 模型 ID<Input name="modelId" defaultValue={modelEdit?.modelId} required /></Label>
-        <Label className="field">上下文 Token<Input type="number" name="contextWindow" min={2048} defaultValue={modelEdit?.capabilities.contextWindow ?? 32768} required /></Label>
-        <Label className="field">输出 Token<Input type="number" name="outputTokens" min={128} defaultValue={modelEdit?.capabilities.outputTokens ?? 4096} required /></Label>
-      </div>
-      <div className="row-actions">
-        <Label className="check"><Checkbox name="enabled" defaultChecked={modelEdit?.enabled ?? true} />开放给 Bot</Label>
-        <Label className="check"><Checkbox name="text" defaultChecked={modelEdit?.capabilities.text ?? true} />文本</Label>
-        <Label className="check"><Checkbox name="stream" defaultChecked={modelEdit?.capabilities.stream ?? true} />流式</Label>
-        <Label className="check"><Checkbox name="tools" defaultChecked={modelEdit?.capabilities.tools} />工具调用</Label>
-        <Label className="check"><Checkbox name="structured" defaultChecked={modelEdit?.capabilities.structured} />结构化输出</Label>
-        <Label className="check"><Checkbox name="image" defaultChecked={modelEdit?.capabilities.image} />图片输入</Label>
-      </div>
-      <div className="row-actions"><Button variant="default" disabled={busy || !providers.length}>保存模型</Button>
-        {modelEdit && <Button variant="outline" type="button" onClick={() => setModelEdit(undefined)}>取消编辑</Button>}</div>
-    </form>
+  return <section id="providers" className="settings-section scroll-mt-3" aria-labelledby="provider-heading">
+    <div className="settings-heading">
+      <h2 id="provider-heading">Provider 与模型</h2>
+      <p className="muted">添加连接并开放模型后，用户可以在聊天中选择 Provider。</p>
+    </div>
+    <Result feedback={feedback} target="load" />
+    {!settings && !feedback && <Skeleton role="status" aria-label="正在读取连接和模型" className="h-16 w-full" />}
+    <section className="grid gap-3" aria-labelledby="provider-connections-heading">
+      <h3 id="provider-connections-heading" className="font-semibold">Provider 连接</h3>
+      {providers.length > 0 && <ul className="settings-list" aria-label="已配置连接">
+        {providers.map(provider => <li className="gap-x-4" key={provider.id}>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2"><strong className="text-sm">{provider.name}</strong>
+              <Badge variant={provider.enabled ? "secondary" : "outline"}>{provider.enabled ? "启用" : "停用"}</Badge>
+            </div>
+            <p className="mt-1 text-sm wrap-anywhere">{provider.endpoint}</p>
+            <p className="muted mt-1">{typeLabels[provider.kind]} · v{provider.version} · 密钥已配置</p>
+          </div>
+          <Button variant="outline" size="sm" type="button" disabled={Boolean(busy)} onClick={() => {
+            setKind(provider.kind);
+            setProviderEdit(provider);
+            setFeedback(undefined);
+          }}>编辑连接</Button>
+        </li>)}
+      </ul>}
+      <form aria-label={providerEdit ? "编辑连接" : "添加连接"} className="settings-form rounded-lg border bg-card p-4 sm:p-5"
+        key={providerEdit?.id ?? "new-provider"} onSubmit={event => {
+          event.preventDefault();
+          const element = event.currentTarget;
+          const fields = new FormData(element);
+          void run("provider", async () => {
+            const saved = await post<{ id: string }>("/api/admin/providers", {
+              id: providerEdit?.id, name: fields.get("name"), kind, enabled: fields.has("enabled"),
+              endpoint: fields.get("endpoint") || undefined, apiKey: fields.get("apiKey") || undefined,
+              timeoutMs: Number(fields.get("timeoutMs")), concurrency: Number(fields.get("concurrency")),
+            });
+            element.reset();
+            setKind("openai");
+            setProviderEdit(undefined);
+            if (!modelEdit) setModelProviderId(saved.id);
+            await load();
+            return "Provider 连接已保存。";
+          });
+        }}>
+        <h3>{providerEdit ? "编辑连接" : "添加连接"}</h3>
+        <div className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
+          <Label className="field">连接名称<Input ref={providerName} name="name" defaultValue={providerEdit?.name} maxLength={80} required /></Label>
+          <Label className="field">接口类型<NativeSelect name="kind" value={kind} disabled={Boolean(providerEdit)}
+            onChange={event => setKind(event.target.value as ProviderKind)}>
+            <option value="openai">{typeLabels.openai}</option><option value="deepseek">{typeLabels.deepseek}</option>
+          </NativeSelect></Label>
+          <Label className="field">API Base URL<Input name="endpoint" type="url" defaultValue={providerEdit?.endpoint} placeholder={providerEndpoints[kind]} />
+            <span className="text-xs font-normal leading-relaxed text-muted-foreground">{kind === "openai"
+              ? "留空使用 OpenAI 官方地址。也可以填写兼容服务的 HTTPS 基础地址。"
+              : "留空使用 DeepSeek 官方地址。"}</span>
+          </Label>
+          <Label className="field">API Key<Input name="apiKey" type="password" autoComplete="new-password" minLength={8} maxLength={500} required={!providerEdit} />
+            {providerEdit && <span className="text-xs font-normal leading-relaxed text-muted-foreground">留空保留已保存的密钥。更换地址时请重新填写。</span>}
+          </Label>
+        </div>
+        <details className="disclosure">
+          <summary>高级设置</summary>
+          <div className="settings-grid">
+            <Label className="field">超时（毫秒）<Input name="timeoutMs" type="number" defaultValue={providerEdit?.timeoutMs ?? 60000} min={2000} max={180000} required /></Label>
+            <Label className="field">并发上限<Input name="concurrency" type="number" defaultValue={providerEdit?.concurrency ?? 5} min={1} max={20} required /></Label>
+          </div>
+        </details>
+        <Label className="check"><Checkbox name="enabled" defaultChecked={providerEdit?.enabled ?? true} />启用连接</Label>
+        <Result feedback={feedback} target="provider" />
+        <div className="row-actions">
+          <Button disabled={Boolean(busy)}>{busy === "provider" ? "保存中…" : "保存连接"}</Button>
+          {providerEdit && <Button variant="outline" type="button" disabled={Boolean(busy)} onClick={() => { setProviderEdit(undefined); setKind("openai"); }}>取消编辑</Button>}
+        </div>
+      </form>
+    </section>
+    <section className="grid gap-3" aria-labelledby="provider-models-heading">
+      <h3 id="provider-models-heading" className="font-semibold">可用模型</h3>
+      {models.length > 0 && <ul className="settings-list" aria-label="已配置模型">
+        {models.map(model => {
+          const available = model.enabled && providers.some(provider => provider.id === model.providerId && provider.enabled);
+          return <li key={model.id}>
+            <div className="min-w-0">
+              <strong className="text-sm">{model.name}</strong>
+              <p className="muted">{model.provider} · {model.modelId} · {available ? (model.capabilities.text && model.capabilities.stream ? "开放聊天" : "未开放聊天") : "停用"}</p>
+              <Result feedback={feedback} target={model.id} />
+            </div>
+            <div className="row-actions">
+              <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => {
+                setModelEdit(model);
+                setModelProviderId(model.providerId);
+                setModelId(model.modelId);
+                setFeedback(undefined);
+              }}>编辑模型</Button>
+              <Button type="button" variant="outline" size="sm" disabled={Boolean(busy) || !available}
+                onClick={() => void run(model.id, async () => {
+                  const result = await post<{ textAndStream: boolean }>("/api/admin/models", { action: "probe", id: model.id });
+                  if (!result.textAndStream) throw new Error("探测未通过，请检查地址、API Key、模型 ID 和服务状态。");
+                  return "文本和流式探测通过。";
+                })}>{busy === model.id ? "正在探测…" : "探测模型"}</Button>
+            </div>
+          </li>;
+        })}
+      </ul>}
+      <form aria-label={modelEdit ? "编辑模型" : "添加模型"} className="settings-form rounded-lg border bg-card p-4 sm:p-5"
+        key={modelEdit?.id ?? "new-model"} onSubmit={event => {
+          event.preventDefault();
+          const element = event.currentTarget;
+          const fields = new FormData(element);
+          void run("model", async () => {
+            await post("/api/admin/models", {
+              id: modelEdit?.id, name: fields.get("name"), providerId: modelProviderId, modelId,
+              enabled: fields.has("enabled"), capabilities: {
+                text: fields.has("text"), stream: fields.has("stream"), tools: fields.has("tools"),
+                image: fields.has("image"), structured: fields.has("structured"),
+                contextWindow: Number(fields.get("contextWindow")), outputTokens: Number(fields.get("outputTokens")),
+              },
+            });
+            element.reset();
+            setModelEdit(undefined);
+            setModelId("");
+            await load();
+            return "模型配置已保存。";
+          });
+        }}>
+        <h3>{modelEdit ? "编辑模型" : "添加模型"}</h3>
+        <div className="settings-grid">
+          <Label className="field">模型名称<Input ref={modelName} name="name" defaultValue={modelEdit?.name} maxLength={80} required /></Label>
+          <Label className="field">所属连接<NativeSelect name="providerId" value={modelProviderId}
+            disabled={Boolean(modelEdit)} required onChange={event => setModelProviderId(event.target.value)}>
+            <option value="">选择 Provider</option>{providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+          </NativeSelect></Label>
+          <Label className="field">API 模型 ID<Input name="modelId" value={modelId} maxLength={120} required onChange={event => setModelId(event.target.value)} /></Label>
+          <Label className="field">上下文 Token<Input type="number" name="contextWindow" min={2048} max={2000000} defaultValue={modelEdit?.capabilities.contextWindow ?? 32768} required /></Label>
+          <Label className="field">输出 Token<Input type="number" name="outputTokens" min={128} max={32768} defaultValue={modelEdit?.capabilities.outputTokens ?? 4096} required /></Label>
+        </div>
+        {modelProvider?.kind === "deepseek" && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          DeepSeek 预设{deepSeekModelIds.map(id => <Button type="button" key={id} variant="outline" size="sm" onClick={() => setModelId(id)}>{id}</Button>)}
+        </div>}
+        <div className="row-actions">
+          <Label className="check"><Checkbox name="enabled" defaultChecked={modelEdit?.enabled ?? true} />开放给用户</Label>
+          <Label className="check"><Checkbox name="text" defaultChecked={modelEdit?.capabilities.text ?? true} />文本</Label>
+          <Label className="check"><Checkbox name="stream" defaultChecked={modelEdit?.capabilities.stream ?? true} />流式</Label>
+          <Label className="check"><Checkbox name="tools" defaultChecked={modelEdit?.capabilities.tools} />工具调用</Label>
+          <Label className="check"><Checkbox name="structured" defaultChecked={modelEdit?.capabilities.structured} />结构化输出</Label>
+          <Label className="check"><Checkbox name="image" defaultChecked={modelEdit?.capabilities.image} />图片输入</Label>
+        </div>
+        <Result feedback={feedback} target="model" />
+        <div className="row-actions">
+          <Button disabled={Boolean(busy) || !providers.length}>{busy === "model" ? "保存中…" : "保存模型"}</Button>
+          {modelEdit && <Button variant="outline" type="button" disabled={Boolean(busy)} onClick={() => { setModelEdit(undefined); setModelId(""); }}>取消编辑</Button>}
+        </div>
+      </form>
+    </section>
   </section>;
 }

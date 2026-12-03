@@ -9,8 +9,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useEffect, useRef, useState } from "react";
 import { message, post, request } from "./api";
 import { ConnectionsPanel, type Connection } from "./connections";
+import type { ModelChoice } from "@/shared/contracts/config";
 
-export type ModelChoice = { id: string; name: string; provider: string; modelId: string };
 export type OwnBot = {
   id: string; name: string; kind: "private" | "system"; published: boolean; enabled: boolean;
   current: { description: string; soul: string; modelId: string | null; version: number };

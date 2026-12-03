@@ -1,29 +1,12 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Transaction } from "../db";
 import { auditEvents, modelProfiles, modelVersions, providerConnections, providerVersions } from "../db/schema";
 import { HttpError, type Actor } from "../dal";
 import { requireAdmin } from "../storage/config";
 import { readSecret, saveSecret } from "../secrets";
-import { modelInput, providerInput } from "@/shared/contracts/config";
-
-export const apiEndpoints = { openai: "https://api.openai.com/v1", deepseek: "https://api.deepseek.com" } as const;
-
-export function validateEndpoint(input: Pick<z.infer<typeof providerInput>, "kind" | "endpoint">) {
-  const endpoint = new URL(input.endpoint ?? apiEndpoints[input.kind]);
-  const base = endpoint.href.replace(/\/$/, "");
-  const compatibleEndpoint = process.env.BOTBOT_OPENAI_COMPATIBLE_ENDPOINT?.replace(/\/$/, "");
-  const compatible = input.kind === "openai" && base === compatibleEndpoint;
-  const demoEndpoint = process.env.BOTBOT_DEMO === "true" ? process.env.BOTBOT_TEST_PROVIDER_ORIGIN : undefined;
-  if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
-      !["http:", "https:"].includes(endpoint.protocol) ||
-      (!compatible && endpoint.origin !== demoEndpoint &&
-        (endpoint.origin !== new URL(apiEndpoints[input.kind]).origin ||
-          !["/", "/v1", "/v1/"].includes(endpoint.pathname)))) {
-    throw new HttpError(400, "请选择官方 API 地址或部署已配置的 OpenAI 兼容地址。");
-  }
-  return base;
-}
+import { modelInput, providerInput, type ModelChoice } from "@/shared/contracts/config";
+import { validateEndpoint } from "./network";
 
 export async function putProvider(who: Actor, input: z.infer<typeof providerInput>) {
   requireAdmin(who);
@@ -36,6 +19,7 @@ export async function putProvider(who: Actor, input: z.infer<typeof providerInpu
       ? await tx.update(providerConnections).set({ name: input.name, enabled: input.enabled }).where(eq(providerConnections.id, before.id)).returning()
       : await tx.insert(providerConnections).values({ name: input.name, kind: input.kind, enabled: input.enabled }).returning();
     const prior = await tx.query.providerVersions.findFirst({ where: eq(providerVersions.providerId, row.id), orderBy: desc(providerVersions.version) });
+    if (prior && prior.endpoint !== endpoint && !input.apiKey) throw new HttpError(409, "更换 API Base URL 后，请重新填写 API Key。");
     const secretId = input.apiKey ? await saveSecret(tx, { apiKey: input.apiKey }) : prior?.secretId;
     if (!secretId) throw new HttpError(400, "首次配置需要 API Key。");
     const [config] = await tx.insert(providerVersions).values({
@@ -77,23 +61,33 @@ export async function putModel(who: Actor, input: z.infer<typeof modelInput>) {
   });
 }
 
-export function modelList(admin = false) {
+export function modelList() {
   return db.select({
     id: modelProfiles.id, name: modelProfiles.name, providerId: providerConnections.id, provider: providerConnections.name,
     modelId: modelVersions.modelId, enabled: modelProfiles.enabled, capabilities: modelVersions.capabilities,
   }).from(modelProfiles).innerJoin(modelVersions, eq(modelVersions.id, modelProfiles.currentId))
-    .innerJoin(providerConnections, eq(providerConnections.id, modelProfiles.providerId))
-    .where(admin ? undefined : and(eq(modelProfiles.enabled, true), eq(providerConnections.enabled, true))).orderBy(modelProfiles.name);
+    .innerJoin(providerConnections, eq(providerConnections.id, modelProfiles.providerId)).orderBy(modelProfiles.name);
 }
 
-export async function resolveModel(profileId: string, database: typeof db | Transaction = db) {
+const enabledModels = and(eq(modelProfiles.enabled, true), eq(providerConnections.enabled, true));
+const chatCapabilities = sql`${modelVersions.capabilities}->>'text' = 'true' and ${modelVersions.capabilities}->>'stream' = 'true'`;
+
+export async function modelChoices(): Promise<ModelChoice[]> {
+  return db.select({ id: modelProfiles.id, name: modelProfiles.name, providerId: providerConnections.id, provider: providerConnections.name })
+    .from(modelProfiles).innerJoin(modelVersions, eq(modelVersions.id, modelProfiles.currentId))
+    .innerJoin(providerConnections, eq(providerConnections.id, modelProfiles.providerId))
+    .innerJoin(providerVersions, eq(providerVersions.id, providerConnections.currentId))
+    .where(and(enabledModels, chatCapabilities)).orderBy(asc(providerConnections.name), asc(modelProfiles.name), asc(modelProfiles.id));
+}
+
+export async function resolveModel(profileId: string, database: typeof db | Transaction = db, providerId?: string) {
   const [result] = await database.select({
     modelVersion: modelVersions, providerVersion: providerVersions, kind: providerConnections.kind,
   }).from(modelProfiles).innerJoin(modelVersions, eq(modelVersions.id, modelProfiles.currentId))
     .innerJoin(providerConnections, eq(providerConnections.id, modelProfiles.providerId))
     .innerJoin(providerVersions, eq(providerVersions.id, providerConnections.currentId))
-    .where(and(eq(modelProfiles.id, profileId), eq(modelProfiles.enabled, true), eq(providerConnections.enabled, true)));
-  if (!result) throw new HttpError(409, "所选模型已停用。");
+    .where(and(eq(modelProfiles.id, profileId), enabledModels, providerId ? and(eq(providerConnections.id, providerId), chatCapabilities) : undefined));
+  if (!result) throw new HttpError(409, providerId ? "所选 Provider 或模型已不可用。请选择其他 Provider 或 Bot 默认。" : "所选模型已停用。");
   return result;
 }
 

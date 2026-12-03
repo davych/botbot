@@ -2,7 +2,7 @@ import { AbstractAgent, type RunAgentInput } from "@ag-ui/client";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { EventSchema } from "@ag-ui/core/schemas";
 import { Observable } from "rxjs";
-import type { TaskOptions } from "@/shared/contracts/chat";
+import type { ProviderSelection, TaskOptions } from "@/shared/contracts/chat";
 
 type Activity = { id: string; state: string };
 
@@ -36,11 +36,12 @@ async function* frames(source: ReadableStream<Uint8Array>) {
 export class PlatformAgUiAgent extends AbstractAgent {
   activeTask: string | undefined;
   resumeAfter = 0;
-  submission: ((text: string) => { options?: TaskOptions; botIds?: string[]; mentions?: string[] }) | undefined;
+  submission: ((text: string) => { options?: TaskOptions; providerSelection?: ProviderSelection; botIds?: string[]; mentions?: string[] }) | undefined;
   onActivity: ((activity: Activity | undefined) => void) | undefined;
   onConnection: ((reconnecting: boolean) => void) | undefined;
   onSettled: (() => void) | undefined;
-  onSubmitted: (() => void) | undefined;
+  onSubmitted: ((botIds: string[]) => void) | undefined;
+  onRejected: ((text: string, reason: string) => void) | undefined;
 
   run(input: RunAgentInput) { return this.subscribeToTask(input, true); }
   protected connect(input: RunAgentInput) { return this.subscribeToTask(input, false); }
@@ -59,7 +60,9 @@ export class PlatformAgUiAgent extends AbstractAgent {
     const submission = this.submission?.(text);
     const prefix = submission?.mentions?.filter(mention => !text.includes(mention)).join(" ");
     const messages = last?.role === "user" && prefix ? [{ ...last, content: prefix + " " + text }] : input.messages.slice(-1);
-    const body = JSON.stringify({ ...input, messages, forwardedProps: { options: submission?.options, botIds: submission?.botIds } });
+    const body = JSON.stringify({ ...input, messages, forwardedProps: {
+      options: submission?.options, botIds: submission?.botIds, providerSelection: submission?.providerSelection,
+    } });
     for (let attempt = 1; ; attempt++) {
       try {
         const response = await fetch("/api/ag-ui", {
@@ -67,8 +70,12 @@ export class PlatformAgUiAgent extends AbstractAgent {
           body, signal, cache: "no-store",
         });
         const result = await response.json();
-        if (response.ok) { this.onSubmitted?.(); return result.tasks[0]; }
-        if (response.status < 500) throw new ClientError(result.error ?? "消息发送失败。");
+        if (response.ok) { this.onSubmitted?.(submission?.botIds ?? []); return result.tasks[0]; }
+        if (response.status < 500) {
+          const reason = result.error ?? "消息发送失败。";
+          this.onRejected?.(text, reason);
+          throw new ClientError(reason);
+        }
       } catch (error) {
         if (signal.aborted || error instanceof ClientError || attempt >= 3) throw error;
       }

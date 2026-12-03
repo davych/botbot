@@ -45,6 +45,8 @@ jobs:
           sudo apt-get install -y fonts-noto-cjk
       - run: pnpm build
       - name: Browser, protocol and concurrency checks
+        env:
+          BOTBOT_TEST_PROVIDER_ORIGIN: http://127.0.0.1:5344
         run: |
           pnpm start --port 5300 > /tmp/botbot-web.log 2>&1 &
           BOTBOT_TEST_MODEL_DELAY=900 pnpm worker > /tmp/botbot-worker.log 2>&1 &

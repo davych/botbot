@@ -13,7 +13,7 @@ export function POST(request: Request) {
     if (message?.role !== "user" || typeof message.content !== "string") throw new HttpError(400, "请输入消息。");
     const data = await submit(who, sendMessageInput.parse({
       threadId: input.threadId, clientId: message.id, text: message.content, options: input.forwardedProps?.options,
-      botIds: input.forwardedProps?.botIds,
+      botIds: input.forwardedProps?.botIds, providerSelection: input.forwardedProps?.providerSelection,
     }));
     const { tasks } = data;
     if (request.headers.get("accept") === "application/json" || tasks.length === 0) return json(data, 202);
