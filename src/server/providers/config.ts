@@ -46,6 +46,12 @@ export async function putModel(who: Actor, input: z.infer<typeof modelInput>) {
   return db.transaction(async tx => {
     const provider = await tx.query.providerConnections.findFirst({ where: eq(providerConnections.id, input.providerId) });
     if (!provider) throw new HttpError(404, "找不到 Provider。");
+    if (input.capabilities.publicReasoningSummary) {
+      const version = provider.currentId && await tx.query.providerVersions.findFirst({ where: eq(providerVersions.id, provider.currentId) });
+      if (provider.kind !== "openai" || !version || version.endpoint !== process.env.BOTBOT_PUBLIC_SUMMARY_ENDPOINT) {
+        throw new HttpError(400, "此连接未授权公开推理摘要。");
+      }
+    }
     const [before] = input.id ? await tx.select().from(modelProfiles).where(eq(modelProfiles.id, input.id)).for("update") : [];
     if (input.id && (!before || before.providerId !== input.providerId)) throw new HttpError(400, "找不到此 Provider 下的模型配置。");
     const [row] = before

@@ -1,7 +1,7 @@
 import { lookup } from "node:dns";
 import { isIP } from "node:net";
 import ipaddr from "ipaddr.js";
-import { Agent } from "undici";
+import { Agent, fetch as safeguardedFetch } from "undici";
 import { HttpError } from "../dal";
 import { providerEndpoints, type ProviderKind } from "@/shared/contracts/config";
 
@@ -50,13 +50,28 @@ const publicDispatcher = new Agent({
   },
 });
 
-export function providerFetch(kind: ProviderKind, baseURL: string): typeof fetch {
-  const destination = baseURL + "/chat/completions";
+export function providerFetch(kind: ProviderKind, baseURL: string, path = "/chat/completions"): typeof fetch {
+  const destination = baseURL + path;
   const dispatcher = permitsPrivate(kind, new URL(baseURL)) ? undefined : publicDispatcher;
-  return (input, init) => {
+  return async (input, init) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.href !== destination) throw new Error("Provider 请求地址与配置不符。");
-    const options = { ...init, redirect: "error" as const, cache: "no-store" as const, dispatcher };
-    return fetch(input, options);
+    if (!dispatcher) return fetch(input, { ...init, redirect: "error", cache: "no-store" });
+    // Keep the dispatcher on the fetch implementation from the same Undici version.
+    if (init?.body != null && typeof init.body !== "string") throw new Error("Provider 请求需要 JSON 正文。");
+    const response = await safeguardedFetch(url, {
+      method: init?.method, headers: Object.fromEntries(new Headers(init?.headers)), body: init?.body,
+      signal: init?.signal, redirect: "error", cache: "no-store", dispatcher,
+    });
+    const reader = response.body?.getReader();
+    const body = reader ? new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const part = await reader.read();
+        if (part.done) controller.close();
+        else controller.enqueue(new Uint8Array(part.value));
+      },
+      cancel: reason => reader.cancel(reason),
+    }) : null;
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: Object.fromEntries(response.headers) });
   };
 }

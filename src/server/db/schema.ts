@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { BaseEvent } from "@ag-ui/core";
+import { taskStates } from "@/shared/contracts/activity";
 
 const created = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updated = () => timestamp("updated_at", { withTimezone: true }).notNull().defaultNow();
@@ -63,6 +64,7 @@ export const messages = pgTable("messages", {
 export const tasks = pgTable("agent_tasks", {
   id: id(), threadId: uuid("thread_id").notNull().references(() => threads.id),
   messageId: uuid("message_id").notNull(),
+  retryOf: uuid("retry_of"),
   actorId: text("actor_id").notNull().references(() => user.id),
   botId: uuid("bot_id").references((): AnyPgColumn => bots.id),
   botVersionId: uuid("bot_version_id").references((): AnyPgColumn => botVersions.id),
@@ -72,12 +74,16 @@ export const tasks = pgTable("agent_tasks", {
   startedAt: timestamp("started_at", { withTimezone: true }), detail: text("detail"),
   options: jsonb("options").$type<import("@/shared/contracts/chat").TaskOptions>().notNull().default({}),
   storageVersionId: uuid("storage_version_id").references((): AnyPgColumn => storageVersions.id),
-  state: text("state", { enum: ["queued", "running", "waiting_approval", "waiting_tool", "succeeded", "failed", "cancel_requested", "cancelled", "needs_attention"] }).notNull().default("queued"),
+  state: text("state", { enum: taskStates }).notNull().default("queued"),
   createdAt: created(), updatedAt: updated(),
 }, t => [
   foreignKey({ columns: [t.messageId, t.threadId], foreignColumns: [messages.id, messages.threadId] }),
+  foreignKey({ columns: [t.retryOf, t.threadId], foreignColumns: [t.id, t.threadId] }),
   unique("task_thread_scope").on(t.id, t.threadId),
-  unique("task_message_target").on(t.messageId, t.botId).nullsNotDistinct(),
+  uniqueIndex("task_message_target").on(t.messageId, t.botId).where(sql`${t.retryOf} is null and ${t.botId} is not null`),
+  uniqueIndex("task_message_default_target").on(t.messageId).where(sql`${t.retryOf} is null and ${t.botId} is null`),
+  unique("task_single_retry").on(t.retryOf),
+  index("task_message").on(t.messageId),
   index("task_thread").on(t.threadId, t.createdAt),
   uniqueIndex("task_one_running").on(t.threadId).where(sql`${t.state} in ('running','waiting_approval','waiting_tool','cancel_requested')`),
 ]);
@@ -163,7 +169,8 @@ export const providerVersions = pgTable("provider_connection_versions", {
   createdAt: created(),
 }, t => [unique("provider_version_number").on(t.providerId, t.version), unique("provider_version_scope").on(t.providerId, t.id)]);
 
-export type ModelCapabilities = { text: boolean; stream: boolean; tools: boolean; image: boolean; structured: boolean; contextWindow: number; outputTokens: number };
+export type ModelCapabilities = { text: boolean; stream: boolean; tools: boolean; image: boolean; structured: boolean;
+  publicReasoningSummary?: boolean; contextWindow: number; outputTokens: number };
 
 export const modelProfiles = pgTable("model_profiles", {
   id: id(), name: text("name").notNull(), enabled: boolean("enabled").notNull().default(true),

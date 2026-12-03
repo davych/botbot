@@ -46,9 +46,9 @@ export function ChannelsPanel({ channels, invites, open, refresh, focusForm }: {
     </section>
     <section className="settings-section">
       <h2>我的频道</h2>
-      {channels.length ? <ul className="settings-list">{channels.map(channel => <li key={channel.id}>
-        <div><strong>{channel.name}</strong>{channel.description && <p className="muted">{channel.description}</p>}</div>
-        <Button variant="outline" onClick={() => void run(() => open(channel.threadId))}>打开频道</Button>
+      {channels.length ? <ul className="settings-list">{channels.map(channel => <li key={channel.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-start">
+        <div className="min-w-0"><strong>{channel.name}</strong>{channel.description && <p className="muted">{channel.description}</p>}</div>
+        <Button variant="outline" className="max-md:min-h-11" onClick={() => void run(() => open(channel.threadId))}>打开频道</Button>
       </li>)}</ul> : <p className="muted">创建频道可和其他账号讨论，并调用绑定的 Bot。</p>}
       <form className="settings-form" onSubmit={event => {
         event.preventDefault();

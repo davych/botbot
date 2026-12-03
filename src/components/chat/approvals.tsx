@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { message, post, request } from "../api";
 
-type Approval = { id: string; name: string; args: unknown; expiresAt: string };
+type Approval = { id: string; name: string; expiresAt: string };
 
 export function Approvals({ taskId, onResolved }: { taskId: string; onResolved: () => Promise<void> }) {
   const [items, setItems] = useState<Approval[]>([]);
@@ -16,8 +16,8 @@ export function Approvals({ taskId, onResolved }: { taskId: string; onResolved: 
   return <section className="approval-panel" aria-label="工具审批">
     {error && <p role="alert" className="error">{error}</p>}
     {items.map(item => <div key={item.id}>
-      <strong>批准远程工具 {item.name.split("_").slice(2).join("_")}</strong>
-      <pre>{JSON.stringify(item.args, null, 2).slice(0, 1000)}</pre>
+      <strong className="wrap-anywhere">{item.name}</strong>
+      <p className="muted">批准后将执行此远程操作。</p>
       <div className="row-actions">{[true, false].map(choice => <Button key={String(choice)} type="button"
         variant={choice ? "default" : "outline"} disabled={busy} onClick={async () => {
           setError("");

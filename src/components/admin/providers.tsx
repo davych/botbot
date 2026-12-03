@@ -173,6 +173,7 @@ export function ProviderPanel() {
               enabled: fields.has("enabled"), capabilities: {
                 text: fields.has("text"), stream: fields.has("stream"), tools: fields.has("tools"),
                 image: fields.has("image"), structured: fields.has("structured"),
+                publicReasoningSummary: modelEdit?.capabilities.publicReasoningSummary,
                 contextWindow: Number(fields.get("contextWindow")), outputTokens: Number(fields.get("outputTokens")),
               },
             });

@@ -28,7 +28,7 @@ export async function nextTask(boss: PgBoss, tx: Transaction, threadId: string) 
   const [head] = await tx.select({ id: tasks.id, jobId: tasks.jobId, state: tasks.state }).from(tasks)
     .innerJoin(messages, eq(messages.id, tasks.messageId))
     .where(and(eq(tasks.threadId, threadId), inArray(tasks.state, openStates)))
-    .orderBy(asc(messages.seq), asc(tasks.createdAt), asc(tasks.id)).limit(1);
+    .orderBy(sql`${tasks.state} = 'queued'`, asc(messages.seq), asc(tasks.createdAt), asc(tasks.id)).limit(1);
   if (!head || head.state !== "queued" || head.jobId) return;
   const jobId = await enqueue(boss, tx, head.id);
   await tx.update(tasks).set({ jobId }).where(eq(tasks.id, head.id));
@@ -167,6 +167,7 @@ export async function cancelTask(boss: PgBoss, actorId: string, id: string) {
     }
     if (current.state === "running") {
       await tx.update(tasks).set({ state: "cancel_requested", updatedAt: new Date() }).where(eq(tasks.id, id));
+      await saveEvents(tx, id, [{ type: EventType.STATE_SNAPSHOT, snapshot: { taskId: id, state: "cancel_requested" } }]);
       await channelEvent(tx, current.threadId, { kind: "task", id, state: "cancel_requested" });
       return { state: "cancel_requested" };
     }

@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { AssistantRuntimeProvider, AuiIf, ComposerPrimitive, fromThreadMessageLike, MessagePrimitive, ThreadPrimitive, useAui, useAuiState,
   type AssistantRuntime } from "@assistant-ui/react";
 import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
-import { ActivityIcon, BotIcon, CornerDownLeftIcon, SquareIcon, WrenchIcon } from "lucide-react";
+import { ActivityIcon, BotIcon, CornerDownLeftIcon, SquareIcon } from "lucide-react";
 import { Markdown } from "@/components/markdown";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -15,16 +15,19 @@ import type { ReviewAction } from "@/components/artifacts/review-button";
 import type { ChannelBot } from "../channels";
 import type { TaskOptions } from "@/shared/contracts/chat";
 import type { ModelChoice } from "@/shared/contracts/config";
+import type { Execution, TaskState } from "@/shared/contracts/activity";
+import { post } from "../api";
 import { chatErrorText } from "./chat-error";
 import { ModelSwitcher } from "./model-switcher";
 import { PlatformAgUiAgent } from "./platform-agent";
 import { PreviewLink, type Publication } from "./details";
 import { ReviewComposer, type ReviewDraft } from "./review-composer";
+import { ExecutionProgress } from "./execution-progress";
 export type History = {
   id: string; role: "assistant" | "user"; body: string; authorName: string; authorId?: string | null; createdAt?: string;
-  publication?: Publication; toolSummaries?: { id: string; name: string; text: string }[];
+  publication?: Publication;
 };
-export type Active = { id: string; state: string; actorId: string; detail?: string; afterSeq?: number };
+export type Active = { id: string; state: string; actorId: string; detail?: string };
 
 const activityLabels: Record<string, string> = {
   queued: "任务排队中", running: "Bot 正在运行", waiting_approval: "等待调用审批",
@@ -32,6 +35,9 @@ const activityLabels: Record<string, string> = {
 };
 const taskFinished = ["succeeded", "failed", "cancelled", "needs_attention"];
 const ReviewActionContext = createContext<ReviewAction | undefined>(undefined);
+const ExecutionContext = createContext<{
+  byMessage: Map<string, Execution[]>; byReply: Map<string, Execution>; activeId?: string; changed: () => void; refreshed: () => Promise<void>;
+} | undefined>(undefined);
 
 function ChannelBotSetup({ empty, canManage, onAdd }: {
   empty?: boolean; canManage: boolean; onAdd?: (trigger: HTMLButtonElement) => void;
@@ -111,20 +117,16 @@ function MessageComposer({ children, composer, channel, hidden, activity, stopAc
   </ComposerPrimitive.Root>;
 }
 
-function repository(history: readonly History[], resume = false) {
+function repository(history: readonly History[]) {
   return {
     headId: history.at(-1)?.id ?? null,
     messages: history.map((row, index) => ({
       parentId: history[index - 1]?.id ?? null,
       message: fromThreadMessageLike({
-        id: row.id, role: row.role, content: [
-          ...(row.toolSummaries ?? []).map(tool => ({ type: "tool-call" as const, toolCallId: tool.id, toolName: tool.name, args: {}, argsText: "{}", result: tool.text })),
-          { type: "text", text: row.body },
-        ], createdAt: row.createdAt ? new Date(row.createdAt) : undefined,
+        id: row.id, role: row.role, content: [{ type: "text", text: row.body }], createdAt: row.createdAt ? new Date(row.createdAt) : undefined,
         metadata: { custom: { authorName: row.authorName, authorId: row.authorId, publication: row.publication } },
       }, row.id, { type: "complete", reason: "stop" }),
     })),
-    unstable_resume: resume,
   };
 }
 
@@ -139,22 +141,22 @@ function SyncHistory({ runtime, initial, history }: { runtime: AssistantRuntime;
   return null;
 }
 
-export function Thread({ id, history, active, recent, actorId, actorName, botName, bots, channel, canManageBots, onAddBot,
+export function Thread({ id, history, executions, active, recent, actorId, actorName, botName, bots, channel, canManageBots, onAddBot,
   models, defaultModelName, modelChoice, onModelChoice, reload, options,
   onSubmitted, extras, composer, onPreview, onReference, review, reviewAction, onCloseReview }: {
   id: string; history: History[]; active: Active[]; recent: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
+  executions?: Execution[];
   canManageBots: boolean; onAddBot?: (trigger: HTMLButtonElement) => void;
   models: ModelChoice[]; defaultModelName?: string; modelChoice?: ModelChoice; onModelChoice: (choice?: ModelChoice) => void;
-  actorName: string; botName: string; reload: () => void; options?: TaskOptions; onSubmitted: () => void; extras?: ReactNode;
+  actorName: string; botName: string; reload: () => Promise<void>; options?: TaskOptions; onSubmitted: () => void; extras?: ReactNode;
   composer: Ref<HTMLTextAreaElement>; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void;
   onReference: (item: Publication) => void;
   review?: ReviewDraft; reviewAction?: ReviewAction; onCloseReview: (submitted: boolean) => void;
 }) {
   const activeTask = active.find(task => task.state !== "queued") ?? active[0];
-  const [initial] = useState(() => ({ history, active: activeTask }));
+  const [initial] = useState(history);
   const [error, setError] = useState("");
-  const [running, setRunning] = useState<{ id: string; state: string }>();
-  const [reconnecting, setReconnecting] = useState(false);
+  const [submittedTask, setSubmittedTask] = useState<{ id: string; state: TaskState }>();
   const [mentions, setMentions] = useState<string[]>([]);
   const [sendingReview, setSendingReview] = useState(false);
   const reviewInFlight = useRef(false);
@@ -162,15 +164,27 @@ export function Thread({ id, history, active, recent, actorId, actorName, botNam
   const details = useRef({ reload, bots, mentions, options, modelChoice, onSubmitted, onPreview, onReference, onCloseReview });
   useEffect(() => { details.current = { reload, bots, mentions, options, modelChoice, onSubmitted, onPreview, onReference, onCloseReview }; },
     [reload, bots, mentions, options, modelChoice, onSubmitted, onPreview, onReference, onCloseReview]);
+  const refreshed = useCallback(() => details.current.reload(), []);
+  const changed = useCallback(() => { void refreshed().catch(() => {}); }, [refreshed]);
+  const activityIndex = useMemo(() => {
+    const byMessage = new Map<string, Execution[]>();
+    const byReply = new Map<string, Execution>();
+    for (const execution of executions ?? []) {
+      if (execution.replyId) byReply.set(execution.replyId, execution);
+      else {
+        const group = byMessage.get(execution.messageId);
+        if (group) group.push(execution);
+        else byMessage.set(execution.messageId, [execution]);
+      }
+    }
+    return { byMessage, byReply, activeId: activeTask?.id, changed, refreshed };
+  }, [activeTask?.id, changed, executions, refreshed]);
 
   const agent = useMemo(() => {
     const agent = new PlatformAgUiAgent({ threadId: id });
-    agent.activeTask = initial.active?.state === "waiting_approval" ? undefined : initial.active?.id;
-    agent.resumeAfter = initial.active?.afterSeq ?? 0;
-    agent.onActivity = setRunning;
-    agent.onConnection = setReconnecting;
-    agent.onSettled = () => details.current.reload();
-    agent.onSubmitted = (botIds, review) => {
+    agent.onSettled = changed;
+    agent.onSubmitted = (task, botIds, review) => {
+      setSubmittedTask(task);
       if (review) {
         reviewInFlight.current = false;
         setSendingReview(false);
@@ -184,7 +198,7 @@ export function Thread({ id, history, active, recent, actorId, actorName, botNam
       setError(reason);
       if (!review) {
         runtimeRef.current?.thread.composer.setText(text);
-        details.current.reload();
+        changed();
       }
     };
     agent.submission = text => {
@@ -197,15 +211,15 @@ export function Thread({ id, history, active, recent, actorId, actorName, botNam
       return { options, providerSelection, botIds: selected.map(bot => bot.id), mentions: selected.map(bot => "@" + bot.name) };
     };
     return agent;
-  }, [id, initial, channel]);
-  const adapter = useMemo(() => ({ load: async () => repository(initial.history, Boolean(agent.activeTask)), append: async () => {} }), [agent, initial]);
+  }, [id, channel, changed]);
+  const adapter = useMemo(() => ({ load: async () => repository(initial), append: async () => {} }), [initial]);
   const runtime = useAgUiRuntime({ agent, adapters: { history: adapter }, showThinking: false,
     onError: error => {
       setError(error.message || "连接或任务未完成，打开会话查看状态。");
       if (reviewInFlight.current) {
         reviewInFlight.current = false;
         setSendingReview(false);
-        details.current.reload();
+        changed();
       }
     },
   });
@@ -213,12 +227,13 @@ export function Thread({ id, history, active, recent, actorId, actorName, botNam
     runtimeRef.current = runtime;
     return () => { runtimeRef.current = null; };
   }, [runtime]);
-  const current = running ?? activeTask;
-  const activity = current && (reconnecting ? "正在重新连接…" : activityLabels[current.state] ?? "当前任务尚未结束");
-  const owner = active.find(task => task.id === current?.id)?.actorId ?? (initial.active?.id === current?.id ? initial.active?.actorId : undefined);
-  const stopAction = current && (owner ? owner === actorId : Boolean(running)) && <Button type="button" variant="outline" size="sm"
+  const current = activeTask ?? (submittedTask && !executions?.some(task => task.id === submittedTask.id)
+    && !recent.some(task => task.id === submittedTask.id) ? submittedTask : undefined);
+  const activity = current && (activityLabels[current.state] ?? "当前任务尚未结束");
+  const owner = activeTask ? activeTask.actorId : actorId;
+  const stopAction = current && owner === actorId && <Button type="button" variant="outline" size="sm"
     className="shrink-0 max-md:min-h-11" disabled={current.state === "cancel_requested"}
-    onClick={() => { void agent.cancel(current.id).catch(() => setError("无法停止任务。")); }}><SquareIcon />停止任务</Button>;
+    onClick={() => { void post(`/api/tasks/${current.id}/cancel`, {}).then(refreshed).catch(() => setError("无法停止任务。")); }}><SquareIcon />停止任务</Button>;
   const messageComponents = useMemo(() => ({
     UserMessage: () => <UserMessage fallback={actorName} actorId={actorId} />,
     AssistantMessage: () => <AssistantMessage fallback={channel ? "Bot" : botName}
@@ -239,7 +254,7 @@ export function Thread({ id, history, active, recent, actorId, actorName, botNam
   }
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <SyncHistory runtime={runtime} initial={initial.history} history={history} />
+      <SyncHistory runtime={runtime} initial={initial} history={history} />
       <ThreadPrimitive.Root className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ThreadPrimitive.Viewport role="region" aria-label="会话消息" tabIndex={0}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2">
@@ -249,9 +264,11 @@ export function Thread({ id, history, active, recent, actorId, actorName, botNam
               {channel && !bots.length ? <ChannelBotSetup empty canManage={canManageBots} onAdd={onAddBot} />
                 : <p className="text-sm text-muted-foreground">{channel ? "发消息给成员，或在输入区选择 @Bot。" : "写下你的需求，Bot 会在这里回复。"}</p>}
             </div></ThreadPrimitive.Empty>
-            <ReviewActionContext.Provider value={reviewAction}>
-              <ThreadPrimitive.Messages components={messageComponents} />
-            </ReviewActionContext.Provider>
+            <ExecutionContext.Provider value={activityIndex}>
+              <ReviewActionContext.Provider value={reviewAction}>
+                <ThreadPrimitive.Messages components={messageComponents} />
+              </ReviewActionContext.Provider>
+            </ExecutionContext.Provider>
           </div>
         </ThreadPrimitive.Viewport>
         <footer className="mx-auto grid w-full max-w-3xl shrink-0 gap-2 px-4 pt-2 pb-4 sm:px-6 sm:pb-5">
@@ -296,32 +313,44 @@ function Author({ fallback }: { fallback: string }) {
 function UserMessage({ fallback, actorId }: { fallback: string; actorId: string }) {
   const id = useAuiState(state => state.message.id);
   const authorId = useAuiState(state => state.message.metadata.custom?.authorId);
-  return <MessagePrimitive.Root data-message-id={id} data-own={!authorId || authorId === actorId}
-    className="grid max-w-[min(100%,37rem)] gap-1 self-start rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere data-[own=true]:self-end data-[own=true]:border-transparent data-[own=true]:bg-muted">
-    <Author fallback={fallback} /><MessagePrimitive.Parts />
-  </MessagePrimitive.Root>;
+  const index = useContext(ExecutionContext);
+  return <div className="grid min-w-0 gap-4">
+    <MessagePrimitive.Root data-message-id={id} data-own={!authorId || authorId === actorId}
+      className="grid max-w-[min(100%,37rem)] gap-1 justify-self-start rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere data-[own=true]:justify-self-end data-[own=true]:border-transparent data-[own=true]:bg-muted">
+      <Author fallback={fallback} /><MessagePrimitive.Parts />
+    </MessagePrimitive.Root>
+    {index?.byMessage.get(id)?.map(execution => <div key={execution.id} className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-2.5">
+      <BotAvatar />
+      <ExecutionProgress execution={execution} follow={index.activeId === execution.id} onChanged={index.changed} onRetry={index.refreshed} />
+    </div>)}
+  </div>;
 }
 
 function MessageMarkdown({ text }: { text: string }) {
   return <div className="message-markdown min-w-0 max-w-full whitespace-normal wrap-anywhere"><Markdown text={text} /></div>;
 }
 
+function BotAvatar() {
+  return <span className="grid size-7 place-items-center rounded-md bg-muted text-muted-foreground" aria-hidden="true"><BotIcon className="size-4" /></span>;
+}
+
 function AssistantMessage({ fallback, onPreview, onReference }: {
   fallback: string; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void; onReference: (item: Publication) => void;
 }) {
   const id = useAuiState(state => state.message.id);
-  const completed = useAuiState(state => state.message.status?.type === "complete");
   const review = useContext(ReviewActionContext);
   const item = useAuiState(state => state.message.metadata.custom?.publication) as Publication | undefined;
+  const author = useAuiState(state => state.message.metadata.custom?.authorName);
+  const index = useContext(ExecutionContext);
+  const execution = index?.byReply.get(id);
+  if (!author) return null;
   return <MessagePrimitive.Root data-message-id={id} className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
-    <span className="grid size-7 place-items-center rounded-md bg-muted text-muted-foreground" aria-hidden="true"><BotIcon className="size-4" /></span>
+    <BotAvatar />
     <div className="grid min-w-0 justify-items-start gap-1.5">
-      <Author fallback={fallback} /><MessagePrimitive.Parts components={{
-        ...(completed ? { Text: MessageMarkdown } : {}),
-        tools: { Fallback: ({ toolName, result, status }) => <div className="flex max-w-full items-start gap-2 rounded-md border px-2.5 py-1.5 text-xs text-muted-foreground" role="status">
-          <WrenchIcon className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0 wrap-anywhere">{toolName} · {result ? String(result) : status.type === "running" ? "执行中" : "等待结果"}</span>
-        </div> },
-      }} />{item && <PreviewLink item={item} onPreview={onPreview} onReference={onReference} review={review} />}
+      <Author fallback={fallback} />
+      {execution && index && <ExecutionProgress execution={execution} reply onChanged={index.changed} onRetry={index.refreshed} />}
+      <MessagePrimitive.Parts components={{ Text: MessageMarkdown }} />
+      {item && <PreviewLink item={item} onPreview={onPreview} onReference={onReference} review={review} />}
     </div>
   </MessagePrimitive.Root>;
 }

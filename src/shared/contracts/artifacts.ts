@@ -12,10 +12,11 @@ export const tableSpec = z.object({
   rows: z.array(z.array(cell).min(1).max(24)).max(250),
 }).strict();
 const base = { baseVersionId: z.uuid().optional() };
+const handoff = z.string().trim().min(1).max(2500).optional().describe("用户要求随文件在聊天中交代的信息。只使用这版交付内容中的事实和数字，没有交接要求时留空。");
 
 export const artifactTools = {
-  create_document: { label: "准备文档", description: "根据用户要求交付可预览的 Markdown 文档。使用普通 Markdown，不使用 HTML、外部图片或脚本。", inputSchema: z.object({ ...base, spec: documentSpec }).strict() },
-  create_table: { label: "准备表格", description: "根据用户要求交付真实的行列表格。原样保留数值和行列含义，每行必须与列数一致。", inputSchema: z.object({ ...base, spec: tableSpec }).strict() },
+  create_document: { label: "准备文档", description: "根据用户要求交付可预览的 Markdown 文档。使用普通 Markdown，不使用 HTML、外部图片或脚本。", inputSchema: z.object({ ...base, spec: documentSpec, handoff }).strict() },
+  create_table: { label: "准备表格", description: "根据用户要求交付真实的行列表格。原样保留数值和行列含义，每行必须与列数一致。", inputSchema: z.object({ ...base, spec: tableSpec, handoff }).strict() },
   create_presentation: { label: "准备演示文稿", description: "制作可预览的演示文稿。按要求保留页数、主题、数字和来源，仅引用本任务提供的素材 ID。requirements 记录用户明确给出的约束。", inputSchema: z.object({ ...base, requirements: expectations.optional(), spec: slideSpec }).strict() },
 } as const;
 export type ArtifactTool = keyof typeof artifactTools;

@@ -12,7 +12,9 @@ const palettes = {
 export function downloadDisposition(title: string, version: number, extension: string) {
   const suffix = ` - 第 ${version} 版.${extension}`;
   const limit = 255 - Buffer.byteLength(suffix);
-  const cleaned = title.toWellFormed().replace(/[\\/<>:"|?*\x00-\x1f\x7f]/g, "_").trim();
+  let cleaned = title.toWellFormed().replace(/[\\/<>:"|?*\x00-\x1f\x7f]/g, "_").trim();
+  const trailingExtension = "." + extension.toLowerCase();
+  while (cleaned.toLowerCase().endsWith(trailingExtension)) cleaned = cleaned.slice(0, -trailingExtension.length).trimEnd();
   let name = "";
   let bytes = 0;
   for (const character of cleaned) {

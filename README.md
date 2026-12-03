@@ -220,6 +220,8 @@ BOTBOT_TEST_URL=http://localhost:5300 pnpm test:e2e
 
 模型切换浏览器用例在演示环境启动两个受控路由。启动本机 Web、Worker 和 Playwright 时均设置 `BOTBOT_TEST_PROVIDER_ORIGIN=http://127.0.0.1:5344`，然后运行 `pnpm test:e2e tests/e2e/providers.spec.ts`。截图可通过 `BOTBOT_CAPTURE_DIR` 保存。
 
+现有 Codex LAN 站可用独立的 Responses 模型和 HTTPS MCP 夹具复测流式回复、任务重试、工具审批及 Skill 版本。[AI 回复与工具 LAN 验收指南](docs/ai-lan-check.md)
+
 负载场景需要单独用 `BOTBOT_TEST_MODEL_DELAY=900 pnpm worker` 启动 Worker，然后运行：
 
 ```sh

@@ -16,6 +16,6 @@ export function GET(request: Request, { params }: { params: Promise<{ id: string
     await requireThread(who.id, task.threadId);
     const url = new URL(request.url);
     const cursor = z.coerce.number().int().nonnegative().parse(url.searchParams.get("afterSeq") ?? request.headers.get("Last-Event-ID") ?? 0);
-    return taskStream(task, who.id, cursor, false, request.signal);
+    return taskStream(task, who.id, cursor, false, request.signal, url.searchParams.get("follow") === "true");
   });
 }

@@ -4,7 +4,8 @@ import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db";
 import { botTools, taskNotes, toolCalls } from "../db/schema";
-import { checkRun, saveEvents, type RunningTask } from "./state";
+import { checkRun, emit, saveEvents, type RunningTask } from "./state";
+import { activityEvent } from "@/shared/contracts/activity";
 import type { ScopedTool } from "../mcp/config";
 import { artifactTools } from "@/shared/contracts/artifacts";
 import { revisionBase } from "../services/artifacts";
@@ -42,6 +43,8 @@ export async function readCalls(taskId: string, step: number) {
 
 export async function executeLocalTool(task: RunningTask, id: string) {
   const pending = await db.query.toolCalls.findFirst({ where: and(eq(toolCalls.id, id), eq(toolCalls.taskId, task.id)) });
+  if (!pending || !["pending", "started"].includes(pending.state)) return;
+  await emit(task, activityEvent({ kind: "tool", id, state: "started" }));
   const reference = pending?.name === "read_artifact"
     ? await revisionBase(task.actorId, task.threadId, readArtifactInput.parse(pending.args).versionId) : undefined;
   await db.transaction(async tx => {
@@ -58,7 +61,7 @@ export async function executeLocalTool(task: RunningTask, id: string) {
       output = { text: "需求已读取", note };
     }
     await tx.update(toolCalls).set({ state: "succeeded", output, updatedAt: new Date() }).where(eq(toolCalls.id, call.id));
-    await saveEvents(tx, task.id, [{
+    await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id, state: "succeeded" }), {
       type: EventType.TOOL_CALL_RESULT, messageId: call.id + "-result", toolCallId: call.id,
       role: "tool", content: output.text,
     }]);

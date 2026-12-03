@@ -41,10 +41,14 @@ export function Workspace() {
   const [draft, setDraft] = useState<{ threadId: string; options: TaskOptions; referenceTitle?: string }>();
   const selected = useRef<string | null>(null);
   const cursor = useRef(0);
+  const requestedRead = useRef(0);
+  const appliedRead = useRef(0);
   const shouldFocus = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  const botChanges = useRef<BroadcastChannel>(null);
   const authenticated = Boolean(space);
+  const actorId = space?.actor.id;
 
   const refreshSpace = useCallback(async () => {
     const data = await request<Space>("/api/workspace");
@@ -61,9 +65,19 @@ export function Workspace() {
 
   useEffect(() => { void Promise.resolve().then(initialize); }, [initialize]);
 
+  useEffect(() => {
+    if (!actorId || typeof BroadcastChannel === "undefined") return;
+    const updates = new BroadcastChannel("botbot.bots." + actorId);
+    botChanges.current = updates;
+    updates.onmessage = () => { void refreshSpace().catch(error => setError(message(error))); };
+    return () => { botChanges.current = null; updates.close(); };
+  }, [actorId, refreshSpace]);
+
   const refreshThread = useCallback(async (id: string, signal?: AbortSignal) => {
+    const read = ++requestedRead.current;
     const current = await request<ConversationSnapshot>("/api/threads/" + id, { signal });
-    if (!signal?.aborted && selected.current === id) {
+    if (!signal?.aborted && selected.current === id && read > appliedRead.current) {
+      appliedRead.current = read;
       cursor.current = Math.max(cursor.current, current.channelCursor);
       setSnapshot(current);
     }
@@ -182,7 +196,10 @@ export function Workspace() {
         {notice}
       </>}
       {view === "bots" && <div className="min-h-0 flex-1 overflow-y-auto">
-        <BotPanel settings={space} admin={space.actor.role === "admin"} reload={refresh} focusForm={newItem} open={async botId => {
+        <BotPanel settings={space} admin={space.actor.role === "admin"} reload={async () => {
+          await refresh();
+          botChanges.current?.postMessage("updated");
+        }} focusForm={newItem} open={async botId => {
           const created = await post<{ id: string }>("/api/threads", { botId });
           await refresh();
           await openThread(created.id);
@@ -197,7 +214,8 @@ export function Workspace() {
       {thread && <Conversation key={thread.thread.id} snapshot={thread} actor={space.actor} heading={heading} sidebarTrigger={sidebarTrigger} notice={notice}
         canManageChannel={space.channels.some(channel => channel.id === thread.thread.channelId && channel.ownerId === space.actor.id)}
         bindable={[...space.bots.filter(bot => bot.kind === "private" && bot.enabled), ...space.system]} models={space.models} demo={space.demo} options={options}
-        onSubmitted={() => setDraft(undefined)} onRefresh={() => refreshThread(thread.thread.id)} onReloadError={error => setError(message(error))}
+        onSubmitted={() => setDraft(undefined)} onRefresh={() => refreshThread(thread.thread.id)} onRefreshBindable={refresh}
+        onReloadError={error => setError(message(error))}
         onLeave={leave} onReference={reference}
         extras={<Attachments threadId={thread.thread.id} options={options} referenceTitle={currentDraft?.referenceTitle}
           onAssets={assetIds => setDraft({ threadId: thread.thread.id, options: { ...options, assetIds }, referenceTitle: currentDraft?.referenceTitle })}

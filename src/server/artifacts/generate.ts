@@ -17,6 +17,7 @@ import { demoSpec, slideSpec, type Expectations, type SlideCheck, type SlideSpec
 import { verifySlides } from "./validation";
 import { artifactTools } from "@/shared/contracts/artifacts";
 import { finishDelivery } from "./ready";
+import { activityEvent } from "@/shared/contracts/activity";
 
 export async function scheduleSlides(boss: PgBoss, task: RunningTask, options = task.options) {
   const storageId = task.storageVersionId ?? await defaultStorage();
@@ -105,6 +106,7 @@ export async function generateSlides(boss: PgBoss, task: RunningTask, signal: Ab
   if (!configured && !demo) throw new NeedsAttention("请配置支持结构化输出的模型。");
   if (configured && !call && !configured.capabilities.structured) throw new NeedsAttention("该模型没有声明结构化输出能力。");
   const context = await buildContext(task, configured?.capabilities.contextWindow ?? 32_768, configured?.capabilities.outputTokens ?? 4096, 2200);
+  await emit(task, activityEvent({ kind: "skills", skills: context.skills }));
   const explicit = task.options.requirements ?? {};
   const pageCount = /(?:^|[^第\d])(\d{1,2})\s*页/.exec(context.source.body)?.[1];
   const expected: Expectations = { ...explicit };

@@ -15,6 +15,7 @@ export const providerInput = z.object({
 export const capabilities = z.object({
   text: z.boolean().default(true), stream: z.boolean().default(true),
   tools: z.boolean().default(false), image: z.boolean().default(false), structured: z.boolean().default(false),
+  publicReasoningSummary: z.boolean().optional(),
   contextWindow: z.number().int().min(2048).max(2_000_000).default(32_768),
   outputTokens: z.number().int().min(128).max(32_768).default(4096),
 }).refine(input => input.outputTokens < input.contextWindow / 2);

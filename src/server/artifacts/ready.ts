@@ -6,13 +6,14 @@ import type { Transaction } from "../db";
 import { toolCalls } from "../db/schema";
 import { finishInTransaction, saveEvents, type RunningTask } from "../agent/state";
 import type { Publication } from "@/shared/contracts/artifacts";
+import { activityEvent } from "@/shared/contracts/activity";
 
-export async function finishDelivery(tx: Transaction, boss: PgBoss, task: RunningTask, publication: Publication, callId?: string) {
+export async function finishDelivery(tx: Transaction, boss: PgBoss, task: RunningTask, publication: Publication, callId?: string, handoff?: string) {
   const id = randomUUID();
-  const text = "《" + publication.title + "》已就绪。";
+  const text = "《" + publication.title + "》已就绪。" + (handoff ? "\n\n" + handoff : "");
   if (callId) {
     await tx.update(toolCalls).set({ state: "succeeded", output: { publication }, updatedAt: new Date() }).where(eq(toolCalls.id, callId));
-    await saveEvents(tx, task.id, [{
+    await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id: callId, state: "succeeded" }), {
       type: EventType.TOOL_CALL_RESULT, messageId: callId + "-result", toolCallId: callId, role: "tool", content: "产物已就绪",
     }]);
   }

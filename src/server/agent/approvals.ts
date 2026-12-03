@@ -6,6 +6,7 @@ import { HttpError } from "../dal";
 import { webQueue } from "../queue";
 import { channelEvent } from "../services/channel-events";
 import { checkRun, lockThread, nextTask, requireTaskAccess, saveEvents, type RunningTask } from "./state";
+import { activityEvent } from "@/shared/contracts/activity";
 
 export async function prepareRemote(task: RunningTask, callId: string, readOnly: boolean, label: string) {
   return db.transaction(async tx => {
@@ -14,12 +15,14 @@ export async function prepareRemote(task: RunningTask, callId: string, readOnly:
     if (!call || call.taskId !== task.id || ["succeeded", "denied"].includes(call.state)) return "done" as const;
     if (readOnly) {
       await tx.update(toolCalls).set({ state: "started", updatedAt: new Date() }).where(eq(toolCalls.id, callId));
+      await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id: callId, state: "started" })]);
       return "execute" as const;
     }
     if (call.state === "started") return "unknown" as const;
     const existing = await tx.query.toolApprovals.findFirst({ where: eq(toolApprovals.callId, call.id) });
     if (existing?.state === "approved") {
       await tx.update(toolCalls).set({ state: "started", updatedAt: new Date() }).where(eq(toolCalls.id, callId));
+      await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id: callId, state: "started" })]);
       return "execute" as const;
     }
     if (existing?.state === "denied") return "done" as const;
@@ -29,6 +32,7 @@ export async function prepareRemote(task: RunningTask, callId: string, readOnly:
     await tx.update(tasks).set({ state: "waiting_approval", updatedAt: new Date() }).where(eq(tasks.id, task.id));
     await tx.update(agentRuns).set({ state: "waiting_approval", updatedAt: new Date() }).where(eq(agentRuns.id, task.runId));
     await saveEvents(tx, task.id, [
+      activityEvent({ kind: "tool", id: callId, state: "waiting_approval" }),
       { type: EventType.STATE_SNAPSHOT, snapshot: { taskId: task.id, state: "waiting_approval" } },
       {
         type: EventType.RUN_FINISHED, threadId: task.threadId, runId: task.runId,
@@ -50,11 +54,13 @@ async function actorTask(actorId: string, taskId: string) {
 }
 
 export async function approvals(actorId: string, taskId: string) {
-  await actorTask(actorId, taskId);
-  return db.select({
-    id: toolApprovals.id, expiresAt: toolApprovals.expiresAt, name: toolCalls.name, args: toolCalls.args,
+  const task = await actorTask(actorId, taskId);
+  if (task.state !== "waiting_approval") return [];
+  const rows = await db.select({
+    id: toolApprovals.id, expiresAt: toolApprovals.expiresAt, name: toolCalls.name,
   }).from(toolApprovals).innerJoin(toolCalls, eq(toolApprovals.callId, toolCalls.id))
     .where(and(eq(toolApprovals.taskId, taskId), eq(toolApprovals.state, "pending")));
+  return rows.map(row => ({ ...row, name: row.name.replace(/^mcp_[0-9a-f]{16}_/, "") }));
 }
 
 export async function respond(actorId: string, taskId: string, approvalId: string, approved: boolean) {
@@ -74,6 +80,8 @@ export async function respond(actorId: string, taskId: string, approvalId: strin
     const denied = { text: "任务发起人拒绝了此工具操作。" };
     await tx.update(toolCalls).set({ state: approved ? "pending" : "denied", output: approved ? undefined : denied, updatedAt: new Date() })
       .where(eq(toolCalls.id, approval.callId));
+    await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id: approval.callId, state }),
+      { type: EventType.STATE_SNAPSHOT, snapshot: { taskId: task.id, state: "queued" } }]);
     if (!approved) await saveEvents(tx, task.id, [{
       type: EventType.TOOL_CALL_RESULT, messageId: approval.callId + "-result", toolCallId: approval.callId, role: "tool", content: denied.text,
     }]);

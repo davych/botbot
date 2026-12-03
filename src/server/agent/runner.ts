@@ -16,6 +16,7 @@ import { remoteToolInput } from "@/shared/contracts/mcp";
 import { generateSlides, scheduleSlides } from "../artifacts/generate";
 import { deliverArtifact } from "../artifacts/delivery";
 import { artifactTools, isArtifactTool } from "@/shared/contracts/artifacts";
+import { activityEvent } from "@/shared/contracts/activity";
 import { listArtifacts, revisionBase, scopedAssets } from "../services/artifacts";
 import { demoArtifact, demoRevision } from "../providers/demo-artifacts";
 import type { JobData } from "../queue";
@@ -53,12 +54,24 @@ function redact(text: string, secret?: string) {
   return secret ? text.replaceAll(secret, "[已隐藏]") : text;
 }
 
+function safePrefix(text: string, secret?: string, end = false) {
+  const safe = redact(text, secret);
+  if (!secret || end) return safe;
+  // Keep only a possible split credential private while the provider is still streaming.
+  for (let length = Math.min(secret.length - 1, safe.length); length > 0; length--) {
+    if (safe.endsWith(secret.slice(0, length))) return safe.slice(0, -length);
+  }
+  return safe;
+}
+
 function modelReplyOptions(model: LanguageModel, tools: ToolSet, system: string, transcript: ModelMessage[], signal: AbortSignal,
   maxOutputTokens: number, providerOptions?: Parameters<typeof streamText>[0]["providerOptions"]) {
   return { model, tools, system, messages: transcript, abortSignal: signal, maxOutputTokens, providerOptions, maxRetries: 0, onError: () => {} };
 }
 
-async function runModelStep(task: RunningTask, step: number, options: ReturnType<typeof modelReplyOptions>, remote: ScopedTool[], secret?: string) {
+async function runModelStep(task: RunningTask, step: number, options: ReturnType<typeof modelReplyOptions>, remote: ScopedTool[],
+  secret?: string, publicSummary = false) {
+  await emit(task, activityEvent({ kind: "model", step }));
   const response = streamText(options);
   const id = randomUUID();
   let body = "";
@@ -69,10 +82,12 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
   let partial = false;
   const calls: ModelCall[] = [];
   const openTexts = new Set<string>();
+  const summaries = new Map<string, { id: string; text: string; sent: number }>();
+  let summarySize = 0;
 
   async function flush(end = false) {
-    const safe = redact(body, secret);
-    const boundary = end ? safe.length : Math.max(0, safe.length - (secret?.length ?? 1) + 1);
+    const safe = safePrefix(body, secret, end);
+    const boundary = safe.length;
     if (boundary <= emitted) return;
     const chunk = safe.slice(emitted, boundary);
     const events: BaseEvent[] = [];
@@ -82,6 +97,14 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
     if (emitted === 0) testCrash("model");
     emitted = boundary;
     lastFlush = Date.now();
+  }
+
+  async function flushSummary(summary: { id: string; text: string; sent: number }, end = false) {
+    const delta = safePrefix(summary.text, secret, end).slice(summary.sent, summary.sent + 2000 - summarySize);
+    if (!delta) return;
+    await emit(task, activityEvent({ kind: "summary", id: summary.id, delta }));
+    summary.sent += delta.length;
+    summarySize += delta.length;
   }
 
   try {
@@ -95,6 +118,20 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
           if (body.length > 160_000) throw new Error("Output limit exceeded");
           if (Date.now() - lastFlush > 100 || body.length - emitted > 512) await flush();
           break;
+        case "reasoning-delta": {
+          // Only the Responses adapter's explicit reasoning_summary_text delta is eligible.
+          if (!publicSummary || summarySize >= 2000 || step !== 0) break;
+          const summary = summaries.get(part.id) ?? { id: randomUUID(), text: "", sent: 0 };
+          summary.text += part.text.slice(0, Math.max(0, 2000 + (secret?.length ?? 0) - summary.text.length));
+          summaries.set(part.id, summary);
+          await flushSummary(summary);
+          break;
+        }
+        case "reasoning-end": {
+          const summary = summaries.get(part.id);
+          if (summary) await flushSummary(summary, true);
+          break;
+        }
         case "tool-call": {
           if (part.invalid || !Object.hasOwn(options.tools, part.toolName)) throw new NeedsAttention("工具参数不符合契约。");
           if (calls.length >= 8) throw new NeedsAttention("单步工具调用超出上限。");
@@ -161,13 +198,15 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   const toolTokens = tokens(Object.keys(available)) + remote.reduce((sum, entry) => sum + tokens(entry.inputSchema), 0);
   const contextWindow = configured?.capabilities.contextWindow ?? 32_768;
   const outputTokens = configured?.capabilities.outputTokens ?? 4096;
-  const { source, system: context, transcript } = await buildContext(task, contextWindow, outputTokens, toolTokens);
+  const { source, system: context, transcript, skills } = await buildContext(task, contextWindow, outputTokens, toolTokens);
+  await emit(task, activityEvent({ kind: "skills", skills }));
   const items = canCreate ? (await listArtifacts(task.actorId, task.threadId)).slice(0, 12) : [];
   const selected = task.options.baseVersionId
     ?? (demo && demoRevision(source.body) ? items[0]?.versionId : undefined);
   const materials = await scopedAssets(task.actorId, task.threadId, task.options.assetIds ?? []);
   const base = demo && selected ? await revisionBase(task.actorId, task.threadId, selected) : undefined;
   const system = canCreate ? context + "\n\n判断用户想交付什么。普通问答直接回答；用户需要成品时，使用 create_document、create_table 或 create_presentation 中最合适的一个工具。同一次回复发布一件产物。先用 read_artifact 读取修订基准，再提交同一类型与 baseVersionId。只有实际发布后才会显示预览。" +
+    "用户明确要求在聊天中交代预算、审阅或其他交接信息时，在文档或表格工具的 handoff 字段按要求回答。交接中的事实、数字及审阅对象要与即将交付的 spec 一致。" +
     "\n用户引用版本：" + (task.options.baseVersionId ?? "无") +
     "\n可引用素材：" + JSON.stringify(materials.map(({ id, name, width, height }) => ({ id, name, width, height }))) +
     "\n当前会话最近产物：" + JSON.stringify(items) : context;
@@ -193,7 +232,8 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
       throw new NeedsAttention("当前材料超过模型上下文额度，请缩短请求或选择更大的模型窗口。");
     }
     const checkpoint = await db.query.checkpoints.findFirst({ where: and(eq(checkpoints.taskId, task.id), eq(checkpoints.step, step)) })
-      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, transcript, modelSignal, outputTokens, configured?.providerOptions), remote, configured?.apiKey);
+      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, transcript, modelSignal, outputTokens, configured?.providerOptions),
+        remote, configured?.apiKey, configured?.publicSummary);
     const pending = await readCalls(task.id, step);
     if (!pending.length) {
       await finish(boss, task, "succeeded", undefined, { id: checkpoint.messageId, text: checkpoint.text });
@@ -219,8 +259,8 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
           await db.transaction(async tx => {
             await checkRun(tx, task);
             await tx.update(toolCalls).set({ state: "succeeded", output: { text }, updatedAt: new Date() }).where(eq(toolCalls.id, call.id));
-            await saveEvents(tx, task.id, [{
-              type: EventType.TOOL_CALL_RESULT, messageId: call.id + "-result", toolCallId: call.id, role: "tool", content: text,
+            await saveEvents(tx, task.id, [activityEvent({ kind: "tool", id: call.id, state: "succeeded" }), {
+              type: EventType.TOOL_CALL_RESULT, messageId: call.id + "-result", toolCallId: call.id, role: "tool", content: "调用已完成",
             }]);
           });
         }
@@ -232,6 +272,7 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
       testCrash("tool");
     }
     if (deliveries[0]) {
+      await emit(task, activityEvent({ kind: "tool", id: deliveries[0].id, state: "started" }));
       await deliverArtifact(boss, task, deliveries[0], signal);
       return;
     }

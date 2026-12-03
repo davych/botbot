@@ -19,7 +19,7 @@ export function ModelSwitcher({ models, defaultModelName, choice, channel, onCha
 
   return <DropdownMenu.Root>
     <DropdownMenu.Trigger asChild>
-      <Button type="button" variant="outline" size="sm" className="ml-auto min-w-0 max-w-[min(16rem,65%)] max-md:min-h-11"
+      <Button type="button" variant="ghost" size="sm" className="ml-auto min-w-0 max-w-[min(16rem,65%)] max-md:min-h-11"
         aria-label={"切换模型，当前为 " + currentName} title={currentName}>
         <span className="min-w-0 truncate">{currentName}</span>
         <ChevronDownIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />

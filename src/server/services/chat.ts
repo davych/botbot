@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { EventType } from "@ag-ui/core";
 import { db } from "../db";
-import { artifacts, artifactVersions, botTools, channelEvents, messages, taskEvents, tasks, toolCalls } from "../db/schema";
+import { artifacts, artifactVersions, botTools, channelEvents, messages, taskEvents, tasks } from "../db/schema";
 import { type Actor, HttpError, requireThread } from "../dal";
 import { webQueue } from "../queue";
 import { finalStates, lockThread, nextTask, openStates } from "../agent/state";
@@ -11,8 +11,9 @@ import { channelEvent } from "./channel-events";
 import { resolveModel } from "../providers/config";
 import { pinConnections } from "../mcp/config";
 import { listArtifacts } from "./artifacts";
+import { conversationExecutions } from "../agent/executions";
 import type { SendMessage } from "@/shared/contracts/chat";
-import { isArtifactTool } from "@/shared/contracts/artifacts";
+import { publicToolEvent } from "@/shared/contracts/activity";
 
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
   if (input.options?.artifact && process.env.BOTBOT_DEMO !== "true") {
@@ -26,7 +27,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       eq(messages.authorId, who.id), eq(messages.threadId, input.threadId), eq(messages.clientId, input.clientId),
     ));
     if (previous) {
-      const previousTasks = await tx.select().from(tasks).where(eq(tasks.messageId, previous.id));
+      const previousTasks = await tx.select().from(tasks).where(and(eq(tasks.messageId, previous.id), sql`${tasks.retryOf} is null`));
       return { message: previous, tasks: previousTasks };
     }
     const channelId = thread.channelId;
@@ -87,8 +88,6 @@ export async function snapshot(actorId: string, threadId: string) {
     const history = (await tx.select().from(messages).where(eq(messages.threadId, threadId)).orderBy(desc(messages.seq)).limit(250)).reverse();
     const active = await tx.select({
       id: tasks.id, state: tasks.state, actorId: tasks.actorId, detail: tasks.detail,
-      afterSeq: sql<number>`coalesce((select max(e.seq) from task_events e
-        where e.task_id = ${tasks.id} and e.event->'outcome'->>'type' = 'interrupt'), 0)`.mapWith(Number),
     }).from(tasks).where(and(
       eq(tasks.threadId, threadId), inArray(tasks.state, openStates),
     )).orderBy(asc(tasks.createdAt));
@@ -105,20 +104,15 @@ export async function snapshot(actorId: string, threadId: string) {
       version: artifactVersions.version, versionId: artifactVersions.id,
     }).from(artifactVersions).innerJoin(artifacts, eq(artifactVersions.artifactId, artifacts.id))
       .where(inArray(artifactVersions.taskId, replies)) : [];
-    const tools = replies.length ? await tx.select({ taskId: toolCalls.taskId, id: toolCalls.id, name: toolCalls.name })
-      .from(toolCalls).where(and(inArray(toolCalls.taskId, replies), eq(toolCalls.state, "succeeded"))) : [];
+    const executions = await conversationExecutions(tx, actorId, threadId, history);
     const items = await listArtifacts(actorId, threadId, tx);
     return { thread, defaultModelId: defaultBot?.version.modelId, history: history.map(row => ({
       ...row, publication: published.find(item => item.taskId === row.replyTaskId),
-      toolSummaries: tools.filter(tool => tool.taskId === row.replyTaskId && !isArtifactTool(tool.name)).map(tool => ({
-        id: tool.id, name: tool.name === "record_task_note" ? "整理需求" : tool.name.split("_").slice(2).join("_") || tool.name,
-        text: tool.name === "record_task_note" ? "需求已读取" : "调用已完成",
-      })),
-    })), active, recent, channelCursor: cursor?.seq ?? 0, bots, artifacts: items };
+    })), executions, active, recent, channelCursor: cursor?.seq ?? 0, bots, artifacts: items };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-export function taskStream(task: typeof tasks.$inferSelect, actorId: string, after: number, protocol: boolean, signal: AbortSignal) {
+export function taskStream(task: typeof tasks.$inferSelect, actorId: string, after: number, protocol: boolean, signal: AbortSignal, follow = false) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let wake: (() => void) | undefined;
   let stopped = false;
@@ -144,17 +138,22 @@ export function taskStream(task: typeof tasks.$inferSelect, actorId: string, aft
           }), { isolationLevel: "repeatable read", accessMode: "read only" });
           if (result.rows.length) await requireThread(actorId, task.threadId);
           for (const row of result.rows) {
+            const previousSeq = after;
             after = row.seq;
-            write("id: " + row.seq + "\ndata: " + JSON.stringify(protocol ? row.event : { seq: row.seq, version: row.version, event: row.event }) + "\n\n");
+            const event = publicToolEvent(row.event);
+            write("id: " + row.seq + "\ndata: " + JSON.stringify(protocol ? event : { seq: row.seq, previousSeq, version: row.version, event }) + "\n\n");
           }
           if (result.rows.length === 100) continue;
           if (!result.task || finalStates.some(state => state === result.task?.state)) break;
-          if (!protocol && result.task.state === "waiting_approval") break;
+          if (!protocol && !follow && result.task.state === "waiting_approval") break;
           if (Date.now() - heartbeat > 10000) {
             write(": heartbeat\n\n");
             heartbeat = Date.now();
           }
-          await new Promise<void>(resolve => { wake = resolve; timer = setTimeout(resolve, 300); });
+          await new Promise<void>(resolve => {
+            wake = resolve;
+            timer = setTimeout(resolve, result.task?.state === "waiting_approval" ? 900 : 300);
+          });
         }
       } catch {
         write("data: " + JSON.stringify(protocol ? { type: EventType.RUN_ERROR, message: "订阅已停止。" } : { error: "订阅已停止。" }) + "\n\n");

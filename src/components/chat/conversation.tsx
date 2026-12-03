@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { cn } from "cn";
 import { BotIcon, FilesIcon, HashIcon, ListTodoIcon, Settings2Icon, UserRoundIcon } from "lucide-react";
 import { ArtifactPane } from "@/components/artifacts/pane";
 import { Preview } from "@/components/artifacts/preview";
@@ -17,26 +16,27 @@ import { Thread, type Active, type History } from "./thread";
 import type { ArtifactKind, Publication } from "@/shared/contracts/artifacts";
 import type { TaskOptions } from "@/shared/contracts/chat";
 import type { ModelChoice } from "@/shared/contracts/config";
+import type { Execution } from "@/shared/contracts/activity";
 
 export type ConversationSnapshot = {
   thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string };
   defaultModelId?: string | null;
   history: History[]; active: Active[]; recent: Active[]; artifacts: (Publication & { kind: ArtifactKind })[];
+  executions?: Execution[];
   channelCursor: number; bots: ChannelBot[];
 };
 
 type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: number };
 
 export function Conversation({ snapshot, actor, canManageChannel, bindable, models, demo, heading, sidebarTrigger, notice, options, extras,
-  onReference, onSubmitted, onRefresh, onReloadError, onLeave }: {
+  onReference, onSubmitted, onRefresh, onRefreshBindable, onReloadError, onLeave }: {
   snapshot: ConversationSnapshot; actor: { id: string; name: string }; canManageChannel: boolean; bindable: BindableBot[];
   models: ModelChoice[]; demo: boolean;
   heading: Ref<HTMLHeadingElement>; sidebarTrigger: Ref<HTMLButtonElement>; notice?: ReactNode;
   options?: TaskOptions; extras: ReactNode; onReference: (item: Publication) => void; onSubmitted: () => void;
-  onRefresh: () => Promise<void>; onReloadError: (error: unknown) => void; onLeave: () => void;
+  onRefresh: () => Promise<void>; onRefreshBindable: () => Promise<void>; onReloadError: (error: unknown) => void; onLeave: () => void;
 }) {
   const { thread, history, active, recent, artifacts, bots } = snapshot;
-  const [generation, setGeneration] = useState(0);
   const [modelChoice, setModelChoice] = useState<ModelChoice>();
   const [panel, setPanel] = useState<Panel>();
   const [review, setReview] = useState<ReviewDraft>();
@@ -101,31 +101,29 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   }
 
   return <>
-    <header className={cn("min-h-16 shrink-0 items-center gap-x-1 border-b px-2 py-2 sm:gap-x-2 sm:px-4",
-      channel ? "grid grid-cols-[auto_minmax(0,1fr)_auto] gap-y-1 md:flex" : "flex")}>
+    <header className="grid min-h-16 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-1 gap-y-1 border-b px-2 py-2 sm:gap-x-2 sm:px-4 md:flex">
       <SidebarTrigger ref={sidebarTrigger} className="size-11 md:size-9" aria-label="切换会话侧栏" />
       <div className="mr-auto flex min-w-0 flex-1 items-center gap-2.5">
         <span className="hidden size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground sm:grid" aria-hidden="true"><Icon className="size-[1.125rem]" /></span>
         <div className="min-w-0">
           <h1 ref={heading} tabIndex={-1} title={thread.name}
-            className={cn("rounded-sm text-base leading-tight font-semibold focus-visible:outline-2 sm:text-lg",
-              channel ? "line-clamp-2 wrap-anywhere md:block md:truncate" : "truncate")}>{thread.name}</h1>
+            className="line-clamp-2 rounded-sm text-base leading-tight font-semibold wrap-anywhere focus-visible:outline-2 sm:text-lg md:block md:truncate">{thread.name}</h1>
           <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
             <Icon className="size-3 sm:hidden" aria-hidden="true" />{channel ? "协作频道" : "私人会话"}
           </p>
         </div>
       </div>
-      {channel && <Sheet>
+      <Sheet>
         <SheetTrigger asChild><Button type="button" variant="ghost" size="sm" className="min-h-11 shrink-0 px-2 text-muted-foreground md:min-h-8"
-          aria-label="查看频道全名">全名</Button></SheetTrigger>
+          aria-label={channel ? "查看频道全名" : "查看会话全名"}>全名</Button></SheetTrigger>
         <SheetContent side="top" className="max-h-dvh gap-0">
           <SheetHeader className="min-h-0 pr-14">
-            <SheetTitle>频道全名</SheetTitle>
+            <SheetTitle>{channel ? "频道全名" : "会话全名"}</SheetTitle>
             <SheetDescription className="overflow-y-auto text-base text-foreground wrap-anywhere">{thread.name}</SheetDescription>
           </SheetHeader>
         </SheetContent>
-      </Sheet>}
-      <div className={cn("flex shrink-0 items-center justify-end gap-1 sm:gap-2", channel && "col-span-full flex-wrap px-1 md:flex-nowrap md:px-0")}>
+      </Sheet>
+      <div className="col-span-full flex shrink-0 flex-wrap items-center justify-end gap-1 px-1 sm:gap-2 md:flex-nowrap md:px-0">
         <Button ref={catalogButton} type="button" variant={panel?.kind === "list" ? "secondary" : "outline"} size="sm"
           className="max-md:min-h-11 max-sm:gap-1" aria-expanded={panel?.kind === "list"}
           aria-haspopup={docked ? undefined : "dialog"} aria-controls={panel ? "thread-artifacts" : undefined}
@@ -138,7 +136,9 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
           }}>
           <FilesIcon />产物{artifacts.length > 0 && <span className="text-xs text-muted-foreground tabular-nums">{artifacts.length}</span>}
         </Button>
-        {(thread.channelId || thread.botId) && <Sheet>
+        {(thread.channelId || thread.botId) && <Sheet onOpenChange={open => {
+          if (open && channel && canManageChannel) void onRefreshBindable().catch(onReloadError);
+        }}>
           <SheetTrigger asChild><Button variant="ghost" size="sm" className={channel ? "max-md:min-h-11" : "max-md:size-11 max-md:p-0"} aria-label={settingsLabel} title={settingsLabel}>
             <SettingsIcon />{channel && <span className="md:hidden">设置</span>}<span className="hidden md:inline">{settingsLabel}</span>
           </Button></SheetTrigger>
@@ -159,10 +159,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
           <SheetContent className="w-full gap-0 sm:max-w-md">
             <SheetHeader><SheetTitle>会话详情</SheetTitle><SheetDescription>查看近期任务、草稿检查与工具审批。</SheetDescription></SheetHeader>
             <div className="min-h-0 overflow-y-auto px-4 pb-5">
-              <ThreadDetails active={active} recent={recent} actorId={actor.id} onResolved={async () => {
-                await onRefresh();
-                setGeneration(value => value + 1);
-              }} />
+              <ThreadDetails active={active} recent={recent} actorId={actor.id} onResolved={onRefresh} />
             </div>
           </SheetContent>
         </Sheet>
@@ -186,14 +183,14 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     </Sheet>}
     {notice}
     <div ref={body} className="flex min-h-0 min-w-0 flex-1">
-      <Thread key={generation} id={thread.id} history={history} active={active} recent={recent} actorId={actor.id} actorName={actor.name}
+      <Thread id={thread.id} history={history} executions={snapshot.executions} active={active} recent={recent} actorId={actor.id} actorName={actor.name}
         botName={thread.name} bots={bots} channel={channel} models={models} defaultModelName={defaultModelName} modelChoice={modelChoice} onModelChoice={setModelChoice}
         canManageBots={canManageChannel} onAddBot={canManageChannel && availableBots.length > 0 ? trigger => {
           bindingOpener.current = trigger;
           setBindingOpen(true);
         } : undefined}
         options={options} onSubmitted={onSubmitted} composer={composer} review={review} reviewAction={reviewAction} onCloseReview={closeReview}
-        reload={() => void onRefresh().catch(onReloadError)} onPreview={openPreview} onReference={reference} extras={extras} />
+        reload={() => onRefresh().catch(onReloadError)} onPreview={openPreview} onReference={reference} extras={extras} />
       {panel?.kind === "list" && <ArtifactPane docked={docked} title="产物" subtitle={thread.name}
         closeLabel="关闭产物" onClose={() => closePanel()} bodyLabel="产物列表">
         {artifacts.length ? <ul className="m-4 divide-y rounded-lg border bg-background text-sm">

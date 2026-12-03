@@ -1,0 +1,113 @@
+import { EventType, type BaseEvent } from "@ag-ui/core";
+import { z } from "zod";
+
+export const taskStates = ["queued", "running", "waiting_approval", "waiting_tool", "cancel_requested",
+  "succeeded", "failed", "cancelled", "needs_attention"] as const;
+export type TaskState = typeof taskStates[number];
+export const terminalTask = (state: TaskState) => ["succeeded", "failed", "cancelled", "needs_attention"].includes(state);
+
+const activityName = "botbot.task.activity.v1";
+const toolStatus = z.enum(["pending", "started", "waiting_approval", "approved", "succeeded", "denied", "failed", "cancelled"]);
+const skill = z.object({ id: z.uuid(), name: z.string().max(80), version: z.number().int().positive() });
+const activity = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("model"), step: z.number().int().nonnegative().optional() }),
+  z.object({ kind: z.literal("skills"), skills: z.array(skill).max(10) }),
+  z.object({ kind: z.literal("summary"), id: z.string().max(200), delta: z.string().max(2000) }),
+  z.object({ kind: z.literal("tool"), id: z.string(), state: toolStatus }),
+]);
+
+type ProgressTool = { id: string; name: string; state: z.infer<typeof toolStatus> };
+export type TaskProgress = {
+  seq: number;
+  state: TaskState;
+  model: boolean;
+  skills?: z.infer<typeof skill>[];
+  summaries: { id: string; text: string }[];
+  tools: ProgressTool[];
+  text?: { id: string; body: string };
+};
+export type Execution = {
+  id: string; messageId: string; actorId: string; botName?: string | null;
+  replyId?: string; retryOf?: string | null; canRetry: boolean; detail?: string | null;
+  progress: TaskProgress;
+};
+
+export function activityEvent(value: z.infer<typeof activity>): BaseEvent {
+  return { type: EventType.CUSTOM, name: activityName, value };
+}
+
+export function initialProgress(state: TaskState): TaskProgress {
+  return { seq: 0, state, model: false, summaries: [], tools: [] };
+}
+
+export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEvent): TaskProgress {
+  if (seq <= progress.seq) return progress;
+  // Only the fields belonging to the recognized event shape enter the reply projection.
+  const event = base as BaseEvent & {
+    messageId?: string; delta?: string; toolCallId?: string; toolCallName?: string; snapshot?: { state?: TaskState };
+    code?: string; outcome?: { type?: string }; name?: string; value?: unknown;
+  };
+  const next = { ...progress, seq };
+  switch (event.type) {
+    case EventType.RUN_STARTED:
+      next.text = undefined;
+      next.model = false;
+      break;
+    case EventType.RUN_FINISHED:
+      next.state = event.outcome?.type === "interrupt" ? "waiting_approval" : "succeeded";
+      break;
+    case EventType.RUN_ERROR:
+      next.state = event.code === "cancelled" ? "cancelled"
+        : event.code === "needs_attention" || event.code === "approval_expired" ? "needs_attention" : "failed";
+      break;
+    case EventType.STATE_SNAPSHOT:
+      if (event.snapshot?.state && taskStates.includes(event.snapshot.state)) next.state = event.snapshot.state;
+      break;
+    case EventType.TEXT_MESSAGE_START:
+      if (event.messageId) next.text = { id: event.messageId, body: "" };
+      break;
+    case EventType.TEXT_MESSAGE_CONTENT:
+      if (next.text && next.text.id === event.messageId && event.delta) next.text = { ...next.text, body: next.text.body + event.delta };
+      break;
+    case EventType.TOOL_CALL_START:
+      if (event.toolCallId && event.toolCallName && !next.tools.some(tool => tool.id === event.toolCallId)) {
+        next.tools = [...next.tools, { id: event.toolCallId, name: event.toolCallName.slice(0, 100), state: "pending" }];
+      }
+      break;
+    case EventType.TOOL_CALL_RESULT:
+      // Older tasks predate the activity events. Their result text is private.
+      next.tools = next.tools.map(tool => tool.id === event.toolCallId && tool.state === "pending" ? { ...tool, state: "succeeded" } : tool);
+      break;
+    case EventType.CUSTOM: {
+      if (event.name !== activityName) break;
+      const parsed = activity.safeParse(event.value);
+      if (!parsed.success) break;
+      const item = parsed.data;
+      switch (item.kind) {
+        case "model":
+          next.model = true;
+          if (item.step === 0) next.summaries = [];
+          break;
+        case "skills": next.skills = item.skills; break;
+        case "tool": next.tools = next.tools.map(tool => tool.id === item.id ? { ...tool, state: item.state } : tool); break;
+        case "summary": {
+          const remaining = 2000 - next.summaries.reduce((size, row) => size + row.text.length, 0);
+          const delta = item.delta.slice(0, remaining > 0 ? remaining : 0);
+          if (!delta) break;
+          next.summaries = next.summaries.some(row => row.id === item.id)
+            ? next.summaries.map(row => row.id === item.id ? { ...row, text: row.text + delta } : row)
+            : [...next.summaries, { id: item.id, text: delta }];
+          break;
+        }
+      }
+      break;
+    }
+  }
+  return next;
+}
+
+export function publicToolEvent(event: BaseEvent) {
+  if (event.type === EventType.TOOL_CALL_ARGS) return { ...event, delta: "{}" };
+  if (event.type === EventType.TOOL_CALL_RESULT) return { ...event, content: "调用已处理" };
+  return event;
+}
