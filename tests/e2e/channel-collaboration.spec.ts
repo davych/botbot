@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import type { CollaborationSnapshot } from "@/shared/contracts/collaboration";
-import { register } from "./fixtures";
+import { measureTextContrast, register } from "./fixtures";
 
 async function api<T>(request: APIRequestContext, path: string, data?: object) {
   const response = data ? await request.post(path, { data }) : await request.get(path);
@@ -11,6 +11,7 @@ async function api<T>(request: APIRequestContext, path: string, data?: object) {
 type Id = { id: string };
 
 test("channel search, long history and delivery recovery retain the reading position and message identity", async ({ page, context }) => {
+  await page.setViewportSize({ width: 1440, height: 901 });
   await register(context.request, "频道历史验收");
   const channel = await api<Id & { threadId: string }>(context.request, "/api/channels", { name: "历史与回执" });
   const endpoint = "/api/threads/" + channel.threadId;
@@ -56,13 +57,22 @@ test("channel search, long history and delivery recovery retain the reading posi
   await expect(page).not.toHaveURL(/message=/);
   const textbox = page.getByRole("textbox", { name: "消息", exact: true });
   const clientIds: string[] = [];
+  const deferRejection = Promise.withResolvers<void>();
   await page.route("**/api/ag-ui", async route => {
     clientIds.push(route.request().postDataJSON().messages[0].id);
+    await deferRejection.promise;
     await route.fulfill({ status: 409, json: { error: "验证时拒收这条消息" } });
   }, { times: 1 });
   await textbox.fill("同一发送标识恢复后再试");
   await page.getByRole("button", { name: "发送", exact: true }).click();
-  await expect(view.locator('[data-delivery="failed"]')).toContainText("验证时拒收这条消息");
+  const sending = view.locator('[data-delivery="sending"]').getByRole("status");
+  try {
+    await expect(sending).toHaveText("正在发送");
+    expect((await measureTextContrast(sending)).contrast).toBeGreaterThanOrEqual(4.5);
+  } finally { deferRejection.resolve(); }
+  const failure = view.locator('[data-delivery="failed"]').getByRole("status");
+  await expect(failure).toHaveText("发送失败 · 验证时拒收这条消息");
+  expect((await measureTextContrast(failure)).contrast).toBeGreaterThanOrEqual(4.5);
   await page.reload();
   await expect(view.locator('[data-delivery="failed"]')).toBeVisible();
   await page.route("**/api/ag-ui", async route => {
@@ -72,7 +82,9 @@ test("channel search, long history and delivery recovery retain the reading posi
   await view.getByRole("button", { name: "恢复到输入框" }).click();
   await expect(textbox).toBeFocused();
   await textbox.press("Enter");
-  await expect(view.locator("[data-message-id]").filter({ hasText: "同一发送标识恢复后再试" }).getByText("已发送", { exact: true })).toBeVisible();
+  const receipt = view.locator("[data-message-id]").filter({ hasText: "同一发送标识恢复后再试" }).getByText("已发送", { exact: true });
+  await expect(receipt).toBeVisible();
+  expect((await measureTextContrast(receipt)).contrast).toBeGreaterThanOrEqual(4.5);
   expect(clientIds).toHaveLength(2);
   expect(clientIds[0]).toBe(clientIds[1]);
 });

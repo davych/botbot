@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import { register } from "./fixtures";
+import { measureTextContrast, register } from "./fixtures";
 
 test("Composer commands, IME, paste, editing, branches and feedback", async ({ page, context }) => {
   await register(context.request, "Composer 回归");
@@ -36,6 +36,12 @@ test("Composer commands, IME, paste, editing, branches and feedback", async ({ p
   await expect(page.getByRole("button", { name: "移除 粘贴样本.png" })).toBeVisible();
   await input.press("Enter");
   await expect(region.getByText("记住这段中文 第二行", { exact: true })).toBeVisible();
+  const receipt = region.getByLabel("发送状态").filter({ hasText: "已发送" });
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 320, height: 545 });
+  await expect(receipt).toBeVisible();
+  expect((await measureTextContrast(receipt)).contrast).toBeGreaterThanOrEqual(4.5);
+  await page.setViewportSize(desktop);
   await expect(region.getByRole("img", { name: "粘贴样本.png" })).toBeVisible();
   await expect(region.getByRole("button", { name: "重新生成回复" })).toBeVisible();
   await expect(region.getByLabel("消息分支")).toHaveCount(0);

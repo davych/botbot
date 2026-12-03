@@ -49,7 +49,7 @@ export function useOutbox(actorId: string, threadId: string) {
 }
 
 export function DeliveryReceipt() {
-  return <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" aria-label="发送状态" title="服务器已确认发送">
+  return <span className="inline-flex items-center gap-1 text-xs text-secondary-foreground" aria-label="发送状态" title="服务器已确认发送">
     <CheckIcon className="size-3" aria-hidden="true" />已发送
   </span>;
 }
@@ -62,7 +62,9 @@ export function OutboxMessage({ row, retrying, onRetry, onRestore }: {
     aria-label="待确认的消息" data-delivery={row.state}>
     <strong>{row.name}</strong>
     <p className="whitespace-pre-wrap">{row.text}</p>
-    <p role="status" className={reason ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{status[row.state]}
+    <p role="status" className={`text-xs ${reason
+      ? "text-[color:color-mix(in_oklab,var(--destructive)_85%,var(--secondary-foreground))]"
+      : "text-secondary-foreground"}`}>{status[row.state]}
       {row.error && " · " + row.error}</p>
     {reason && <div className="flex flex-wrap">
       <Button type="button" variant="ghost" size="sm" disabled={retrying} className="max-md:min-h-11" onClick={onRestore}>恢复到输入框</Button>

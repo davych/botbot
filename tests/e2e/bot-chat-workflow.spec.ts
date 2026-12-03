@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { adminContext, register } from "./fixtures";
+import { adminContext, measureTextContrast, register } from "./fixtures";
 
 async function create(request: APIRequestContext, url: string, data: object, status = 201) {
   const response = await request.post(url, { data });
@@ -232,5 +232,9 @@ test("the same channel Composer stays aligned with no bots and multiple bots and
   await expect(page.getByRole("region", { name: "回复线程", exact: true })).toBeVisible();
   await page.reload();
   await expect(page).toHaveURL(new RegExp("reply=" + sent.replyThreadId));
-  await expect(page.getByRole("region", { name: "回复线程消息", exact: true }).getByText("请核对总预算", { exact: false }).first()).toBeVisible();
+  const reply = page.getByRole("region", { name: "回复线程消息", exact: true });
+  const parent = reply.locator('[data-message-id][data-own="true"]').filter({ hasText: "请核对总预算" });
+  const receipt = parent.getByLabel("发送状态");
+  await expect(receipt).toHaveText("已发送");
+  expect((await measureTextContrast(receipt)).contrast).toBeGreaterThanOrEqual(4.5);
 });
