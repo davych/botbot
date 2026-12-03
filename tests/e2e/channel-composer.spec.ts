@@ -54,6 +54,11 @@ test("the channel member panel binds a Bot without adding controls to the Compos
   let bindings = 0;
   await openChannel(page, "空频道绑定", async snapshot => {
     await page.route("**/api/channels/" + channelId, async route => {
+      if (route.request().method() === "GET") {
+        return route.fulfill({
+          json: { channel: { id: channelId, threadId, name: "空频道绑定", ownerId: actor.id }, canManage: true, members: [], bots: snapshot.bots },
+        });
+      }
       expect(route.request().postDataJSON()).toEqual({ action: "bind", botId: bot.id });
       bindings++;
       snapshot.bots = [bot];
