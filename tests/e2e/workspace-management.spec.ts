@@ -87,10 +87,13 @@ test("private Thread menu creates, persists the name, archives, restores and del
   await page.goto("/");
   const privateList = page.getByRole("navigation", { name: "工作区" }).getByLabel("私聊", { exact: true });
   await privateList.getByRole("button", { name: "新建线程" }).click();
+  const created = page.waitForResponse(response => response.url().endsWith("/api/threads") && response.request().method() === "POST");
   await page.getByRole("dialog", { name: "新建私聊线程" }).getByRole("article", { name: "协作助理" })
     .getByRole("button", { name: "开始私聊", exact: true }).click();
   await expect(page.getByRole("heading", { name: "协作助理", exact: true })).toBeVisible();
-  const link = page.url();
+  const first = await (await created).json();
+  const link = new URL("/?thread=" + first.id, page.url()).href;
+  await expect(page).toHaveURL(link);
   await privateList.getByRole("button", { name: "新建线程" }).click();
   await page.getByRole("dialog", { name: "新建私聊线程" }).getByRole("article", { name: "协作助理" })
     .getByRole("button", { name: "开始私聊" }).click();

@@ -1,0 +1,80 @@
+{
+  "channel": "http://192.168.2.128:3000/?thread=f0b095b2-3c77-4252-8bca-a794dae56cd2",
+  "reply": "http://192.168.2.128:3000/?thread=f0b095b2-3c77-4252-8bca-a794dae56cd2&reply=70880b53-49bf-44f0-b427-f33dbe965570",
+  "privateThread": "http://192.168.2.128:3000/?thread=209cf406-5a85-4c7c-835f-7d21fd7a0df8",
+  "liveStats": {
+    "owner": {
+      "open": 1,
+      "sent": 1,
+      "received": 1
+    },
+    "member": {
+      "open": 1,
+      "sent": 1,
+      "received": 1
+    }
+  },
+  "ice": {
+    "owner": [
+      {
+        "local": "host",
+        "remote": "host"
+      }
+    ],
+    "member": [
+      {
+        "local": "host",
+        "remote": "host"
+      }
+    ]
+  },
+  "recovered": true,
+  "mobileWidth": 390,
+  "touch": true,
+  "protocolRequests": [
+    {
+      "threadId": "f0b095b2-3c77-4252-8bca-a794dae56cd2",
+      "operation": "message"
+    },
+    {
+      "threadId": "70880b53-49bf-44f0-b427-f33dbe965570",
+      "operation": "events"
+    },
+    {
+      "threadId": "70880b53-49bf-44f0-b427-f33dbe965570",
+      "operation": "events"
+    },
+    {
+      "threadId": "209cf406-5a85-4c7c-835f-7d21fd7a0df8",
+      "operation": "message"
+    },
+    {
+      "threadId": "209cf406-5a85-4c7c-835f-7d21fd7a0df8",
+      "operation": "events"
+    },
+    {
+      "threadId": "209cf406-5a85-4c7c-835f-7d21fd7a0df8",
+      "operation": "resume",
+      "decision": true
+    },
+    {
+      "threadId": "209cf406-5a85-4c7c-835f-7d21fd7a0df8",
+      "operation": "message"
+    },
+    {
+      "threadId": "209cf406-5a85-4c7c-835f-7d21fd7a0df8",
+      "operation": "events"
+    },
+    {
+      "threadId": "209cf406-5a85-4c7c-835f-7d21fd7a0df8",
+      "operation": "resume",
+      "decision": false
+    }
+  ],
+  "retestedReply": {
+    "url": "http://192.168.2.128:3000/?thread=f0b095b2-3c77-4252-8bca-a794dae56cd2&reply=de7d6232-a7a4-4658-9a6f-8a8575f6f6d8",
+    "messageCount": 2,
+    "visibleBranches": 1,
+    "liveAndReload": true
+  }
+}

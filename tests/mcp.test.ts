@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { eq } from "drizzle-orm";
 import { afterAll, expect, test, vi } from "vitest";
 import { db, pool } from "@/server/db";
-import { channelInvitations, checkpoints, messages, tasks, threadContexts, toolCalls, user } from "@/server/db/schema";
+import { channelInvitations, checkpoints, messages, tasks, threadContexts, threads, toolCalls, user } from "@/server/db/schema";
 import { saveConnection, remoteTools } from "@/server/mcp/config";
 import { mcpUrl } from "@/server/mcp/network";
 import { discoverTools } from "@/server/mcp/transport";
@@ -14,9 +14,9 @@ import { runJob } from "@/server/agent/runner";
 import { queueName, webQueue } from "@/server/queue";
 import { saveBot } from "@/server/services/bots";
 import { botInput } from "@/shared/contracts/config";
-import { answerInvite, createChannel, manageChannel } from "@/server/services/channels";
+import { answerInvite, channelList, createChannel, manageChannel } from "@/server/services/channels";
 import * as memory from "@/server/services/memories";
-import { submit } from "@/server/services/chat";
+import { snapshot, submit } from "@/server/services/chat";
 
 afterAll(async () => {
   await (await webQueue()).stop();
@@ -67,6 +67,16 @@ test("channel writes require approval and use only channel credentials and conte
     await manageChannel(owner, room.id, { action: "invite", email: guest.id + "@example.test" });
     const invite = await db.query.channelInvitations.findFirst({ where: eq(channelInvitations.channelId, room.id) });
     await answerInvite(guest, invite!.id, true);
+    const [legacy] = await db.insert(threads).values({
+      name: "Legacy channel conversation", kind: "channel", channelId: room.id, createdBy: owner.id,
+    }).returning();
+    await db.insert(messages).values({
+      threadId: legacy.id, role: "user", authorId: owner.id, authorName: owner.name, body: "Legacy channel history.",
+    });
+    expect((await channelList(guest)).map(channel => channel.threadId)).toEqual([room.threadId]);
+    const history = await snapshot(guest.id, legacy.id);
+    expect(history.thread.mainThreadId).toBe(room.threadId);
+    expect(history.history[0].body).toBe("Legacy channel history.");
     const privateConnection = await saveConnection(owner, mcpInput.parse({
       name: "Private", scope: "private", url: origin + "/private", auth: { kind: "bearer", token: "private-fixture-secret" },
     }));
@@ -119,6 +129,7 @@ test("channel writes require approval and use only channel credentials and conte
     const [pending] = await approvals(guest.id, after!.id);
     await manageChannel(owner, room.id, { action: "remove-member", userId: guest.id });
     await expect(respond(guest.id, after!.id, pending.id, true)).rejects.toMatchObject({ status: 404 });
+    await expect(snapshot(guest.id, legacy.id)).rejects.toMatchObject({ status: 404 });
     expect((await db.query.tasks.findFirst({ where: eq(tasks.id, after!.id) }))?.state).toBe("cancelled");
     expect(executed).toHaveLength(1);
   } finally {

@@ -1,0 +1,292 @@
+{
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.100 Electron/45.4.1 Safari/537.36",
+  "secureContext": false,
+  "peerAPI": true,
+  "open": "0",
+  "sent": "0",
+  "received": "0",
+  "events": [
+    {
+      "t": 646,
+      "event": "signal-out",
+      "action": "join",
+      "status": 200,
+      "generation": 1
+    },
+    {
+      "t": 1641,
+      "event": "peer-created",
+      "id": 0,
+      "iceServers": [],
+      "gathering": "new",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "stable"
+    },
+    {
+      "t": 1641,
+      "event": "datachannel-created",
+      "id": 0,
+      "label": "botbot-channel-v1",
+      "dataState": "connecting"
+    },
+    {
+      "t": 1647,
+      "event": "signalingstatechange",
+      "id": 0,
+      "gathering": "new",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "have-local-offer",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 1647,
+      "event": "set-local",
+      "id": 0,
+      "kind": "offer",
+      "gathering": "new",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "have-local-offer",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 1652,
+      "event": "icegatheringstatechange",
+      "id": 0,
+      "gathering": "gathering",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "have-local-offer",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 1739,
+      "event": "signal-out",
+      "action": "signal",
+      "status": 200,
+      "operation": "offer",
+      "generation": 2
+    },
+    {
+      "t": 1781,
+      "event": "icegatheringstatechange",
+      "id": 0,
+      "gathering": "complete",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "have-local-offer",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 1781,
+      "event": "local-candidate",
+      "id": 0,
+      "candidate": null
+    },
+    {
+      "t": 2447,
+      "event": "signal-in",
+      "seq": 246,
+      "operation": "answer",
+      "generation": 2
+    },
+    {
+      "t": 2450,
+      "event": "signalingstatechange",
+      "id": 0,
+      "gathering": "complete",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "stable",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 2450,
+      "event": "set-remote",
+      "id": 0,
+      "kind": "answer",
+      "embedded": [],
+      "gathering": "complete",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "stable",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 10419,
+      "event": "peer-close",
+      "id": 0,
+      "gathering": "complete",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "stable",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 10419,
+      "event": "sctp-state",
+      "id": 0,
+      "gathering": "complete",
+      "ice": "closed",
+      "connection": "closed",
+      "signaling": "closed",
+      "dtls": "new",
+      "sctp": "closed"
+    },
+    {
+      "t": 10420,
+      "event": "peer-created",
+      "id": 1,
+      "iceServers": [],
+      "gathering": "new",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "stable"
+    },
+    {
+      "t": 10420,
+      "event": "datachannel-created",
+      "id": 1,
+      "label": "botbot-channel-v1",
+      "dataState": "connecting"
+    },
+    {
+      "t": 10421,
+      "event": "datachannel-close",
+      "id": 0,
+      "label": "botbot-channel-v1",
+      "dataState": "closed"
+    },
+    {
+      "t": 10424,
+      "event": "signalingstatechange",
+      "id": 1,
+      "gathering": "new",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "have-local-offer",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 10424,
+      "event": "set-local",
+      "id": 1,
+      "kind": "offer",
+      "gathering": "new",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "have-local-offer",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 10425,
+      "event": "icegatheringstatechange",
+      "id": 1,
+      "gathering": "gathering",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "have-local-offer",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 10518,
+      "event": "signal-out",
+      "action": "signal",
+      "status": 200,
+      "operation": "offer",
+      "generation": 3
+    },
+    {
+      "t": 10546,
+      "event": "icegatheringstatechange",
+      "id": 1,
+      "gathering": "complete",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "have-local-offer",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 10546,
+      "event": "local-candidate",
+      "id": 1,
+      "candidate": null
+    },
+    {
+      "t": 11325,
+      "event": "signal-in",
+      "seq": 250,
+      "operation": "answer",
+      "generation": 3
+    },
+    {
+      "t": 11327,
+      "event": "signalingstatechange",
+      "id": 1,
+      "gathering": "complete",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "stable",
+      "dtls": "new",
+      "sctp": "connecting"
+    },
+    {
+      "t": 11327,
+      "event": "set-remote",
+      "id": 1,
+      "kind": "answer",
+      "embedded": [],
+      "gathering": "complete",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "stable",
+      "dtls": "new",
+      "sctp": "connecting"
+    }
+  ],
+  "stats": [
+    {
+      "id": 0,
+      "gathering": "complete",
+      "ice": "closed",
+      "connection": "closed",
+      "signaling": "closed",
+      "dtls": "closed",
+      "sctp": "closed",
+      "reports": [],
+      "channels": []
+    },
+    {
+      "id": 1,
+      "gathering": "complete",
+      "ice": "new",
+      "connection": "new",
+      "signaling": "stable",
+      "dtls": "new",
+      "sctp": "connecting",
+      "reports": [],
+      "channels": [
+        {
+          "label": "botbot-channel-v1",
+          "state": "connecting",
+          "messagesSent": 0,
+          "messagesReceived": 0
+        }
+      ]
+    }
+  ],
+  "orcaProfile": "1aae6925-7c3e-4780-bf5b-c6df85cfbaab"
+}

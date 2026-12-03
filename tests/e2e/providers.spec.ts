@@ -216,7 +216,9 @@ test("administrators open two configured routes and members select a real route 
     await mention.press("Space");
     await expect(mention).toHaveAttribute("aria-pressed", "true");
     await send(page, "请整理讨论事项。");
-    await expect(page.getByText(deepseek.answer, { exact: true })).toBeVisible();
+    const parent = page.getByRole("region", { name: "会话消息" }).locator("[data-message-id]").filter({ hasText: "请整理讨论事项。" });
+    await parent.locator("[data-reply-id]").click();
+    await expect(page.getByRole("region", { name: "回复线程", exact: true }).getByText(deepseek.answer, { exact: true })).toBeVisible();
     expect(seen.at(-1)).toMatchObject({ path: deepseek.path + "/chat/completions", text: expect.stringContaining("@演示助手") });
     await page.goto(threadPath);
     await expect(switchModel).toHaveText(deepseek.label);

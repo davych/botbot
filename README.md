@@ -1,6 +1,6 @@
 # botbot
 
-botbot 是一个多用户 Web Agent 工作区。普通账号可以创建私有 Bot、继续私聊或邀请同事进入频道，并在聊天中切换已开放的模型。频道成员可以显式 @Bot，并预览或下载权限范围内的文档、表格和演示文稿。管理员独立管理 OpenAI 兼容连接、DeepSeek、模型、系统 Bot 和私有对象存储。
+botbot 是一个多用户 Web Agent 工作区。普通账号可以创建私有 Bot、绑定个人或平台 Skill、继续私聊或邀请同事进入频道。频道成员在主对话中 @Bot 后，从该消息打开回复线程。聊天支持切换已开放的模型，并预览或下载有权限查看的文档、表格和演示文稿。管理员独立管理模型连接、系统 Bot、平台 Skills 和私有对象存储。
 
 **桌面并排预览**
 
@@ -44,6 +44,7 @@ pnpm exec playwright install chromium
 | `BOTBOT_ALLOW_INSECURE_STORAGE` | 本地 HTTP MinIO 使用 `true`，HTTPS 环境使用 `false` |
 | `BOTBOT_DEMO` | 走完整演示流程时设为 `true`，接入真实模型的环境可设为 `false` |
 | `BOTBOT_MCP_ALLOWED_ORIGINS` | 可留空。接入远程 MCP 时以逗号分隔列出获准的 HTTPS 源 |
+| `BOTBOT_RTC_ICE_SERVERS` | WebRTC 的 ICE 服务器 JSON 数组，默认 `[]`。跨网络验收可通过部署环境配置 STUN 或 TURN |
 
 启动 PostgreSQL 与 MinIO。旧 MinIO 镜像源在当前主机无法匿名拉取，本机验证使用同一标签的官方源码构建镜像。Linux x86-64 下的构建脚本会校验源档案和 Go 工具链，需有 `curl`、`tar` 与 Docker。
 
@@ -204,7 +205,7 @@ flowchart LR
     Web -->|"鉴权预览和下载"| Objects
 ```
 
-Web 在同一 PostgreSQL 事务中提交消息、任务和 pg-boss 作业。Worker 使用心跳和 fencing token，持久化模型检查点、工具账本和 AG-UI 事件。频道使用独立业务事件订阅，个人记忆只在私聊上下文读取。模型通过受控工具发布成果。文档、表格、SlideSpec 和素材保存为带 hash 的私有对象，数据库记录产物类型与版本。预览和下载共用会话授权，下载由服务端生成并绑定选中的版本。
+Web 在同一 PostgreSQL 事务中提交消息、任务和 pg-boss 作业。Worker 使用心跳和 fencing token，持久化模型检查点、工具账本和 AG-UI 事件。频道浏览器经服务端鉴权和信令协商 WebRTC DataChannel，用户消息由数据库排序并签名。业务事件订阅补齐离线或无法建立 DataChannel 的会话。频道主消息可关联一个回复线程，Bot 的 AG-UI 运行与后续回复都保存在该线程。个人记忆只在私聊上下文读取。文档、表格、SlideSpec 和素材保存为带 hash 的私有对象，预览和下载共用会话授权。
 
 ## 复现测试与恢复演练
 
@@ -223,6 +224,8 @@ BOTBOT_TEST_URL=http://localhost:5300 pnpm test:e2e
 现有 Codex LAN 站可用独立的 Responses 模型和 HTTPS MCP 夹具复测流式回复、任务重试、工具审批及 Skill 版本。[AI 回复与工具 LAN 验收指南](docs/ai-lan-check.md)
 
 第 2 轮指南覆盖 Assistant UI 的推理和工具审批、会话草稿、实际模型路由，以及两张同名 PNG 的像素验收。也可在项目内复用官方 Assistant UI Skills 和文档 MCP。[第 2 轮 LAN 复测指南](docs/ai-lan-round-2.md)
+
+第 3 轮覆盖 Bot 卡片和配置弹框、Skill 编辑与绑定、MCP、频道邀请、WebRTC、@Bot 回复线程及 AG-UI 批准和拒绝。查看该轮验收表、可重复的浏览器步骤、项目 Skills 清单和实测截图。[第 3 轮验收指南](docs/ai-lan-round-3.md)
 
 第 2 轮 LAN 实测截图来自 `pS5c4QFU46LAjigciz1or` 构建。新建隔离 Bot 私聊后选公开摘要模型，发送 `/ai-fixture summary`，可复测 390 px 的流式正文和可展开摘要。审批图来自同一构建的真实 HTTPS MCP。
 
