@@ -1,0 +1,190 @@
+{
+  "build": "t76PZG-1Swo5jN398g7Nc",
+  "channel": "http://192.168.2.128:3000/?thread=d5a66d38-4d45-433c-ad69-e060361eb1f3",
+  "before": [
+    {
+      "count": 0,
+      "size": 1440,
+      "form": {
+        "x": 488,
+        "y": 771,
+        "width": 720,
+        "height": 110
+      }
+    },
+    {
+      "count": 0,
+      "size": 390,
+      "form": {
+        "x": 16,
+        "y": 717.625,
+        "width": 358,
+        "height": 110.375
+      }
+    },
+    {
+      "count": 1,
+      "size": 1440,
+      "form": {
+        "x": 488,
+        "y": 723,
+        "width": 720,
+        "height": 158
+      }
+    },
+    {
+      "count": 1,
+      "size": 390,
+      "form": {
+        "x": 16,
+        "y": 650,
+        "width": 358,
+        "height": 178
+      }
+    },
+    {
+      "count": 2,
+      "size": 1440,
+      "form": {
+        "x": 488,
+        "y": 723,
+        "width": 720,
+        "height": 158
+      }
+    },
+    {
+      "count": 2,
+      "size": 390,
+      "form": {
+        "x": 16,
+        "y": 650,
+        "width": 358,
+        "height": 178
+      }
+    }
+  ],
+  "after": [
+    {
+      "count": 0,
+      "size": 1440,
+      "form": {
+        "x": 488,
+        "y": 767,
+        "width": 720,
+        "height": 114
+      },
+      "send": {
+        "x": 1123,
+        "y": 828,
+        "width": 76,
+        "height": 44
+      }
+    },
+    {
+      "count": 0,
+      "size": 390,
+      "form": {
+        "x": 16,
+        "y": 714,
+        "width": 358,
+        "height": 114
+      },
+      "send": {
+        "x": 309,
+        "y": 775,
+        "width": 56,
+        "height": 44
+      }
+    },
+    {
+      "count": 1,
+      "size": 1440,
+      "form": {
+        "x": 488,
+        "y": 767,
+        "width": 720,
+        "height": 114
+      },
+      "send": {
+        "x": 1123,
+        "y": 828,
+        "width": 76,
+        "height": 44
+      }
+    },
+    {
+      "count": 1,
+      "size": 390,
+      "form": {
+        "x": 16,
+        "y": 714,
+        "width": 358,
+        "height": 114
+      },
+      "send": {
+        "x": 309,
+        "y": 775,
+        "width": 56,
+        "height": 44
+      }
+    },
+    {
+      "count": 2,
+      "size": 1440,
+      "form": {
+        "x": 488,
+        "y": 767,
+        "width": 720,
+        "height": 114
+      },
+      "send": {
+        "x": 1123,
+        "y": 828,
+        "width": 76,
+        "height": 44
+      }
+    },
+    {
+      "count": 2,
+      "size": 390,
+      "form": {
+        "x": 16,
+        "y": 714,
+        "width": 358,
+        "height": 114
+      },
+      "send": {
+        "x": 309,
+        "y": 775,
+        "width": 56,
+        "height": 44
+      }
+    }
+  ],
+  "screenshots": [
+    "after-channel-0-desktop.png",
+    "after-channel-0-390.png",
+    "after-channel-1-desktop.png",
+    "after-channel-1-390.png",
+    "after-channel-2-desktop.png",
+    "after-channel-2-390.png",
+    "after-channel-mention-390.png",
+    "after-channel-reply-390.png",
+    "after-bots-nav-desktop.png",
+    "after-chat-controls-desktop.png",
+    "after-history-desktop.png",
+    "after-chat-controls-390.png",
+    "after-bots-nav-390.png",
+    "after-new-chat-390.png",
+    "after-history-390.png"
+  ],
+  "checks": {
+    "channelPermission": true,
+    "reply": "http://192.168.2.128:3000/?thread=d5a66d38-4d45-433c-ad69-e060361eb1f3&reply=9ce76aef-7688-47cd-9306-16af4d4c50ab",
+    "deferredChat": {
+      "persisted": 1,
+      "url": "http://192.168.2.128:3000/?thread=cfad02ce-99ef-4b7b-a55d-e07f38b23bb2",
+      "Bot": "轮次验证 · 现场后勤与参与者的长名称机器人 c5cbba"
+    }
+  }
+}

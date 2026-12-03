@@ -227,6 +227,8 @@ BOTBOT_TEST_URL=http://localhost:5300 pnpm test:e2e
 
 第 3 轮覆盖 Bot 卡片和配置弹框、Skill 编辑与绑定、MCP、频道邀请、WebRTC、@Bot 回复线程及 AG-UI 批准和拒绝。查看该轮验收表、可重复的浏览器步骤、项目 Skills 清单和实测截图。[第 3 轮验收指南](docs/ai-lan-round-3.md)
 
+竞品升级第一批发布了频道 Composer、Bots 导航和首发后保存的 Chat。[第一批验收与 LAN 实拍](docs/competitive-round-1.md)
+
 第 2 轮 LAN 实测截图来自 `pS5c4QFU46LAjigciz1or` 构建。新建隔离 Bot 私聊后选公开摘要模型，发送 `/ai-fixture summary`，可复测 390 px 的流式正文和可展开摘要。审批图来自同一构建的真实 HTTPS MCP。
 
 <img src="docs/screenshots/ai-r2-summary-390.png" width="300" alt="390 px 私聊中，公开推理摘要和正文首段正在输出">
