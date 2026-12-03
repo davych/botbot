@@ -1,13 +1,13 @@
 import { fromThreadMessageLike, type ThreadMessage, type ThreadMessageLike, type ToolCallMessagePartStatus } from "@assistant-ui/react";
 import { terminalTask, type Execution, type ProgressTool, type TaskProgress } from "@/shared/contracts/activity";
-import type { ChatAsset } from "@/shared/contracts/chat";
+import type { ChatAsset, MessageQuote } from "@/shared/contracts/chat";
 import type { Publication } from "@/shared/contracts/artifacts";
 import type { ReplyThread } from "@/shared/contracts/channels";
 
 export type History = {
   id: string; role: "assistant" | "user"; body: string; authorName: string; authorId?: string | null; createdAt?: string;
   publication?: Publication; clientId?: string | null; attachments?: ChatAsset[]; seq?: number;
-  parentId?: string | null; feedback?: "positive" | "negative"; reply?: ReplyThread; editable?: boolean;
+  parentId?: string | null; feedback?: "positive" | "negative"; reply?: ReplyThread; editable?: boolean; quote?: MessageQuote | null;
 };
 
 export function toolStatus(tool: ProgressTool, state: TaskProgress["state"]): ToolCallMessagePartStatus {
@@ -86,7 +86,7 @@ export function assistantMessages(history: History[], executions: Execution[]) {
     else output.push(fromThreadMessageLike({ id: row.id, role: row.role, createdAt: row.createdAt ? new Date(row.createdAt) : undefined,
       content: [{ type: "text", text: row.body }, ...(row.publication ? [{ type: "data" as const, name: "botbot-artifact", data: row.publication }] : [])],
       metadata: { custom: { authorName: row.authorName, authorId: row.authorId, attachments: row.attachments,
-        reply: row.reply, editable: row.editable },
+        reply: row.reply, editable: row.editable, quote: row.quote ?? undefined },
         ...(row.role === "assistant" && row.feedback ? { submittedFeedback: { type: row.feedback } } : {}),
       },
     }, row.id, { type: "complete", reason: "stop" }));

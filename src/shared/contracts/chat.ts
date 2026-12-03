@@ -4,13 +4,15 @@ import { expectations } from "./slides";
 export const uuid = z.uuid();
 export const isImageAsset = (type: string) => type.startsWith("image/");
 export type ChatAsset = { id: string; name: string; type: string; width: number; height: number };
+export const messageQuote = z.object({ messageId: uuid, text: z.string().trim().min(1).max(2000) });
+export type MessageQuote = z.infer<typeof messageQuote>;
 export const taskOptions = z.object({
   baseVersionId: uuid.optional(),
   reviewVersionId: uuid.optional(),
   artifact: z.literal("slide_deck").optional(),
   requirements: expectations.optional(),
   assetIds: z.array(uuid).max(8).optional(),
-  quote: z.object({ messageId: uuid, text: z.string().trim().min(1).max(2000) }).optional(),
+  quote: messageQuote.optional(),
 }).strict();
 export type TaskOptions = z.infer<typeof taskOptions> & { baseCurrentId?: string; regenerateParent?: string | null };
 const providerSelection = z.object({ providerId: uuid, modelProfileId: uuid }).strict();

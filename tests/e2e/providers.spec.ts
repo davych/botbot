@@ -53,10 +53,13 @@ test("administrators open two configured routes and members select a real route 
     await adminPage.setViewportSize({ width: 1440, height: 1160 });
     await adminPage.goto("/admin");
     const section = adminPage.getByRole("region", { name: "Provider 与模型" });
-    const connection = section.getByRole("form", { name: "添加连接" });
-    const model = section.getByRole("form", { name: "添加模型" });
+    const addConnection = section.getByRole("button", { name: "添加连接" });
+    const addModel = section.getByRole("button", { name: "添加模型" });
+    const connection = adminPage.getByRole("dialog", { name: "添加连接" });
+    const model = adminPage.getByRole("dialog", { name: "添加模型" });
     const choices = [];
     for (const [fixture, kind] of [[gateway, "openai"], [deepseek, "deepseek"]] as const) {
+      await addConnection.click();
       await connection.getByLabel("连接名称").fill(fixture.name);
       await connection.getByLabel("接口类型").selectOption(kind);
       await connection.getByLabel(/API Base URL/).fill(origin! + fixture.path);
@@ -67,8 +70,9 @@ test("administrators open two configured routes and members select a real route 
       ]);
       expect(saved.status()).toBe(201);
       const { id: providerId } = await saved.json();
-      await expect(connection.getByText("Provider 连接已保存。")).toBeVisible();
-      await expect(connection.getByLabel("API Key")).toHaveValue("");
+      await expect(connection).toHaveCount(0);
+      await expect(section.getByText("Provider 连接已保存。")).toBeVisible();
+      await addModel.click();
       await expect(model.getByLabel("所属连接")).toHaveValue(providerId);
       await model.getByLabel("模型名称").fill(fixture.label);
       if (kind === "deepseek") {
@@ -84,6 +88,7 @@ test("administrators open two configured routes and members select a real route 
       expect(savedModel.status()).toBe(201);
       const { id: modelProfileId } = await savedModel.json();
       choices.push({ providerId, modelProfileId });
+      await expect(model).toHaveCount(0);
       const row = section.getByRole("list", { name: "已配置模型" }).getByRole("listitem").filter({ hasText: fixture.label });
       await row.getByRole("button", { name: "探测模型" }).click();
       await expect(row.getByText("文本和流式探测通过。")).toBeVisible();
@@ -94,8 +99,11 @@ test("administrators open two configured routes and members select a real route 
     await adminPage.evaluate(() => window.scrollTo(0, 0));
     if (directory) await adminPage.screenshot({ path: join(directory, "providers-admin.png"), animations: "disabled" });
     await adminPage.setViewportSize({ width: 390, height: 844 });
+    await addConnection.click();
     await expect(connection.getByLabel(/API Base URL/)).toBeVisible();
     expect(await adminPage.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await adminPage.keyboard.press("Escape");
+    await expect(addConnection).toBeFocused();
 
     const hidden = await create(admin.request, "/api/admin/providers", {
       name: "未开放连接", kind: "openai", endpoint: "https://disabled.example.test/v1", apiKey: "fixture-hidden-key", enabled: false,

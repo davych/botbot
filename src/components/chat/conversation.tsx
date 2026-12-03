@@ -18,7 +18,7 @@ import { Thread, type Active, type History } from "./thread";
 import type { ArtifactKind, Publication } from "@/shared/contracts/artifacts";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
 import type { Execution } from "@/shared/contracts/activity";
-import { useConversationDraft } from "./conversation-inputs";
+import { submissionId, useConversationDraft } from "./conversation-inputs";
 import type { useChannelRtc } from "./channel-rtc";
 import { useConversationHistory } from "./conversation-history";
 import { ReplyThread } from "./reply-thread";
@@ -35,7 +35,8 @@ export type ConversationSnapshot = {
   channelCursor: number; bots: ChannelBot[]; members?: ChannelMember[];
 };
 
-type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: number; replyReference?: (item: Publication) => void };
+type Panel = { kind: "list" } | { kind: "preview"; item: Publication; opening: number;
+  replyReference?: (item: Publication) => void; replyReview?: ReviewAction };
 
 export function Conversation({ snapshot, actor, canManageChannel, bindable, models, unavailableModels, demo, heading, sidebarTrigger, notice,
   channelName, replyId, onOpenReply, onCloseReply, realtime, onRefresh, onRefreshBindable, onReloadError, onLeave }: {
@@ -100,9 +101,9 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
     });
   }
 
-  function openPreview(item: Publication, trigger: HTMLAnchorElement | null, replyReference?: (item: Publication) => void) {
+  function openPreview(item: Publication, trigger: HTMLAnchorElement | null, replyReference?: (item: Publication) => void, replyReview?: ReviewAction) {
     opener.current = trigger?.closest("#thread-artifacts") ? catalogButton.current : trigger;
-    setPanel({ kind: "preview", item, opening: ++previewOpenings.current, replyReference });
+    setPanel({ kind: "preview", item, opening: ++previewOpenings.current, replyReference, replyReview });
   }
 
   function reference(item: Publication) {
@@ -114,7 +115,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
   const reviewAction: ReviewAction | undefined = channel ? { disabled: Boolean(review), open: (item, trigger) => {
     if (review) return;
     reviewOpener.current = trigger.closest("#thread-artifacts") ? catalogButton.current : trigger;
-    const clientId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    const clientId = submissionId();
     setPanel(undefined);
     setReview({ item, clientId });
   } } : undefined;
@@ -139,7 +140,10 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
           <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
             <Icon className="size-3 sm:hidden" aria-hidden="true" />
             {main ? <span className="truncate">主对话</span>
-              : channel && thread.mainThreadId ? <Link className="underline underline-offset-2" href={`/?thread=${thread.mainThreadId}`}>返回频道主对话</Link>
+              : channel && thread.mainThreadId ? <>
+                <span className="truncate">{thread.name}</span>
+                <Link className="shrink-0 underline underline-offset-2" href={`/?thread=${thread.mainThreadId}`}>返回主对话</Link>
+              </>
               : <span className="truncate">{actor.name} ↔ {snapshot.botName ?? "演示 Bot"}</span>}
           </p>
         </div>
@@ -245,7 +249,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
       onClose={() => {
         closingReply.current = replyId;
         onCloseReply();
-      }} onRefresh={onRefresh} onPreview={openPreview} />}
+      }} onRefresh={onRefresh} onPreview={openPreview} onReview={() => setPanel(undefined)} />}
       {panel?.kind === "list" && <ArtifactPane docked={docked && !replyId} title="产物" subtitle={thread.name}
         closeLabel="关闭产物" onClose={() => closePanel()} bodyLabel="产物列表">
         {artifacts.length ? <ul className="m-4 divide-y rounded-lg border bg-background text-sm">
@@ -257,6 +261,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
       </ArtifactPane>}
       {panel?.kind === "preview" && <Preview key={panel.opening} id={panel.item.id} initialVersion={panel.item.versionId}
         pane={{ title: panel.item.title, docked: docked && !replyId, onClose: () => closePanel(),
-          onReference: panel.replyReference ? item => { setPanel(undefined); panel.replyReference?.(item); } : reference, review: reviewAction }} />}
+          onReference: panel.replyReference ? item => { setPanel(undefined); panel.replyReference?.(item); } : reference,
+          review: panel.replyReview ?? reviewAction }} />}
   </div>;
 }

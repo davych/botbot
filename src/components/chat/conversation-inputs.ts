@@ -11,6 +11,10 @@ const draftSchema = z.object({
 type Draft = z.infer<typeof draftSchema>;
 const empty: Draft = { id: "", text: "", assetIds: [], botIds: [] };
 
+export function submissionId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function readDraft(key: string): Draft {
   const id = localStorage.getItem(key);
   if (!id) return empty;
@@ -44,7 +48,7 @@ export function useConversationDraft(actorId: string, threadId: string) {
   const edit = useCallback((update: (draft: Draft) => Omit<Draft, "id">) => {
     const previous = current.current.saved ? loadDraft(key) : current.current;
     const basis = previous.saved ? previous.value : current.current.value;
-    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    const id = submissionId();
     const next = { ...update(basis), id };
     try {
       const oldId = localStorage.getItem(key);

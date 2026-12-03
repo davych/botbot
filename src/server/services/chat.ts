@@ -56,7 +56,8 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
       return { message: edited, tasks: [], packet: undefined };
     }
     if (original) await idleBranch(tx, input.threadId);
-    const { baseVersionId, reviewVersionId, artifact, requirements, assetIds, quote } = input.options ?? {};
+    const { baseVersionId, reviewVersionId, artifact, requirements, assetIds } = input.options ?? {};
+    const quote = input.options?.quote ?? original?.quote ?? undefined;
     if (reviewVersionId && (!channelId || input.botIds?.length !== 1 || baseVersionId || artifact || requirements || assetIds?.length)) {
       throw new HttpError(400, "请选择一个频道 Bot 审阅指定的产物版本。");
     }
@@ -109,7 +110,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     }
     const [message] = await tx.insert(messages).values({
       threadId: input.threadId, clientId: input.clientId, role: "user", authorId: who.id, authorName: who.name, body: input.text,
-      parentId: original ? original.parentId : thread.headMessageId,
+      parentId: original ? original.parentId : thread.headMessageId, quote,
     }).returning();
     if (original) await moveBranch(tx, thread.id, message.id, true);
     else await tx.update(threads).set({ headMessageId: message.id }).where(eq(threads.id, thread.id));
@@ -129,7 +130,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
         threadId: targetThreadId, messageId: sourceMessageId, actorId: who.id,
         botId: target?.bot.id, botVersionId: target?.version.id, modelVersionId: model?.modelVersion.id,
         providerVersionId: model?.providerVersion.id, modelName: model?.modelName, providerName: model?.providerName,
-        options: { ...input.options, ...(materials.length ? { assetIds: materials.map(asset => asset.id) } : {}),
+        options: { ...input.options, quote, ...(materials.length ? { assetIds: materials.map(asset => asset.id) } : {}),
           ...(baseVersionId && reference?.currentId ? { baseCurrentId: reference.currentId } : {}) },
       }).returning();
       const remote = await pinConnections(tx, task, channelId);
@@ -151,7 +152,8 @@ function makePacket(row: typeof messages.$inferSelect, channelId: string, attach
   if (!row.authorId || row.role !== "user") return;
   return signChannelMessage({
     channelId, threadId: row.threadId, id: row.id, seq: row.seq, authorId: row.authorId, authorName: row.authorName,
-    role: row.role, body: row.body, createdAt: row.createdAt.toISOString(), attachments, parentId: row.parentId, reply,
+    role: row.role, body: row.body, createdAt: row.createdAt.toISOString(), attachments, parentId: row.parentId,
+    quote: row.quote ?? undefined, reply,
   });
 }
 
@@ -161,7 +163,7 @@ async function createReply(tx: Transaction, channelId: string, parent: typeof me
   }).returning({ id: threads.id });
   const [root] = await tx.insert(messages).values({
     threadId: thread.id, role: "user", authorId: parent.authorId, authorName: parent.authorName,
-    clientId: "origin:" + parent.id, body: parent.body, createdAt: parent.createdAt,
+    clientId: "origin:" + parent.id, body: parent.body, quote: parent.quote, createdAt: parent.createdAt,
   }).returning({ id: messages.id });
   await tx.update(threads).set({ headMessageId: root.id }).where(eq(threads.id, thread.id));
   return { id: thread.id, rootId: root.id };
@@ -170,7 +172,16 @@ async function createReply(tx: Transaction, channelId: string, parent: typeof me
 async function replySummaries(tx: Transaction, ids: string[]) {
   if (!ids.length) return [];
   return tx.select({ parent: threads.parentMessageId, id: threads.id, replies: count(messages.id) }).from(threads)
-    .leftJoin(messages, and(eq(messages.threadId, threads.id), sql`${messages.clientId} is distinct from 'origin:' || ${threads.parentMessageId}::text`))
+    .leftJoin(messages, and(eq(messages.threadId, threads.id),
+      sql`${messages.clientId} is distinct from 'origin:' || ${threads.parentMessageId}::text`,
+      sql`(not ${threads.hasBranches} or ${messages.id} in (
+        with recursive branch as (
+          select m.id, m.parent_id, m.seq from messages m where m.id = ${threads.headMessageId} and m.thread_id = ${threads.id}
+          union all
+          select m.id, m.parent_id, m.seq from messages m join branch b on b.parent_id = m.id
+            where m.thread_id = ${threads.id} and m.seq < b.seq
+        ) select id from branch
+      ))`))
     .where(and(inArray(threads.parentMessageId, ids), isNull(threads.deletedAt))).groupBy(threads.id);
 }
 
@@ -241,7 +252,7 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
     const feedback = new Map(ratings.map(row => [row.id, row.rating]));
     const render = (row: typeof messages.$inferSelect) => {
       const origin = parent && row.clientId === "origin:" + parent.id;
-      return { ...row, body: origin ? parent.body : row.body, editable: origin ? false : undefined,
+      return { ...row, body: origin ? parent.body : row.body, quote: origin ? parent.quote : row.quote, editable: origin ? false : undefined,
         publication: published.find(item => item.taskId === row.replyTaskId), attachments: origin ? parentAssets : byMessage.get(row.id),
         feedback: feedback.get(row.id), reply: childByParent.get(row.id) };
     };

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -14,7 +15,7 @@ import { message, post, request } from "../api";
 
 type Provider = {
   id: string; name: string; kind: ProviderKind; enabled: boolean; endpoint: string;
-  version: number; timeoutMs: number; concurrency: number;
+  timeoutMs: number; concurrency: number;
 };
 type Model = ModelChoice & { modelId: string; enabled: boolean; capabilities: ModelCapabilities };
 type Feedback = { target: string; text: string; failed: boolean };
@@ -29,13 +30,15 @@ export function ProviderPanel() {
   const [settings, setSettings] = useState<{ providers: Provider[]; models: Model[] }>();
   const [providerEdit, setProviderEdit] = useState<Provider>();
   const [modelEdit, setModelEdit] = useState<Model>();
+  const [providerOpen, setProviderOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
   const [kind, setKind] = useState<ProviderKind>("openai");
   const [modelProviderId, setModelProviderId] = useState("");
   const [modelId, setModelId] = useState("");
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState<string>();
-  const providerName = useRef<HTMLInputElement>(null);
-  const modelName = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const pending = useRef(false);
 
   const load = useCallback(async () => {
     const [providers, models] = await Promise.all([request<Provider[]>("/api/admin/providers"), request<Model[]>("/api/admin/models")]);
@@ -44,20 +47,36 @@ export function ProviderPanel() {
   useEffect(() => {
     void Promise.resolve().then(load).catch(error => setFeedback({ target: "load", text: message(error), failed: true }));
   }, [load]);
-  useEffect(() => { if (providerEdit) providerName.current?.focus(); }, [providerEdit]);
-  useEffect(() => { if (modelEdit) modelName.current?.focus(); }, [modelEdit]);
 
   async function run(target: string, action: () => Promise<string>) {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(target);
     setFeedback(undefined);
     try { setFeedback({ target, text: await action(), failed: false }); }
     catch (error) { setFeedback({ target, text: message(error), failed: true }); }
-    finally { setBusy(undefined); }
+    finally { pending.current = false; setBusy(undefined); }
   }
 
   const providers = settings?.providers ?? [];
   const models = settings?.models ?? [];
   const modelProvider = providers.find(provider => provider.id === modelProviderId);
+  function openProvider(element: HTMLButtonElement, provider?: Provider) {
+    trigger.current = element;
+    setKind(provider?.kind ?? "openai");
+    setProviderEdit(provider);
+    setProviderOpen(true);
+    setFeedback(undefined);
+  }
+  function openModel(element: HTMLButtonElement, model?: Model) {
+    trigger.current = element;
+    setModelEdit(model);
+    setModelProviderId(model?.providerId ?? (providers.some(row => row.id === modelProviderId) ? modelProviderId : ""));
+    setModelId(model?.modelId ?? "");
+    setModelOpen(true);
+    setFeedback(undefined);
+  }
+  function restoreFocus(event: Event) { event.preventDefault(); trigger.current?.focus(); }
 
   return <section id="providers" className="settings-section scroll-mt-3" aria-labelledby="provider-heading">
     <div className="settings-heading">
@@ -67,7 +86,10 @@ export function ProviderPanel() {
     <Result feedback={feedback} target="load" />
     {!settings && !feedback && <Skeleton role="status" aria-label="正在读取连接和模型" className="h-16 w-full" />}
     <section className="grid gap-3" aria-labelledby="provider-connections-heading">
-      <h3 id="provider-connections-heading" className="font-semibold">Provider 连接</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="provider-connections-heading" className="font-semibold">Provider 连接</h3>
+        <Button variant="outline" size="sm" disabled={Boolean(busy)} onClick={event => openProvider(event.currentTarget)}>添加连接</Button>
+      </div>
       {providers.length > 0 && <ul className="settings-list" aria-label="已配置连接">
         {providers.map(provider => <li className="gap-x-4" key={provider.id}>
           <div className="min-w-0">
@@ -75,37 +97,36 @@ export function ProviderPanel() {
               <Badge variant={provider.enabled ? "secondary" : "outline"}>{provider.enabled ? "启用" : "停用"}</Badge>
             </div>
             <p className="mt-1 text-sm wrap-anywhere">{provider.endpoint}</p>
-            <p className="muted mt-1">{typeLabels[provider.kind]} · v{provider.version} · 密钥已配置</p>
+            <p className="muted mt-1">{typeLabels[provider.kind]} · 密钥已配置</p>
           </div>
-          <Button variant="outline" size="sm" type="button" disabled={Boolean(busy)} onClick={() => {
-            setKind(provider.kind);
-            setProviderEdit(provider);
-            setFeedback(undefined);
-          }}>编辑连接</Button>
+          <Button variant="outline" size="sm" type="button" disabled={Boolean(busy)}
+            onClick={event => openProvider(event.currentTarget, provider)}>编辑连接</Button>
         </li>)}
       </ul>}
-      <form aria-label={providerEdit ? "编辑连接" : "添加连接"} className="settings-form rounded-lg border bg-card p-4 sm:p-5"
+      {!providerOpen && <Result feedback={feedback} target="provider" />}
+      <Dialog open={providerOpen} onOpenChange={open => { if (!pending.current) setProviderOpen(open); }}>
+        <DialogContent className="sm:max-w-2xl" showClose={!busy} onCloseAutoFocus={restoreFocus}>
+          <DialogHeader><DialogTitle>{providerEdit ? "编辑连接" : "添加连接"}</DialogTitle>
+            <DialogDescription>{providerEdit?.name ?? "配置模型服务的地址和密钥。"}</DialogDescription>
+          </DialogHeader>
+      <form aria-label={providerEdit ? "编辑连接" : "添加连接"} className="grid gap-4"
         key={providerEdit?.id ?? "new-provider"} onSubmit={event => {
           event.preventDefault();
-          const element = event.currentTarget;
-          const fields = new FormData(element);
+          const fields = new FormData(event.currentTarget);
           void run("provider", async () => {
             const saved = await post<{ id: string }>("/api/admin/providers", {
               id: providerEdit?.id, name: fields.get("name"), kind, enabled: fields.has("enabled"),
               endpoint: fields.get("endpoint") || undefined, apiKey: fields.get("apiKey") || undefined,
               timeoutMs: Number(fields.get("timeoutMs")), concurrency: Number(fields.get("concurrency")),
             });
-            element.reset();
-            setKind("openai");
-            setProviderEdit(undefined);
-            if (!modelEdit) setModelProviderId(saved.id);
             await load();
+            setModelProviderId(saved.id);
+            setProviderOpen(false);
             return "Provider 连接已保存。";
           });
         }}>
-        <h3>{providerEdit ? "编辑连接" : "添加连接"}</h3>
         <div className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
-          <Label className="field">连接名称<Input ref={providerName} name="name" defaultValue={providerEdit?.name} maxLength={80} required /></Label>
+          <Label className="field">连接名称<Input name="name" defaultValue={providerEdit?.name} maxLength={80} required /></Label>
           <Label className="field">接口类型<NativeSelect name="kind" value={kind} disabled={Boolean(providerEdit)}
             onChange={event => setKind(event.target.value as ProviderKind)}>
             <option value="openai">{typeLabels.openai}</option><option value="deepseek">{typeLabels.deepseek}</option>
@@ -128,14 +149,19 @@ export function ProviderPanel() {
         </details>
         <Label className="check"><Checkbox name="enabled" defaultChecked={providerEdit?.enabled ?? true} />启用连接</Label>
         <Result feedback={feedback} target="provider" />
-        <div className="row-actions">
+        <DialogFooter>
+          <Button variant="outline" type="button" disabled={Boolean(busy)} onClick={() => setProviderOpen(false)}>取消</Button>
           <Button disabled={Boolean(busy)}>{busy === "provider" ? "保存中…" : "保存连接"}</Button>
-          {providerEdit && <Button variant="outline" type="button" disabled={Boolean(busy)} onClick={() => { setProviderEdit(undefined); setKind("openai"); }}>取消编辑</Button>}
-        </div>
+        </DialogFooter>
       </form>
+        </DialogContent>
+      </Dialog>
     </section>
     <section className="grid gap-3" aria-labelledby="provider-models-heading">
-      <h3 id="provider-models-heading" className="font-semibold">可用模型</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="provider-models-heading" className="font-semibold">可用模型</h3>
+        <Button variant="outline" size="sm" disabled={Boolean(busy) || !providers.length} onClick={event => openModel(event.currentTarget)}>添加模型</Button>
+      </div>
       {models.length > 0 && <ul className="settings-list" aria-label="已配置模型">
         {models.map(model => {
           const available = model.enabled && providers.some(provider => provider.id === model.providerId && provider.enabled);
@@ -146,12 +172,8 @@ export function ProviderPanel() {
               <Result feedback={feedback} target={model.id} />
             </div>
             <div className="row-actions">
-              <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)} onClick={() => {
-                setModelEdit(model);
-                setModelProviderId(model.providerId);
-                setModelId(model.modelId);
-                setFeedback(undefined);
-              }}>编辑模型</Button>
+              <Button type="button" variant="outline" size="sm" disabled={Boolean(busy)}
+                onClick={event => openModel(event.currentTarget, model)}>编辑模型</Button>
               <Button type="button" variant="outline" size="sm" disabled={Boolean(busy) || !available}
                 onClick={() => void run(model.id, async () => {
                   const result = await post<{ textAndStream: boolean }>("/api/admin/models", { action: "probe", id: model.id });
@@ -162,11 +184,16 @@ export function ProviderPanel() {
           </li>;
         })}
       </ul>}
-      <form aria-label={modelEdit ? "编辑模型" : "添加模型"} className="settings-form rounded-lg border bg-card p-4 sm:p-5"
+      {!modelOpen && <Result feedback={feedback} target="model" />}
+      <Dialog open={modelOpen} onOpenChange={open => { if (!pending.current) setModelOpen(open); }}>
+        <DialogContent className="sm:max-w-2xl" showClose={!busy} onCloseAutoFocus={restoreFocus}>
+          <DialogHeader><DialogTitle>{modelEdit ? "编辑模型" : "添加模型"}</DialogTitle>
+            <DialogDescription>{modelEdit?.name ?? "选择连接，并声明模型支持的能力。"}</DialogDescription>
+          </DialogHeader>
+      <form aria-label={modelEdit ? "编辑模型" : "添加模型"} className="grid gap-4"
         key={modelEdit?.id ?? "new-model"} onSubmit={event => {
           event.preventDefault();
-          const element = event.currentTarget;
-          const fields = new FormData(element);
+          const fields = new FormData(event.currentTarget);
           void run("model", async () => {
             await post("/api/admin/models", {
               id: modelEdit?.id, name: fields.get("name"), providerId: modelProviderId, modelId,
@@ -177,16 +204,13 @@ export function ProviderPanel() {
                 contextWindow: Number(fields.get("contextWindow")), outputTokens: Number(fields.get("outputTokens")),
               },
             });
-            element.reset();
-            setModelEdit(undefined);
-            setModelId("");
             await load();
+            setModelOpen(false);
             return "模型配置已保存。";
           });
         }}>
-        <h3>{modelEdit ? "编辑模型" : "添加模型"}</h3>
         <div className="settings-grid">
-          <Label className="field">模型名称<Input ref={modelName} name="name" defaultValue={modelEdit?.name} maxLength={80} required /></Label>
+          <Label className="field">模型名称<Input name="name" defaultValue={modelEdit?.name} maxLength={80} required /></Label>
           <Label className="field">所属连接<NativeSelect name="providerId" value={modelProviderId}
             disabled={Boolean(modelEdit)} required onChange={event => setModelProviderId(event.target.value)}>
             <option value="">选择 Provider</option>{providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
@@ -207,11 +231,13 @@ export function ProviderPanel() {
           <Label className="check"><Checkbox name="image" defaultChecked={modelEdit?.capabilities.image} />图片输入</Label>
         </div>
         <Result feedback={feedback} target="model" />
-        <div className="row-actions">
+        <DialogFooter>
+          <Button variant="outline" type="button" disabled={Boolean(busy)} onClick={() => setModelOpen(false)}>取消</Button>
           <Button disabled={Boolean(busy) || !providers.length}>{busy === "model" ? "保存中…" : "保存模型"}</Button>
-          {modelEdit && <Button variant="outline" type="button" disabled={Boolean(busy)} onClick={() => { setModelEdit(undefined); setModelId(""); }}>取消编辑</Button>}
-        </div>
+        </DialogFooter>
       </form>
+        </DialogContent>
+      </Dialog>
     </section>
   </section>;
 }

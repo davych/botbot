@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { BaseEvent } from "@ag-ui/core";
 import { taskStates } from "@/shared/contracts/activity";
+import type { MessageQuote } from "@/shared/contracts/chat";
 
 const created = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updated = () => timestamp("updated_at", { withTimezone: true }).notNull().defaultNow();
@@ -58,6 +59,7 @@ export const messages = pgTable("messages", {
   id: id(), seq: seq(), threadId: uuid("thread_id").notNull().references(() => threads.id),
   authorId: text("author_id").references(() => user.id), authorName: text("author_name").notNull(),
   role: text("role", { enum: ["user", "assistant"] }).notNull(), body: text("body").notNull(),
+  quote: jsonb("quote").$type<MessageQuote>(),
   clientId: text("client_id"), createdAt: created(),
   parentId: uuid("parent_id").references((): AnyPgColumn => messages.id),
   authorBotId: uuid("author_bot_id").references((): AnyPgColumn => bots.id),

@@ -91,6 +91,13 @@ test("private Thread menu creates, persists the name, archives, restores and del
     .getByRole("button", { name: "开始私聊", exact: true }).click();
   await expect(page.getByRole("heading", { name: "协作助理", exact: true })).toBeVisible();
   const link = page.url();
+  await privateList.getByRole("button", { name: "新建线程" }).click();
+  await page.getByRole("dialog", { name: "新建私聊线程" }).getByRole("article", { name: "协作助理" })
+    .getByRole("button", { name: "开始私聊" }).click();
+  await expect(page.getByRole("heading", { name: "协作助理 · 2", exact: true })).toBeVisible();
+  await expect(page).not.toHaveURL(link);
+  await privateList.getByRole("button", { name: "协作助理", exact: true }).click();
+  await expect(page).toHaveURL(link);
   const original = privateList.getByRole("button", { name: "线程操作 · 协作助理", exact: true });
   await original.click();
   await page.getByRole("menuitem", { name: "重命名" }).click();
@@ -109,7 +116,9 @@ test("private Thread menu creates, persists the name, archives, restores and del
   await expect(privateList.getByRole("button", { name: "周会讨论", exact: true })).toBeVisible();
   await more.click();
   await page.getByRole("menuitem", { name: "删除", exact: true }).click();
-  await page.getByRole("button", { name: "确认删除线程" }).click();
+  const confirmation = page.getByRole("alertdialog", { name: "删除线程" });
+  await confirmation.getByRole("button", { name: "确认删除线程" }).click();
+  await expect(confirmation).toHaveCount(0);
   await expect(more).toHaveCount(0);
   const oldThread = new URL(link).searchParams.get("thread");
   expect((await context.request.get("/api/threads/" + oldThread)).status()).toBe(404);

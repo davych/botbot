@@ -14,7 +14,7 @@ export const chatPrompts = [
 ] as const;
 
 type Quote = { messageId: string; text: string };
-type Choice = { id: string; title: string; text: string; botId?: string };
+type Choice = { id: string; title: string; text: string };
 
 function findTrigger(text: string, cursor: number) {
   const found = /(?:^|\s)([@/])([^@/\n\t]{0,48})$/u.exec(text.slice(0, cursor));
@@ -22,11 +22,11 @@ function findTrigger(text: string, cursor: number) {
   return { kind: found[1], query: found[2].trim().toLowerCase(), from: cursor - found[1].length - found[2].length };
 }
 
-export function ComposerInput({ composer, channel, bots, text, hidden, pending, paused, blocked, canQueue, dictation,
+export function ComposerInput({ composer, channel, bots, text, hidden, pending, paused, blocked, canQueue, dictation, placeholder,
   quote, onQuote, onEdit, onSend, onFiles, status, children }: {
   composer: Ref<HTMLTextAreaElement>; channel: boolean; bots: ChannelBot[]; text: string; hidden: boolean;
   pending: boolean; paused: boolean; blocked: boolean; canQueue: boolean; dictation: boolean;
-  quote?: Quote; onQuote: (quote?: Quote) => void; onEdit: (text: string, botId?: string) => void;
+  placeholder?: string; quote?: Quote; onQuote: (quote?: Quote) => void; onEdit: (text: string) => void;
   onSend: (queue: boolean) => void; onFiles: (files: File[]) => void; status?: ReactNode; children: ReactNode;
 }) {
   const aui = useAui();
@@ -44,7 +44,7 @@ export function ComposerInput({ composer, channel, bots, text, hidden, pending, 
   const trigger = !dismissed ? findTrigger(text, cursor) : undefined;
   const choices: Choice[] = trigger?.kind === "@" && channel
     ? bots.filter(bot => bot.name.toLowerCase().includes(trigger.query)).slice(0, 8)
-      .map(bot => ({ id: bot.id, title: "@" + bot.name, text: "@" + bot.name + " ", botId: bot.id }))
+      .map(bot => ({ id: bot.id, title: "@" + bot.name, text: "@" + bot.name + " " }))
     : trigger?.kind === "/" ? chatPrompts.filter(prompt => prompt.title.includes(trigger.query))
       .map(prompt => ({ id: prompt.title, title: "/" + prompt.title, text: prompt.prompt })) : [];
   const choice = choices.length ? Math.min(choiceIndex, choices.length - 1) : 0;
@@ -81,7 +81,7 @@ export function ComposerInput({ composer, channel, bots, text, hidden, pending, 
     const next = (text.slice(0, trigger.from) + option.text + text.slice(cursor)).slice(0, 16_000);
     setCursor(trigger.from + option.text.length);
     setDismissed(true);
-    onEdit(next, option.botId);
+    onEdit(next);
   }
   function keydown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -141,7 +141,7 @@ export function ComposerInput({ composer, channel, bots, text, hidden, pending, 
         <Textarea ref={composer} aria-label="消息" aria-autocomplete="list" aria-controls={choices.length ? listId : undefined}
           aria-activedescendant={choices.length ? `${listId}-${choice}` : undefined}
           className="max-h-[min(10rem,30dvh)] min-h-12 min-w-0 resize-none overflow-y-auto border-0 shadow-none focus-visible:ring-1"
-          placeholder={channel ? "发送消息给频道…" : "输入消息…"} rows={2} maxLength={16000} onChange={event => {
+          placeholder={placeholder ?? (channel ? "发送消息给频道…" : "输入消息…")} rows={2} maxLength={16000} onChange={event => {
             setDismissed(false);
             setChoiceIndex(0);
             setCursor(event.target.selectionStart);

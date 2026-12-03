@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { XIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import type { ReviewAction } from "@/components/artifacts/review-button";
 import type { Publication } from "@/shared/contracts/artifacts";
 import type { ChannelMessage } from "@/shared/contracts/channel-rtc";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
@@ -11,14 +12,16 @@ import { ApiError, message, request } from "../api";
 import { useChannelRtc } from "./channel-rtc";
 import type { ConversationSnapshot } from "./conversation";
 import { useConversationHistory } from "./conversation-history";
-import { useConversationDraft } from "./conversation-inputs";
+import { submissionId, useConversationDraft } from "./conversation-inputs";
+import type { ReviewDraft } from "./review-composer";
 import { Thread } from "./thread";
 
 type Props = {
   id: string; mainId: string; channelId: string; channelName: string; actor: { id: string; name: string };
   models: ChatModel[]; unavailableModels: UnavailableModel[]; demo: boolean;
   onClose: () => void; onRefresh: () => Promise<void>;
-  onPreview: (item: Publication, trigger: HTMLAnchorElement | null, onReference: (item: Publication) => void) => void;
+  onPreview: (item: Publication, trigger: HTMLAnchorElement | null, onReference: (item: Publication) => void, review: ReviewAction) => void;
+  onReview: () => void;
 };
 
 export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose, ...props }: Props) {
@@ -95,7 +98,7 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose
     data-rtc-open={realtime.state.open} data-rtc-sent={realtime.state.sent} data-rtc-received={realtime.state.received}>
     <header className="flex min-h-16 shrink-0 items-center justify-between gap-3 border-b px-4 py-2">
       <div className="min-w-0">
-        <h2 ref={heading} id="reply-thread-heading" tabIndex={-1} className="font-semibold focus-visible:outline-2">回复线程</h2>
+        <h2 ref={heading} id="reply-thread-heading" tabIndex={-1} className="w-fit rounded-sm font-semibold focus-visible:outline-2">回复线程</h2>
         <p className="truncate text-xs text-muted-foreground">#{channelName}</p>
       </div>
       <Button type="button" variant="ghost" size="icon" className="max-md:size-11"
@@ -104,17 +107,25 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, onClose
     {error ? <Alert variant="destructive" className="m-3 w-auto">
       <AlertDescription>{error}<Button size="sm" variant="link" onClick={() => void refresh()}>重试</Button></AlertDescription>
     </Alert> : complete ? <ReplyMessages snapshot={complete} actor={actor} channelName={channelName} {...props}
-      onPacket={realtime.send} reload={refresh} onClose={onClose} /> : <p role="status" className="p-4 text-sm text-muted-foreground">正在读取回复…</p>}
+      onPacket={realtime.send} reload={refresh} /> : <p role="status" className="p-4 text-sm text-muted-foreground">正在读取回复…</p>}
   </section>;
 }
 
-function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels, demo, onPreview, onRefresh, reload, onPacket }: {
+function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels, demo, onPreview, onReview, onRefresh, reload, onPacket }: {
   snapshot: ConversationSnapshot; reload: () => Promise<void>; onPacket: ReturnType<typeof useChannelRtc>["send"];
-} & Pick<Props, "actor" | "channelName" | "models" | "unavailableModels" | "demo" | "onPreview" | "onRefresh" | "onClose">) {
+} & Pick<Props, "actor" | "channelName" | "models" | "unavailableModels" | "demo" | "onPreview" | "onReview" | "onRefresh">) {
   const draft = useConversationDraft(actor.id, snapshot.thread.id);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const reviewOpener = useRef<HTMLButtonElement>(null);
+  const [review, setReview] = useState<ReviewDraft>();
   const [error, setError] = useState("");
   const history = useConversationHistory(snapshot, error => setError(message(error)));
+  const reviewAction: ReviewAction = { disabled: Boolean(review), open: (item, trigger) => {
+    if (review) return;
+    reviewOpener.current = trigger;
+    onReview();
+    setReview({ item, clientId: submissionId() });
+  } };
   function reference(item: Publication) {
     draft.edit(value => ({ ...value, reference: { versionId: item.versionId, title: `${item.title} · 第 ${item.version} 版` } }));
     requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }));
@@ -124,7 +135,13 @@ function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels
     <Thread id={snapshot.thread.id} {...history} variants={snapshot.variants} active={snapshot.active} recent={snapshot.recent}
       actorId={actor.id} actorName={actor.name} botName={channelName} bots={snapshot.bots} channel canManageBots={false}
       models={models} unavailableModels={unavailableModels} demo={demo} draft={draft} composer={composer}
-      messageLabel="回复线程消息" onPacket={onPacket} onPreview={(item, trigger) => onPreview(item, trigger, reference)}
+      messageLabel="回复线程消息" composerPlaceholder="回复线程…" onPacket={onPacket}
+      review={review} reviewAction={reviewAction} onCloseReview={submitted => {
+        setReview(undefined);
+        const trigger = reviewOpener.current;
+        requestAnimationFrame(() => (submitted || !trigger?.isConnected ? composer.current : trigger)?.focus({ preventScroll: true }));
+      }}
+      onPreview={(item, trigger) => onPreview(item, trigger, reference, reviewAction)}
       onReference={reference} reload={async () => { await Promise.all([reload(), onRefresh()]); }}
       refreshModels={() => { void onRefresh().catch(error => setError(message(error))); }} />
   </>;

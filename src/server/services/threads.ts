@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { createThreadInput, threadAction } from "@/shared/contracts/channels";
 import { lockThread, revokeThreadTasks } from "../agent/state";
@@ -16,9 +16,18 @@ export async function lockChannel(tx: Transaction, id: string) {
 
 export async function newThread(who: Actor, input: z.infer<typeof createThreadInput>) {
   if ("botId" in input) {
-    const { bot } = await privateBot(db, who.id, input.botId);
-    const [row] = await db.insert(threads).values({ botId: input.botId, name: input.name ?? bot.name, ownerId: who.id }).returning();
-    return row;
+    return db.transaction(async tx => {
+      const { bot } = await privateBot(tx, who.id, input.botId);
+      let name = input.name;
+      if (!name) {
+        await tx.select({ id: user.id }).from(user).where(eq(user.id, who.id)).for("update");
+        const [previous] = await tx.select({ total: count() }).from(threads)
+          .where(and(eq(threads.ownerId, who.id), eq(threads.botId, input.botId)));
+        name = previous.total ? `${bot.name.slice(0, 72)} · ${previous.total + 1}` : bot.name;
+      }
+      const [row] = await tx.insert(threads).values({ botId: input.botId, name, ownerId: who.id }).returning();
+      return row;
+    });
   }
   await requireChannel(who.id, input.channelId);
   throw new HttpError(409, "在频道主对话中 @Bot 开启回复线程。");

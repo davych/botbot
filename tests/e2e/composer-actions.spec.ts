@@ -57,4 +57,32 @@ test("Composer commands, IME, paste, editing, branches and feedback", async ({ p
   await region.getByRole("button", { name: "重新生成回复" }).click();
   await expect(region.getByText("重新生成", { exact: true })).toBeVisible();
   await expect(region.getByRole("button", { name: "上一分支" }).last()).toBeEnabled();
+  const original = region.getByText("记住这段中文 第二行", { exact: true });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await original.locator("xpath=ancestor::*[@data-own][1]").getByRole("button", { name: "复制消息" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("记住这段中文\n第二行");
+  await original.evaluate(node => {
+    const selection = getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  });
+  await page.getByRole("button", { name: "引用选中内容" }).click();
+  await expect(page.getByRole("button", { name: "移除引用消息" })).toBeVisible();
+  await input.evaluate((node, image) => {
+    const files = new DataTransfer();
+    files.items.add(new File([new Uint8Array(image)], "拖放样本.png", { type: "image/png" }));
+    node.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: files }));
+  }, bytes);
+  const remove = page.getByRole("button", { name: "移除 拖放样本.png" });
+  await expect(remove).toBeVisible({ timeout: 20_000 });
+  await remove.click();
+  await expect(remove).toHaveCount(0);
+  await input.fill("请跟进被引用的决定。");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const quoted = region.locator("blockquote").filter({ hasText: "记住这段中文 第二行" });
+  await expect(quoted).toBeVisible();
+  await page.reload();
+  await expect(quoted).toBeVisible();
 });

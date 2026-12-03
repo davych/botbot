@@ -17,7 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Toggle } from "@/components/ui/toggle";
 import type { ReviewAction } from "@/components/artifacts/review-button";
 import type { ChannelBot } from "../channels";
-import { isImageAsset, type ChatAsset } from "@/shared/contracts/chat";
+import { isImageAsset, type ChatAsset, type MessageQuote } from "@/shared/contracts/chat";
 import type { ChannelPacket } from "@/shared/contracts/channel-rtc";
 import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
@@ -31,7 +31,7 @@ import { ReviewComposer, type ReviewDraft } from "./review-composer";
 import { assistantMessages, toolStatus, type History } from "./assistant-messages";
 import { useLiveTask } from "./live-task";
 import { acceptsImage, Attachments, MessageAsset, uploadMaterial, useDraftMaterials } from "./attachments";
-import { useModelPreference, type useConversationDraft } from "./conversation-inputs";
+import { submissionId, useModelPreference, type useConversationDraft } from "./conversation-inputs";
 import { mentionedBots, messageModels } from "./message-models";
 import { chatPrompts, ComposerInput } from "./composer-input";
 export type { History } from "./assistant-messages";
@@ -85,7 +85,7 @@ function ComposerStatus({ id, label, hint, action }: { id?: string; label?: stri
 }
 
 export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarlier, executions, active, recent, actorId, actorName,
-  botName, botId, bots, channel, canManageBots, onAddBot, onPacket, onOpenReply, messageLabel = "会话消息",
+  botName, botId, bots, channel, canManageBots, onAddBot, onPacket, onOpenReply, messageLabel = "会话消息", composerPlaceholder,
   models, unavailableModels = [], defaultModelId, demo, reload, refreshModels, draft,
   composer, onPreview, onReference, review, reviewAction, onCloseReview }: {
   id: string; history: History[]; active: Active[]; recent: Active[]; actorId: string; bots: ChannelBot[]; channel: boolean;
@@ -97,6 +97,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
   onPacket?: (packet: ChannelPacket) => void;
   onOpenReply?: (id: string, trigger: HTMLButtonElement) => void;
   messageLabel?: string;
+  composerPlaceholder?: string;
   draft: ReturnType<typeof useConversationDraft>;
   composer: Ref<HTMLTextAreaElement>; onPreview: (item: Publication, trigger: HTMLAnchorElement | null) => void;
   onReference: (item: Publication) => void;
@@ -341,6 +342,7 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
           </>}
           {archived ? <p className="rounded-md border p-3 text-sm text-muted-foreground">线程已归档。恢复后可继续发送。</p> :
           <ComposerInput composer={composer} channel={channel} bots={bots} hidden={Boolean(review)} text={text} quote={quote}
+            placeholder={composerPlaceholder}
             onQuote={quote => draft.edit(value => ({ ...value, quote }))} dictation={voice}
             pending={sending} paused={Boolean(current || sendingReview)} blocked={blocked}
             canQueue={Boolean(current && ["queued", "running", "waiting_tool"].includes(current.state))}
@@ -401,10 +403,6 @@ export function Thread({ id, history, variants, archived, hasEarlier, onLoadEarl
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>
   );
-}
-
-function submissionId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function makeRepository(active: ThreadMessage[], variants: History[], executions: Execution[]) {
@@ -524,10 +522,13 @@ function UserMessage({ fallback, actorId, archived, onOpenReply }: {
   const authorId = useAuiState(state => state.message.metadata.custom?.authorId);
   const assets = useAuiState(state => state.message.metadata.custom?.attachments) as ChatAsset[] | undefined;
   const reply = useAuiState(state => state.message.metadata.custom?.reply) as ReplyThread | undefined;
+  const quote = useAuiState(state => state.message.metadata.custom?.quote) as MessageQuote | undefined;
   const editable = useAuiState(state => state.message.metadata.custom?.editable !== false);
   return <MessagePrimitive.Root data-message-id={id} data-own={!authorId || authorId === actorId}
       className="grid max-w-[min(100%,37rem)] gap-1 justify-self-start rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere data-[own=true]:justify-self-end data-[own=true]:border-transparent data-[own=true]:bg-muted">
-      <Author fallback={fallback} /><div data-aui-quote-selectable><MessagePrimitive.Parts /></div>
+      <Author fallback={fallback} />
+      {quote && <blockquote className="my-1 border-l-2 border-muted-foreground/40 pl-2 text-xs text-muted-foreground">{quote.text}</blockquote>}
+      <div data-aui-quote-selectable><MessagePrimitive.Parts /></div>
       {assets?.length ? <ul className="grid min-w-0 gap-2 pt-1" aria-label="消息素材">
         {assets.map(asset => <li key={asset.id} className="min-w-0"><MessageAsset asset={asset} /></li>)}
       </ul> : null}
@@ -607,7 +608,7 @@ function AssistantMessage({ fallback, archived, speech, onPreview, onReference }
                 const { model, entered } = part.data as { model?: Execution["model"]; entered: boolean };
                 const label = entered || model?.used ? "执行模型" : "任务模型";
                 if (model) return <p className="text-xs text-muted-foreground wrap-anywhere">
-                  {label} {model.name}（{model.modelId} · v{model.modelVersion}） · {model.provider} v{model.providerVersion}
+                  {label} {model.name} · {model.provider}
                 </p>;
                 return entered ? <p className="text-xs text-muted-foreground">已进入模型生成阶段</p> : null;
               }

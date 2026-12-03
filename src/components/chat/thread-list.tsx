@@ -15,6 +15,9 @@ import { ConfirmDialog } from "../confirm-dialog";
 export type ThreadChange = { action: "rename"; name: string } | { action: "archive" | "restore" | "delete" };
 const noMessages = [] as const;
 const time = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const timeWithSeconds = new Intl.DateTimeFormat("zh-CN", {
+  month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
 const menuItem = "flex min-h-9 cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent [&_svg]:size-4";
 
 function ThreadRow({ row, actor, onEdit }: {
@@ -29,7 +32,7 @@ function ThreadRow({ row, actor, onEdit }: {
         {actor && <span className="truncate text-xs text-muted-foreground">{actor} ↔ {row.botName ?? "演示 Bot"}</span>}
         <span className="flex min-w-0 justify-between gap-2 text-xs text-muted-foreground">
           <span className="truncate">{row.latest ?? "暂无消息"}</span>
-          <time className="shrink-0 tabular-nums" dateTime={row.lastAt}>{time.format(new Date(row.lastAt))}</time>
+          <time className="shrink-0 tabular-nums" dateTime={row.lastAt}>{(row.latest ? time : timeWithSeconds).format(new Date(row.lastAt))}</time>
         </span>
       </span>
     </ThreadListItemPrimitive.Trigger>

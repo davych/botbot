@@ -19,6 +19,9 @@ async function openChannel(page: Page, name: string, setup?: (snapshot: Conversa
   await page.route("**/api/channels/" + channelId + "/events?*", route => route.fulfill({
     contentType: "text/event-stream", body: "retry: 200\ndata: {}\n\n",
   }));
+  await page.route("**/api/channels/" + channelId + "/rtc", route => route.fulfill({
+    status: 503, json: { error: "此布局测试使用服务器同步。" },
+  }));
   await setup?.(snapshot);
   await page.goto("/?thread=" + threadId);
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();

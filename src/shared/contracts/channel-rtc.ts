@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { messageQuote } from "./chat";
 
 const uuid = z.uuid();
 const offer = z.object({ type: z.enum(["offer", "answer"]), sdp: z.string().min(1).max(24_000) });
@@ -25,6 +26,7 @@ export const channelMessage = z.object({
   role: z.literal("user"), authorName: z.string().max(256), authorId: z.string().min(1).max(256),
   body: z.string().min(1).max(16000), createdAt: z.iso.datetime(),
   parentId: uuid.nullable(),
+  quote: messageQuote.optional(),
   reply: z.object({ id: uuid, replies: z.number().int().nonnegative() }).optional(),
   attachments: z.array(z.object({ id: uuid, name: z.string(), type: z.string(), width: z.number(), height: z.number() })).max(8),
 });

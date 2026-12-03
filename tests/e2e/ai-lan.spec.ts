@@ -18,7 +18,7 @@ const sampleHashes = {
 };
 type Id = { id: string };
 type Model = Id & { name: string; providerId: string; modelId: string; image: boolean; modelVersionId: string; providerVersionId: string };
-type Turn = { id: string; state: TaskState; modelVersionId: string; providerVersionId: string };
+type Turn = { id: string; state: TaskState; modelVersionId: string; providerVersionId: string; replyThreadId?: string };
 type Snapshot = {
   history: { id: string; body: string; replyTaskId?: string; publication?: Publication; attachments?: { id: string; name: string }[] }[];
   executions: Execution[];
@@ -130,7 +130,16 @@ async function send(page: Page, text: string): Promise<Turn> {
   await page.getByRole("button", { name: "发送", exact: true }).click();
   const response = await pending;
   expect(response.ok(), "Chat submission").toBe(true);
-  return (await response.json()).tasks[0];
+  const { tasks, replyThreadId } = await response.json();
+  return { ...tasks[0], replyThreadId };
+}
+
+async function openReplyFor(page: Page, turn: Turn) {
+  expect(turn.replyThreadId).toBeTruthy();
+  await page.locator(`[data-reply-id="${turn.replyThreadId}"]`).click();
+  await expect(page.getByRole("region", { name: "回复线程", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp("reply=" + turn.replyThreadId));
+  return turn.replyThreadId!;
 }
 
 const card = (page: Page, task: Id) => page.locator(`[data-task-id='${task.id}']`);
@@ -268,7 +277,7 @@ test("ISSUE-014/017 real HTTPS MCP and Assistant UI approval, denial, cancellati
     const tool = card(page, task).locator('[data-slot="tool-fallback-root"]');
     await expect(toolTrigger(page, task, "mark_round1_checked")).toContainText("等待审批");
     await expect(tool).toContainText(recordId);
-    await expect(tool).toContainText(mcp.name + " · v" + mcp.version);
+    await expect(tool).toContainText(mcp.name);
     await expect(tool).toContainText("marked → true");
     await expect(tool.getByRole("button", { name: "批准执行" })).toBeVisible();
     const items = await api<{ id: string; name: string; preview: unknown }[]>(page.request, `/api/tasks/${task.id}/approvals`);
@@ -405,11 +414,13 @@ test("ISSUE-015 pinned Skill versions and an unbound request", async ({ page }) 
   const clean = await send(page, "/ai-fixture skill");
   expect((await settled(page, thread.id, clean.id)).reply?.body).toBe("BOTBOT_AI_SKILL_UNBOUND");
   await page.reload();
+  const recorded = (await snapshot(page, thread.id)).executions;
   for (const [task, version] of [[one, 1], [two, 2]] as const) {
-    await expect(card(page, task).getByText(`${skillName} · v${version}`)).toBeVisible();
+    await expect(card(page, task).getByText(skillName, { exact: true })).toBeVisible();
+    expect(recorded.find(row => row.id === task.id)?.progress.skills).toEqual([expect.objectContaining({ name: skillName, version })]);
     await expect(card(page, task).locator('[data-slot="tool-fallback-root"]')).toHaveCount(0);
   }
-  expect((await snapshot(page, thread.id)).executions.find(row => row.id === clean.id)?.progress.skills).toEqual([]);
+  expect(recorded.find(row => row.id === clean.id)?.progress.skills).toEqual([]);
   await expect(card(page, clean).getByText("本次未加载 Skill", { exact: true })).toBeVisible();
   await picture(page, "skill-history");
   console.info("ISSUE-015", { threadId: thread.id, skillName, one: one.id, two: two.id, clean: clean.id });
@@ -472,7 +483,7 @@ test("ISSUE-004/005/008/009/010 real channel tabs, narrow layout, permissions an
 
     await page.getByRole("button", { name: "频道设置" }).click();
     const settings = page.getByRole("dialog", { name: "频道设置" });
-    await expect(settings.getByRole("button", { name: "发送邀请" })).toBeVisible();
+    await expect(settings.getByRole("button", { name: "添加 Bot" })).toBeVisible();
     const name = "AI 跨标签新建 Bot " + tag;
     const secondTab = await context.newPage();
     await secondTab.goto("/?view=bots&new=1", { waitUntil: "domcontentloaded", timeout: 15_000 });
@@ -485,10 +496,14 @@ test("ISSUE-004/005/008/009/010 real channel tabs, narrow layout, permissions an
       { timeout: 12_000 });
     await form.getByRole("button", { name: "创建 Bot", exact: true }).click();
     const bot = await (await saved).json() as Id;
-    await expect(settings.locator(`option[value='${bot.id}']`)).toHaveText(name);
+    await settings.getByRole("button", { name: "添加 Bot" }).click();
+    await expect(page.getByRole("dialog", { name: "添加 Bot" }).getByRole("article", { name, exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "频道设置" }).click();
-    await expect(settings.locator(`option[value='${bot.id}']`)).toHaveText(name);
+    await settings.getByRole("button", { name: "添加 Bot" }).click();
+    await expect(page.getByRole("dialog", { name: "添加 Bot" }).getByRole("article", { name, exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await secondTab.close();
 
@@ -498,8 +513,8 @@ test("ISSUE-004/005/008/009/010 real channel tabs, narrow layout, permissions an
     await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
     await expect(add).toBeFocused();
     await add.click();
-    await page.getByRole("dialog").getByRole("combobox").selectOption(bot.id);
-    await page.getByRole("dialog").getByRole("button", { name: "加入 Bot" }).click();
+    await page.getByRole("dialog", { name: "添加 Bot" }).getByRole("article", { name, exact: true })
+      .getByRole("button", { name: "加入 Bot" }).click();
     const mention = page.getByRole("button", { name: "@" + name });
     await expect(mention).toBeVisible();
     await expect(add).toHaveCount(0);
@@ -524,16 +539,17 @@ test("ISSUE-004/005/008/009/010 real channel tabs, narrow layout, permissions an
     }
     await mention.click();
     const slow = await send(page, "/ai-fixture slow");
+    const child = await openReplyFor(page, slow);
     await expect(card(page, slow).locator("[data-streamed-reply]")).toBeVisible();
-    const queued = await api<{ tasks: Turn[] }>(page.request, `/api/threads/${a.threadId}/messages`, {
-      text: "/ai-fixture no-summary", clientId: randomUUID(), botIds: [bot.id],
+    const queued = await api<{ tasks: Turn[] }>(page.request, `/api/threads/${child}/messages`, {
+      text: `@${name} /ai-fixture no-summary`, clientId: randomUUID(), botIds: [bot.id],
     });
     expect(queued.tasks[0].state).toBe("queued");
     await expect(card(page, queued.tasks[0]).getByText("排队中", { exact: true })).toBeVisible();
     await draft("排队与完成时保留这条草稿");
     await picture(page, "channel-draft-running-390");
-    await settled(page, a.threadId, slow.id);
-    const next = await settled(page, a.threadId, queued.tasks[0].id);
+    await settled(page, child, slow.id);
+    const next = await settled(page, child, queued.tasks[0].id);
     expect(next.execution.progress.summaries).toEqual([]);
     await preserved("排队与完成时保留这条草稿");
 
@@ -542,17 +558,17 @@ test("ISSUE-004/005/008/009/010 real channel tabs, narrow layout, permissions an
     await expect(card(page, stopped).locator("[data-streamed-reply]")).toBeVisible();
     await draft("停止后保留草稿");
     await page.getByRole("button", { name: "停止任务" }).click();
-    await settled(page, a.threadId, stopped.id, "cancelled");
+    await settled(page, child, stopped.id, "cancelled");
     await preserved("停止后保留草稿");
 
     await mention.click();
     const failed = await send(page, "/ai-fixture fail-stream");
     await expect(card(page, failed).locator("[data-streamed-reply]")).toBeVisible();
     await draft("失败后保留草稿");
-    await settled(page, a.threadId, failed.id, "failed");
+    await settled(page, child, failed.id, "failed");
     await preserved("失败后保留草稿");
     await sendButton.click();
-    await expect.poll(async () => (await snapshot(page, a.threadId)).history.filter(row => row.body === "失败后保留草稿").length).toBe(1);
+    await expect.poll(async () => (await snapshot(page, child)).history.filter(row => row.body === "失败后保留草稿").length).toBe(1);
     console.info("ISSUE-004/005/008/009/010", { threadId: a.threadId, positions, queued: queued.tasks[0].id, stopped: stopped.id, failed: failed.id });
   } finally { await guest.close(); }
 });
@@ -565,20 +581,22 @@ test("ISSUE-001–003/007/011 and default Codex Local without a public summary",
   const bot = await api<Id>(page.request, "/api/bots", { name: "AI 实际 Codex " + tag, modelId: codex.id, description: "仅使用合成活动资料。" });
   const room = await api<Id & { threadId: string }>(page.request, "/api/channels", { name: "AI 活动文档验收 " + tag });
   await api(page.request, `/api/channels/${room.id}`, { action: "bind", botId: bot.id });
+  await page.setViewportSize({ width: 900, height: 950 });
   await page.goto("/?thread=" + room.threadId);
   const mention = page.getByRole("button", { name: "@AI 实际 Codex " + tag });
   const input = page.getByRole("textbox", { name: "消息" });
   await expect(mention).toBeVisible();
   await mention.click();
   const ordinary = await send(page, "合成排班问题。上午最多 5 人，下午 3、2、2 人。请直接给核对依据和结果，不生成文件。");
-  const ordinaryReply = await settled(page, room.threadId, ordinary.id);
+  const child = await openReplyFor(page, ordinary);
+  const ordinaryReply = await settled(page, child, ordinary.id);
   expect(ordinaryReply.reply?.body).toContain("5");
   expect(ordinaryReply.execution.progress).toMatchObject({ model: true, summaries: [] });
   console.info("Codex Local observed", { task: ordinary.id, publicSummary: false, textDeltas: (await events(page, ordinary)).match(/TEXT_MESSAGE_CONTENT/g)?.length });
 
   await mention.click();
   const one = await send(page, "请用文档工具做可下载 Markdown，标题严格为“合成周末活动方案.md”。虚构预算 1200 元，请活动召集人审阅。请将预算和审阅人都写入文档，文件确实就绪后在聊天中明确说明 1200 元并请活动召集人审阅。");
-  const first = await settled(page, room.threadId, one.id);
+  const first = await settled(page, child, one.id);
   const v1 = first.reply?.publication;
   expect(first.reply?.body).toMatch(/1200\s*元/);
   expect(first.reply?.body).toContain("活动召集人");
@@ -589,9 +607,9 @@ test("ISSUE-001–003/007/011 and default Codex Local without a public summary",
   await mention.click();
   const stopped = await send(page, "修订已引用的 Markdown。标题继续是“合成周末活动方案.md”。将总预算改为 800 元，请活动召集人审阅。预算和审阅人都写入文件，文件就绪的聊天回复也请明确交代 800 元和请活动召集人审阅。");
   await page.getByRole("button", { name: "停止任务" }).click();
-  await settled(page, room.threadId, stopped.id, "cancelled");
+  await settled(page, child, stopped.id, "cancelled");
   const two = await api<Id>(page.request, `/api/tasks/${stopped.id}/retry`, {});
-  const second = await settled(page, room.threadId, two.id);
+  const second = await settled(page, child, two.id);
   const v2 = second.reply?.publication;
   expect(second.reply?.body).toMatch(/800\s*元/);
   expect(second.reply?.body).toContain("活动召集人");
@@ -616,7 +634,7 @@ test("ISSUE-001–003/007/011 and default Codex Local without a public summary",
   const submitted = page.waitForResponse(response => response.url().endsWith("/api/ag-ui") && response.request().method() === "POST");
   await review.getByRole("button", { name: /发送/ }).click();
   const reviewTask = (await (await submitted).json()).tasks[0];
-  const reviewResult = await settled(page, room.threadId, reviewTask.id);
+  const reviewResult = await settled(page, child, reviewTask.id);
   expect(reviewResult.reply?.body).toContain("1200");
   await expect(page.locator(`[data-message-id='${reviewResult.reply?.id}']`).locator("strong").filter({ hasText: "审阅结论" })).toBeVisible();
   await expect(input).toBeEditable();
@@ -872,7 +890,8 @@ test("ISSUE-019 sends two same-name PNGs to the image model and validates channe
     await chooseModel(memberPage, image.name);
     await uploadSample(memberPage, "b");
     const channelTask = await send(memberPage, phrase);
-    expect((await settled(memberPage, channel.threadId, channelTask.id)).reply?.body).toBe("BOTBOT_IMAGE_PIXELS_V1 " + sampleHashes.b);
+    const child = await openReplyFor(memberPage, channelTask);
+    expect((await settled(memberPage, child, channelTask.id)).reply?.body).toBe("BOTBOT_IMAGE_PIXELS_V1 " + sampleHashes.b);
     await page.goto(`/?thread=${channel.threadId}`);
     await page.getByRole("textbox", { name: "消息" }).fill("频道所有者保留的草稿 " + suffix());
     await chooseModel(page, image.name);
