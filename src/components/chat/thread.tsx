@@ -697,7 +697,9 @@ function AssistantMessage() {
                     const running = part.status.type === "running";
                     return <ReasoningRoot streaming={running} defaultOpen className="w-full min-w-0">
                       <ReasoningTrigger active={running} label="公开推理摘要" className="max-md:min-h-11" />
-                      <ReasoningContent aria-busy={running}><ReasoningText>{children}</ReasoningText></ReasoningContent>
+                      <ReasoningContent aria-busy={running} className="[&>[data-slot=reasoning-fade]]:hidden">
+                        <ReasoningText>{children}</ReasoningText>
+                      </ReasoningContent>
                     </ReasoningRoot>;
                   }
                   case "text": return <MessageMarkdown text={part.text} streaming={part.status.type === "running"

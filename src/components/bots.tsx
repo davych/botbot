@@ -104,7 +104,7 @@ function BotEditor({ bot, settings, admin, busy, setBusy, onClose, onSaved }: {
             {avatar && <span className="min-w-0 truncate text-xs text-muted-foreground" title={avatar.file.name}>{avatar.file.name}</span>}
           </div>
         </fieldset>
-        <Label className="field">SOUL.md<Textarea name="soul" rows={6} maxLength={8000} defaultValue={bot?.current.soul}
+        <Label className="field">SOUL.md<Textarea name="soul" rows={6} maxLength={8000} defaultValue={bot?.current.soul} className="min-h-28 resize-y"
           placeholder="写下 Bot 在不同对话中应遵循的长期指令" /></Label>
         {admin && !bot && <Label className="field">类型<NativeSelect value={kind} onChange={event => setKind(event.target.value === "system" ? "system" : "private")}>
           <option value="private">私有 Bot</option><option value="system">系统 Bot</option>
@@ -126,8 +126,8 @@ function BotEditor({ bot, settings, admin, busy, setBusy, onClose, onSaved }: {
       </fieldset>
       {error && <p role="alert" className="error">{error}</p>}
       <DialogFooter>
-        <Button variant="outline" type="button" disabled={busy} onClick={onClose}>取消</Button>
-        <Button type="submit" disabled={busy}>{busy ? "保存中…" : bot ? "保存 Bot" : "创建 Bot"}</Button>
+        <Button variant="outline" type="button" className="max-md:min-h-11" disabled={busy} onClick={onClose}>取消</Button>
+        <Button type="submit" className="max-md:min-h-11" disabled={busy}>{busy ? "保存中…" : bot ? "保存 Bot" : "创建 Bot"}</Button>
       </DialogFooter>
     </form>
   </>;
@@ -159,7 +159,7 @@ export function BotPanel({ settings, admin, reload, open, focusForm }: {
         <Button asChild variant="ghost" size="sm"><a href="#skills">Skills</a></Button>
         <Button asChild variant="ghost" size="sm"><a href="#mcp">MCP</a></Button>
       </nav>
-      <Button ref={create} type="button" onClick={event => { trigger.current = event.currentTarget; setEditor("new"); }}><PlusIcon />创建 Bot</Button>
+      <Button ref={create} type="button" className="max-md:min-h-11" onClick={event => { trigger.current = event.currentTarget; setEditor("new"); }}><PlusIcon />创建 Bot</Button>
     </div>
     {status && <p role="status" className="mt-2 text-sm">{status}</p>}
     {error && <p role="alert" className="error mt-2">{error}</p>}
