@@ -9,7 +9,8 @@ import { privateBot } from "./bots";
 import { channelEvent } from "./channel-events";
 
 export async function lockChannel(tx: Transaction, id: string) {
-  const [channel] = await tx.select().from(channels).where(and(eq(channels.id, id), isNull(channels.deletedAt))).for("update");
+  // A reply can hold the main thread lock while its foreign key takes a key-share lock on the channel.
+  const [channel] = await tx.select().from(channels).where(and(eq(channels.id, id), isNull(channels.deletedAt))).for("no key update");
   if (!channel) throw new HttpError(404, "找不到这个频道。");
   return channel;
 }
@@ -30,7 +31,7 @@ export async function newThread(who: Actor, input: z.infer<typeof createThreadIn
     });
   }
   await requireChannel(who.id, input.channelId);
-  throw new HttpError(409, "在频道主对话中 @Bot 开启回复线程。");
+  throw new HttpError(409, "请在频道主对话中打开某条消息的回复线程。");
 }
 
 export async function lockChatDraft(tx: Transaction, id: string) {

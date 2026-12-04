@@ -60,7 +60,7 @@ export async function channelBot(database: typeof db | Transaction, channelId: s
 }
 
 export function channelPeople(channelId: string, database: typeof db | Transaction = db) {
-  return database.select({ id: user.id, name: user.name, enabled: user.enabled }).from(channelMembers)
+  return database.select({ id: user.id, name: user.name, avatarUrl: user.image, enabled: user.enabled }).from(channelMembers)
     .innerJoin(user, eq(user.id, channelMembers.userId)).where(eq(channelMembers.channelId, channelId)).orderBy(user.name);
 }
 

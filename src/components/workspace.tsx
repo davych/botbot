@@ -21,9 +21,10 @@ import type { ThreadChange } from "./chat/thread-list";
 import { useChannelRtc } from "./chat/channel-rtc";
 import { authClient, WorkspaceLogin } from "./workspace-login";
 import { botHref, threadHref, WorkspaceSidebar } from "./workspace-sidebar";
+import type { ChatIdentity } from "./chat/message-avatar";
 
 type Space = BotSettings & {
-  actor: { id: string; name: string; role: "admin" | "user" };
+  actor: ChatIdentity & { role: "admin" | "user" };
   threads: ThreadListRow[]; channels: Channel[]; invites: Invite[];
   models: ChatModel[]; unavailableModels: UnavailableModel[];
 };
@@ -54,7 +55,7 @@ export function Workspace() {
   const requestedId = malformedThread ? null : requested ?? draftId;
   const requestedReply = requested ? search.get("reply") : null;
   const requestedMessage = requested ? search.get("message") : null;
-  const focusedMessage = requestedReply ? null : requestedMessage;
+  const focusedMessage = requestedReply ? search.get("channelMessage") : requestedMessage;
   const newItem = search.get("new") === "1";
   const [space, setSpace] = useState<Space>();
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
@@ -137,6 +138,7 @@ export function Workspace() {
   }, [setSpace]);
 
   function navigate(destination?: "channel" | "bot") {
+    replyHistory.current = undefined;
     if (destination) {
       const row = thread?.thread;
       if (actorId && row?.kind === "private" && row.botId && !row.archivedAt) {
@@ -255,9 +257,13 @@ export function Workspace() {
   const mainId = thread?.thread.mainThreadId;
   const parentMessageId = thread?.thread.parentMessageId;
   function openReply(id: string) {
-    if (!threadId) return;
-    replyHistory.current = id;
-    router.push(`${threadHref(threadId)}&reply=${encodeURIComponent(id)}`, { scroll: false });
+    if (!threadId || selected.current !== threadId || requestedReply === id) return;
+    const href = `${threadHref(threadId)}&reply=${encodeURIComponent(id)}${focusedMessage ? "&channelMessage=" + encodeURIComponent(focusedMessage) : ""}`;
+    if (requestedReply) router.replace(href, { scroll: false });
+    else {
+      replyHistory.current = threadId;
+      router.push(href, { scroll: false });
+    }
   }
 
   useEffect(() => {
@@ -353,6 +359,7 @@ export function Workspace() {
   }
   function openMessage(threadId: string, messageId: string, mainThreadId?: string) {
     shouldFocus.current = false;
+    replyHistory.current = undefined;
     setError("");
     const parent = mainThreadId ?? (requestedReply === threadId ? requested : null);
     const primary = parent && parent !== threadId ? threadHref(parent) + "&reply=" + encodeURIComponent(threadId) : threadHref(threadId);
@@ -362,7 +369,8 @@ export function Workspace() {
   function viewLatest() {
     if (!requested) return;
     setError("");
-    router.replace(threadHref(requested) + (requestedReply ? "&reply=" + encodeURIComponent(requestedReply) : ""), { scroll: false });
+    router.replace(threadHref(requested) + (requestedReply ? "&reply=" + encodeURIComponent(requestedReply)
+      + (focusedMessage ? "&channelMessage=" + encodeURIComponent(focusedMessage) : "") : ""), { scroll: false });
   }
   const notice = error && <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pt-3"><Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert></div>;
   const durableIds = new Set(displayed?.history.map(row => row.id));
@@ -385,7 +393,7 @@ export function Workspace() {
     router.replace("/?view=chats", { scroll: false });
   };
 
-  return <SidebarProvider className="workspace-layout h-dvh min-h-0 overflow-hidden">
+  return <SidebarProvider className="workspace-layout h-dvh min-h-0 overflow-hidden" data-reply-open={requestedReply && threadId === mainId ? true : undefined}>
     <WorkspaceSidebar actor={space.actor} bots={navBots} threads={navThreads} channels={space.channels} invites={space.invites.length}
       navigation={view === "chats"} activeChannel={channelId ?? undefined}
       activeBot={activeBotId ?? (view === "chats" ? lastBot : undefined)}
@@ -452,8 +460,8 @@ export function Workspace() {
         onOpenMessage={openMessage} onViewLatest={viewLatest}
         onOpenReply={openReply}
         onCloseReply={() => {
-          if (replyHistory.current === requestedReply) router.back();
-          else router.replace(threadHref(displayed.thread.id), { scroll: false });
+          if (replyHistory.current === displayed.thread.id && !search.has("content") && !requestedMessage) router.back();
+          else router.replace(threadHref(displayed.thread.id) + (focusedMessage ? "&message=" + encodeURIComponent(focusedMessage) : ""), { scroll: false });
           replyHistory.current = undefined;
         }}
         bindable={bindable} models={space.models} unavailableModels={space.unavailableModels} demo={space.demo} realtime={channelId ? realtime : undefined}

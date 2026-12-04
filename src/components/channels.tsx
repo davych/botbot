@@ -16,7 +16,7 @@ export type Channel = { id: string; threadId: string; name: string; description:
 export type Invite = { id: string; channelId: string; name: string; from: string };
 export type ChannelBot = BotCardData & { kind: "private" | "system"; modelId?: string | null };
 export type BindableBot = BotCardData;
-export type ChannelMember = { id: string; name: string; enabled: boolean };
+export type ChannelMember = { id: string; name: string; avatarUrl?: string | null; enabled: boolean };
 type ChannelFields = Pick<Channel, "name" | "description">;
 
 function ChannelEditor({ open, channel, onClose, onSave, restoreFocus }: {

@@ -197,7 +197,8 @@ export function ComposerInput({ composer, channel, bots, text, mentions = [], pe
         </ComposerPrimitive.StopDictation> : <ComposerPrimitive.Dictate asChild>
           <Button type="button" size="icon" variant="ghost" className="size-11 shrink-0" aria-label="听写"><MicIcon /></Button>
         </ComposerPrimitive.Dictate>)}
-        {stopAction ?? <Button type="submit" className="chat-send min-h-11 shrink-0" aria-describedby={statusId} disabled={paused || !canSend}>
+        {stopAction ?? <Button type="submit" className="min-h-11 shrink-0 disabled:bg-secondary disabled:text-secondary-foreground disabled:opacity-100"
+          aria-describedby={statusId} disabled={paused || !canSend}>
           <ArrowUpIcon aria-hidden="true" />发送
         </Button>}
       </div>

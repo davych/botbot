@@ -28,8 +28,12 @@ export function useBotContentView(active: boolean, trigger: RefObject<HTMLButton
   const opened = active && bot.success;
   const selection = opened ? { botId: bot.data, file: search.get("file") ?? undefined, version: search.get("version") ?? undefined } : undefined;
   const wasOpen = useRef(false);
+  const opener = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (active && wasOpen.current && !opened) trigger.current?.focus({ preventScroll: true });
+    if (active && wasOpen.current && !opened) {
+      (opener.current?.isConnected ? opener.current : trigger.current)?.focus({ preventScroll: true });
+      opener.current = null;
+    }
     wasOpen.current = opened;
   }, [active, opened, trigger]);
 
@@ -48,7 +52,10 @@ export function useBotContentView(active: boolean, trigger: RefObject<HTMLButton
 
   return {
     selection,
-    open: (botId: string) => write({ botId }, !opened),
+    open: (botId: string, file?: string, version?: string, source?: HTMLButtonElement) => {
+      if (!opened) opener.current = source ?? trigger.current;
+      write({ botId, file, version }, !opened);
+    },
     select: (file?: string, version?: string) => { if (selection) write({ botId: selection.botId, file, version }); },
     close: () => {
       if (window.history.state?.[entry] === true) window.history.back();

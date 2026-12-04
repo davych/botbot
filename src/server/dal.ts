@@ -7,15 +7,16 @@ export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-export async function authenticatedSession(headers: Headers) {
+export type Actor = { id: string; name: string; role: "admin" | "user"; avatarUrl?: string | null };
+
+export async function authenticatedSession(headers: Headers): Promise<{ who: Actor; sessionId: string }> {
   const session = await authForRequest(headers).api.getSession({ headers, query: { disableCookieCache: true } });
   if (!session?.user.enabled) throw new HttpError(401, "请登录后继续。");
-  return { who: { id: session.user.id, name: session.user.name, role: session.user.role }, sessionId: session.session.id };
+  return { who: { id: session.user.id, name: session.user.name, role: session.user.role, avatarUrl: session.user.image }, sessionId: session.session.id };
 }
 export async function actor(headers: Headers) {
   return (await authenticatedSession(headers)).who;
 }
-export type Actor = Awaited<ReturnType<typeof actor>>;
 
 export async function requireChannel(actorId: string, channelId: string, database: typeof db | Transaction = db) {
   const [channel] = await database.select({ id: channels.id, name: channels.name, ownerId: channels.ownerId, mainThreadId: channels.mainThreadId })

@@ -9,6 +9,7 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel
 import type { ThreadListRow } from "@/shared/contracts/channels";
 import type { Channel } from "./channels";
 import { BotAvatar, type BotCardData } from "./bot-cards";
+import { MessageAvatar, type ChatIdentity } from "./chat/message-avatar";
 import { ThreadHistoryList, type ThreadChange } from "./chat/thread-list";
 
 export const threadHref = (id: string) => "/?thread=" + encodeURIComponent(id);
@@ -16,7 +17,7 @@ export const botHref = (id: string) => "/?bot=" + encodeURIComponent(id);
 
 export function WorkspaceSidebar({ actor, bots, threads, channels, invites, active, activeChannel, activeBot,
   navigation, onNavigate, onSignOut, onOpenThread, onNewChat, onChangeThread }: {
-  actor: { name: string; role: "admin" | "user" };
+  actor: ChatIdentity & { role: "admin" | "user" };
   bots: (BotCardData & { available: boolean })[];
   threads: ThreadListRow[];
   channels: Channel[];
@@ -57,7 +58,7 @@ export function WorkspaceSidebar({ actor, bots, threads, channels, invites, acti
             const rows = threads.filter(row => row.botId === bot.id);
             return <SidebarMenuItem key={bot.id}>
               <div className="flex min-w-0 items-center gap-1">
-                <SidebarMenuButton asChild isActive={selected} className="rail-row h-auto min-h-11 flex-1 px-2 py-1.5">
+                <SidebarMenuButton asChild isActive={selected} className="rail-row h-auto min-h-11 flex-1 px-2 py-1.5" data-nav-kind="bot">
                   <Link href={bot.available ? botHref(bot.id) : threadHref(rows.find(row => !row.archived)?.id ?? rows[0].id)}
                     aria-current={selected ? "location" : undefined} onNavigate={() => onNavigate("bot")}>
                     <BotAvatar compact name={bot.name} url={bot.avatarUrl} />
@@ -89,7 +90,7 @@ export function WorkspaceSidebar({ actor, bots, threads, channels, invites, acti
         </div>
         <SidebarMenu aria-label="频道">
           {channels.map(channel => <SidebarMenuItem key={channel.id}>
-            <SidebarMenuButton asChild isActive={activeChannel === channel.id} className="rail-row min-h-11 px-2">
+            <SidebarMenuButton asChild isActive={activeChannel === channel.id} className="rail-row min-h-11 px-2" data-nav-kind="channel">
               <Link href={threadHref(channel.threadId)} aria-current={activeChannel === channel.id ? "page" : undefined}
                 onNavigate={() => onNavigate("channel")}>
                 <span className="channel-mark"><HashIcon aria-hidden="true" /></span>
@@ -111,7 +112,7 @@ export function WorkspaceSidebar({ actor, bots, threads, channels, invites, acti
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" className="rail-control h-12 w-full justify-start gap-2.5 px-2" aria-label="账号和设置">
-            <span className="account-mark" aria-hidden="true">{Array.from(actor.name.trim())[0]?.toUpperCase()}</span>
+            <MessageAvatar {...actor} />
             <span className="min-w-0 flex-1 truncate text-left">{actor.name}</span>
             <ChevronsUpDownIcon className="opacity-75" />
           </Button>

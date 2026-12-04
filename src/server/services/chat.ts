@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, lt, max, sql } from "drizzle-orm";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { RunFinishedEventSchema } from "@ag-ui/core/schemas";
 import { db, type Transaction } from "../db";
@@ -14,11 +14,11 @@ import { assetInfo, referenceForThread, scopedAssets } from "./artifacts";
 import { resolveBotScope } from "./bot-scope";
 import { conversationExecutions } from "../agent/executions";
 import { isImageAsset, type ChatAsset, type SendMessage } from "@/shared/contracts/chat";
-import { findBotMentions, type ReplyThread } from "@/shared/contracts/channels";
+import { findBotMentions, type ReplyParticipant, type ReplyThread } from "@/shared/contracts/channels";
 import { publicToolEvent } from "@/shared/contracts/activity";
 import { signChannelMessage } from "./channel-rtc";
 import { branchIds, idleBranch, moveBranch } from "./message-branches";
-import { startChat } from "./threads";
+import { lockChannel, startChat } from "./threads";
 import { addExecution } from "./collaborations";
 
 export async function submit(who: Actor, input: SendMessage, rollback?: () => never) {
@@ -119,7 +119,7 @@ export async function submit(who: Actor, input: SendMessage, rollback?: () => ne
     if (materials.length) await tx.insert(messageAssets).values(materials.map((asset, position) => ({
       messageId: message.id, threadId: input.threadId, assetId: asset.id, position,
     })));
-    const reply = channelId && inChannelMain && routes.length ? await createReply(tx, channelId, message) : undefined;
+    const reply = channelId && inChannelMain && routes.length ? await createReply(tx, channelId, message, who.id) : undefined;
     const targetThreadId = reply?.id ?? input.threadId;
     const sourceMessageId = reply?.rootId ?? message.id;
     const planned = [];
@@ -157,21 +157,46 @@ function makePacket(row: typeof messages.$inferSelect, channelId: string, attach
   });
 }
 
-async function createReply(tx: Transaction, channelId: string, parent: typeof messages.$inferSelect) {
+async function createReply(tx: Transaction, channelId: string, parent: typeof messages.$inferSelect, createdBy: string) {
   const [thread] = await tx.insert(threads).values({
-    channelId, kind: "channel", parentMessageId: parent.id, createdBy: parent.authorId, name: "回复线程",
+    channelId, kind: "channel", parentMessageId: parent.id, createdBy, name: "回复线程",
   }).returning({ id: threads.id });
   const [root] = await tx.insert(messages).values({
-    threadId: thread.id, role: "user", authorId: parent.authorId, authorName: parent.authorName,
+    threadId: thread.id, role: parent.role, authorId: parent.authorId, authorBotId: parent.authorBotId, authorName: parent.authorName,
     clientId: "origin:" + parent.id, body: parent.body, quote: parent.quote, createdAt: parent.createdAt,
   }).returning({ id: messages.id });
   await tx.update(threads).set({ headMessageId: root.id }).where(eq(threads.id, thread.id));
   return { id: thread.id, rootId: root.id };
 }
 
+export async function openReply(who: Actor, threadId: string, messageId: string) {
+  const thread = await requireThread(who.id, threadId);
+  if (!thread.channelId || thread.mainThreadId !== threadId) throw new HttpError(404, "找不到这个频道的原消息。");
+  const channelId = thread.channelId;
+  return db.transaction(async tx => {
+    await lockChannel(tx, channelId);
+    await lockThread(tx, threadId);
+    const current = await requireThread(who.id, threadId, tx);
+    const parent = await tx.query.messages.findFirst({ where: and(eq(messages.id, messageId), eq(messages.threadId, threadId)) });
+    if (!parent) throw new HttpError(404, "找不到这个频道的原消息。");
+    const existing = await tx.query.threads.findFirst({ columns: { id: true, deletedAt: true }, where: eq(threads.parentMessageId, messageId) });
+    if (existing) {
+      if (existing.deletedAt) throw new HttpError(404, "找不到这条回复线程。");
+      return { id: existing.id };
+    }
+    if (current.archivedAt) throw new HttpError(409, "请先恢复这个频道，再开启回复线程。");
+    const reply = await createReply(tx, channelId, parent, who.id);
+    await channelEvent(tx, threadId, { kind: "thread", id: reply.id, state: "created" });
+    return { id: reply.id };
+  });
+}
+
 async function replySummaries(tx: Transaction, ids: string[]) {
-  if (!ids.length) return [];
-  return tx.select({ parent: threads.parentMessageId, id: threads.id, replies: count(messages.id), collaborationVersion: collaborations.version }).from(threads)
+  const summaries = new Map<string, ReplyThread & { participants: ReplyParticipant[] }>();
+  if (!ids.length) return summaries;
+  const rows = await tx.select({ parent: threads.parentMessageId, id: threads.id, replies: count(messages.id),
+    collaborationVersion: collaborations.version, role: messages.role, authorId: messages.authorId,
+    authorBotId: messages.authorBotId, name: messages.authorName }).from(threads)
     .leftJoin(messages, and(eq(messages.threadId, threads.id),
       sql`${messages.clientId} is distinct from 'origin:' || ${threads.parentMessageId}::text`,
       sql`(not ${threads.hasBranches} or ${messages.id} in (
@@ -183,11 +208,26 @@ async function replySummaries(tx: Transaction, ids: string[]) {
         ) select id from branch
       ))`))
     .leftJoin(collaborations, eq(collaborations.threadId, threads.id))
-    .where(and(inArray(threads.parentMessageId, ids), isNull(threads.deletedAt))).groupBy(threads.id, collaborations.id);
+    .where(and(inArray(threads.parentMessageId, ids), isNull(threads.deletedAt)))
+    .groupBy(threads.id, collaborations.id, messages.role, messages.authorId, messages.authorBotId, messages.authorName)
+    .orderBy(desc(max(messages.seq)));
+  for (const row of rows) {
+    if (!row.parent) continue;
+    const summary = summaries.get(row.parent) ?? { id: row.id, replies: 0, collaborationVersion: row.collaborationVersion ?? undefined, participants: [] };
+    summary.replies += row.replies;
+    if (row.role && row.name && summary.participants.length < 3) {
+      const id = row.role === "user" ? row.authorId : row.authorBotId;
+      if (!summary.participants.some(person => person.role === row.role && (id ? person.id === id : person.name === row.name))) {
+        summary.participants.push({ id, name: row.name, role: row.role });
+      }
+    }
+    summaries.set(row.parent, summary);
+  }
+  return summaries;
 }
 
 async function replyFor(tx: Transaction, id: string) {
-  const [row] = await replySummaries(tx, [id]);
+  const row = (await replySummaries(tx, [id])).get(id);
   return row && { id: row.id, replies: row.replies, collaborationVersion: row.collaborationVersion ?? undefined };
 }
 
@@ -244,16 +284,17 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
     const attachments = userMessages.length ? await tx.select({ messageId: messageAssets.messageId, asset: assetInfo }).from(messageAssets)
       .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(and(eq(messageAssets.threadId, threadId), inArray(messageAssets.messageId, userMessages)))
       .orderBy(asc(messageAssets.position)) : [];
-    const replyRows = threadId === thread.mainThreadId ? await replySummaries(tx, userMessages) : [];
-    const childByParent = new Map(replyRows.map(row => [row.parent, {
-      id: row.id, replies: row.replies, collaborationVersion: row.collaborationVersion ?? undefined,
-    }]));
+    const childByParent = threadId === thread.mainThreadId ? await replySummaries(tx, available.map(row => row.id)) : undefined;
     const parent = thread.parentMessageId ? await tx.query.messages.findFirst({
       where: eq(messages.id, thread.parentMessageId),
     }) : undefined;
     const parentAssets = parent ? await tx.select(assetInfo).from(messageAssets)
       .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(eq(messageAssets.messageId, parent.id))
       .orderBy(asc(messageAssets.position)) : undefined;
+    const originClientId = parent && "origin:" + parent.id;
+    const originRow = originClientId && (available.find(row => row.clientId === originClientId) ?? await tx.query.messages.findFirst({
+      where: and(eq(messages.threadId, threadId), eq(messages.clientId, originClientId)),
+    }));
     const byMessage = new Map<string, ChatAsset[]>();
     for (const row of attachments) {
       const group = byMessage.get(row.messageId);
@@ -275,11 +316,11 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
             botId: item.botId ?? thread.botId, botName: row.authorName } : undefined,
         },
         attachments: origin ? parentAssets : byMessage.get(row.id),
-        feedback: feedback.get(row.id), reply: childByParent.get(row.id) };
+        feedback: feedback.get(row.id), reply: childByParent?.get(row.id) };
     };
     return { thread, focus: target ? target.id : undefined, botName: chatBot?.name, chatBot: chatBot && { id: chatBot.id, name: chatBot.name, avatarUrl: chatBot.avatarUrl,
       available: Boolean(defaultBot) }, defaultModelId: thread.botId ? defaultBot?.version.modelId : null,
-      history: history.map(render), variants: variants.map(render), hasEarlier, executions, active, recent,
+      history: history.map(render), origin: originRow ? render(originRow) : undefined, variants: variants.map(render), hasEarlier, executions, active, recent,
       channelCursor: cursor?.seq ?? 0, bots, members };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

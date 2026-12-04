@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, MessageSquareReplyIcon, XIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { BotContentButton, BotContentPane, useBotContentView } from "@/components/artifacts/bot-content";
 import type { ChannelMessage } from "@/shared/contracts/channel-rtc";
 import type { ChatModel, UnavailableModel } from "@/shared/contracts/config";
+import type { Publication } from "@/shared/contracts/artifacts";
 import { ApiError, message, request } from "../api";
 import { useChannelRtc } from "./channel-rtc";
 import type { ConversationSnapshot } from "./conversation";
@@ -14,9 +16,10 @@ import { useConversationHistory } from "./conversation-history";
 import { referenceFile, useConversationDraft } from "./conversation-inputs";
 import { mentionedBots } from "./message-models";
 import { Thread } from "./thread";
+import type { ChatIdentity } from "./message-avatar";
 
 type Props = {
-  id: string; mainId: string; channelId: string; channelName: string; actor: { id: string; name: string };
+  id: string; mainId: string; channelId: string; channelName: string; actor: ChatIdentity;
   models: ChatModel[]; unavailableModels: UnavailableModel[]; demo: boolean;
   docked: boolean;
   focusMessage?: string; focusRequest?: number; onViewLatest: () => void;
@@ -123,16 +126,22 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, docked,
   const expanded = docked && content.selection;
 
   return <>
-    <section aria-labelledby="reply-thread-heading" className={`flex min-h-0 min-w-0 flex-col bg-background ${expanded
-      ? "flex-1" : "w-full shrink-0 lg:w-[24rem] lg:border-l 2xl:w-[30rem]"}`}
+    <section id="reply-thread" aria-labelledby="reply-thread-heading" className={`reply-panel flex min-h-0 min-w-0 flex-col max-lg:fixed max-lg:inset-0 max-lg:z-30 max-lg:h-dvh ${expanded
+      ? "lg:flex-1" : "lg:w-(--reply-width) lg:shrink-0"}`}
+      onKeyDown={event => {
+        if (event.key === "Escape" && !event.defaultPrevented && !content.selection) onClose();
+      }}
       data-rtc-open={realtime.state.open} data-rtc-sent={realtime.state.sent} data-rtc-received={realtime.state.received}>
-      <header className="workspace-header flex min-h-16 shrink-0 items-center gap-1 px-2 py-2 sm:gap-2 sm:px-4">
-        <Button type="button" variant="ghost" size="icon" className="size-11" aria-label="返回频道" onClick={onClose}><ArrowLeftIcon /></Button>
+      <header className="workspace-header reply-header flex min-h-16 shrink-0 items-center gap-1.5 px-2 py-2 sm:gap-2 sm:px-4">
+        <span className="reply-mark hidden lg:grid"><MessageSquareReplyIcon aria-hidden="true" /></span>
         <div className="mr-auto min-w-0 flex-1">
           <h2 ref={heading} id="reply-thread-heading" tabIndex={-1} className="w-fit rounded-sm font-semibold focus-visible:outline-2">回复线程</h2>
-          <p className="truncate text-xs text-muted-foreground" title={channelName}>{channelName}</p>
+          <p className="truncate text-xs text-muted-foreground" title={channelName}># {channelName}</p>
         </div>
         <BotContentButton bots={candidates} trigger={trigger} view={content} />
+        <Button type="button" variant="ghost" size="icon" className="size-11 max-lg:order-first" aria-label="关闭回复线程" title="关闭回复线程" onClick={onClose}>
+          <ArrowLeftIcon className="lg:hidden" /><XIcon className="max-lg:hidden" />
+        </Button>
       </header>
       {error && <Alert variant="destructive" className="m-3 w-auto">
         <AlertDescription>{error}<Button size="sm" variant="link" onClick={() => void refresh()}>重试</Button></AlertDescription>
@@ -140,8 +149,10 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, docked,
       {complete ? <ReplyMessages snapshot={complete} actor={actor} channelName={channelName}
         draft={draft} composer={composer} {...props}
         focusMessage={complete.focus === focusMessage ? focusMessage : undefined} focusRequest={focusRequest}
-        onPacket={realtime.send} reload={refresh}
-      /> : !error && <p role="status" className="p-4 text-sm text-muted-foreground">正在读取回复…</p>}
+        onPacket={realtime.send} reload={refresh} onOpenArtifact={(botId, item, source) => content.open(botId, item.id, item.versionId, source)}
+      /> : !error && <div role="status" aria-label="正在读取回复" className="grid gap-3 p-5">
+        <Skeleton className="h-8 w-2/5" /><Skeleton className="h-14 w-4/5" />
+      </div>}
     </section>
     {snapshot && <BotContentPane view={content} threadId={id} docked={docked} refreshKey={snapshot.channelCursor}
       onReference={(item, botId) => {
@@ -153,20 +164,21 @@ export function ReplyThread({ id, mainId, channelId, channelName, actor, docked,
 }
 
 function ReplyMessages({ snapshot, actor, channelName, models, unavailableModels, demo, onRefresh, reload, onPacket,
-  focusMessage, focusRequest, onViewLatest, draft, composer }: {
+  focusMessage, focusRequest, onViewLatest, draft, composer, onOpenArtifact }: {
   snapshot: ConversationSnapshot; reload: () => Promise<void>; onPacket: ReturnType<typeof useChannelRtc>["send"];
   draft: ReturnType<typeof useConversationDraft>; composer: React.RefObject<HTMLTextAreaElement | null>;
+  onOpenArtifact: (botId: string, item: Publication, trigger: HTMLButtonElement) => void;
 } & Pick<Props, "actor" | "channelName" | "models" | "unavailableModels" | "demo" | "onRefresh"
   | "focusMessage" | "focusRequest" | "onViewLatest">) {
   const [error, setError] = useState("");
   const history = useConversationHistory(snapshot, error => setError(message(error)));
   return <>
     {error && <Alert variant="destructive" className="m-3 w-auto"><AlertDescription>{error}</AlertDescription></Alert>}
-    <Thread id={snapshot.thread.id} {...history} variants={snapshot.variants} active={snapshot.active} recent={snapshot.recent}
+    <Thread id={snapshot.thread.id} {...history} origin={snapshot.origin} variants={snapshot.variants} active={snapshot.active} recent={snapshot.recent}
       focusMessage={focusMessage} focusRequest={focusRequest} onViewLatest={onViewLatest}
-      actorId={actor.id} actorName={actor.name} botName={channelName} bots={snapshot.bots} channel
+      actor={actor} members={snapshot.members} botName={channelName} bots={snapshot.bots} channel archived={Boolean(snapshot.thread.archivedAt)}
       models={models} unavailableModels={unavailableModels} demo={demo} draft={draft} composer={composer}
-      messageLabel="回复线程消息" composerPlaceholder="回复线程…" onPacket={onPacket}
+      messageLabel="回复线程消息" composerPlaceholder="回复线程…" onPacket={onPacket} onOpenArtifact={onOpenArtifact}
       reload={async () => { await Promise.all([reload(), onRefresh()]); }}
       refreshModels={() => { void onRefresh().catch(error => setError(message(error))); }} />
   </>;

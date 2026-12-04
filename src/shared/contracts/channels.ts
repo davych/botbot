@@ -25,6 +25,7 @@ export const channelAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("unbind"), botId: z.uuid() }),
 ]);
 export const inviteAction = z.object({ id: z.uuid(), accept: z.boolean() });
+export const openReplyInput = z.object({ messageId: z.uuid() });
 
 export type ThreadListRow = {
   id: string; name: string; botId: string | null; botName: string | null; channelId: string | null;
@@ -71,4 +72,5 @@ export function findBotMentions<T extends { id: string; name: string }>(text: st
   return [...result.values()];
 }
 
-export type ReplyThread = { id: string; replies: number; collaborationVersion?: number };
+export type ReplyParticipant = { id: string | null; name: string; role: "user" | "assistant" };
+export type ReplyThread = { id: string; replies: number; participants?: ReplyParticipant[]; collaborationVersion?: number };

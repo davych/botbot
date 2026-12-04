@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { CheckIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Markdown } from "@/components/markdown";
+import { MessageAvatar, type ChatIdentity } from "./message-avatar";
 import type { ChatSubmission } from "./send-message";
 
 type State = "sending" | "confirmed" | "failed" | "unknown";
@@ -49,26 +51,28 @@ export function useOutbox(actorId: string, threadId: string) {
 }
 
 export function DeliveryReceipt() {
-  return <span className="inline-flex items-center gap-1 text-xs text-secondary-foreground" aria-label="发送状态" title="服务器已确认发送">
-    <CheckIcon className="size-3" aria-hidden="true" />已发送
+  return <span className="inline-flex items-center text-primary" aria-label="发送状态" title="已发送">
+    <CheckIcon className="size-3.5" aria-hidden="true" /><span className="sr-only">已发送</span>
   </span>;
 }
 
-export function OutboxMessage({ row, retrying, onRetry, onRestore }: {
-  row: PendingMessage; retrying: boolean; onRetry: () => void; onRestore: () => void;
+export function OutboxMessage({ row, actor, retrying, onRetry, onRestore }: {
+  row: PendingMessage; actor: ChatIdentity; retrying: boolean; onRetry: () => void; onRestore: () => void;
 }) {
   const reason = row.state === "failed" || row.state === "unknown";
-  return <div className="grid max-w-[min(100%,37rem)] justify-self-end gap-1 rounded-lg border border-dashed bg-muted px-3.5 py-2.5 text-sm wrap-anywhere"
-    aria-label="待确认的消息" data-delivery={row.state}>
-    <strong>{row.name}</strong>
-    <p className="whitespace-pre-wrap">{row.text}</p>
-    <p role="status" className={`text-xs ${reason
-      ? "text-[color:color-mix(in_oklab,var(--destructive)_85%,var(--secondary-foreground))]"
-      : "text-secondary-foreground"}`}>{status[row.state]}
-      {row.error && " · " + row.error}</p>
-    {reason && <div className="flex flex-wrap">
-      <Button type="button" variant="ghost" size="sm" disabled={retrying} className="max-md:min-h-11" onClick={onRestore}>恢复到输入框</Button>
-      <Button type="button" variant="outline" size="sm" disabled={retrying} className="max-md:min-h-11" onClick={onRetry}>重试消息</Button>
-    </div>}
+  return <div className="chat-message" aria-label="待确认的消息" data-delivery={row.state} data-own="true">
+    <MessageAvatar {...actor} />
+    <div className="chat-message-body">
+      <div className="chat-byline"><strong>{row.name}</strong></div>
+      <div className="chat-bubble border-dashed">
+        <div className="message-markdown min-w-0"><Markdown text={row.text} /></div>
+        <p role="status" className={`text-xs ${reason ? "text-destructive" : "text-muted-foreground"}`}>{status[row.state]}
+          {row.error && " · " + row.error}</p>
+        {reason && <div className="flex flex-wrap gap-1">
+          <Button type="button" variant="ghost" size="sm" disabled={retrying} className="max-md:min-h-11" onClick={onRestore}>恢复到输入框</Button>
+          <Button type="button" variant="outline" size="sm" disabled={retrying} className="max-md:min-h-11" onClick={onRetry}>重试消息</Button>
+        </div>}
+      </div>
+    </div>
   </div>;
 }

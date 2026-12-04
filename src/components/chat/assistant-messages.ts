@@ -62,7 +62,8 @@ function assistant(execution: Execution, showEmptySkills: boolean, row?: History
   if (body) content.push({ type: "text", text: body });
   if (row?.publication) content.push({ type: "data", name: "botbot-artifact", data: row.publication });
   return fromThreadMessageLike({ role: "assistant", id, status, content, createdAt: row?.createdAt ? new Date(row.createdAt) : undefined,
-    metadata: { custom: { authorName: row?.authorName ?? execution.botName, execution },
+    metadata: { custom: { authorName: row?.authorName ?? execution.botName, authorBotId: row?.authorBotId ?? execution.botId,
+      origin: row?.clientId?.startsWith("origin:"), dated: Boolean(row?.createdAt), reply: row?.reply, execution },
       submittedFeedback: row?.feedback ? { type: row.feedback } : undefined },
   }, id, status);
 }
@@ -85,7 +86,8 @@ export function assistantMessages(history: History[], executions: Execution[]) {
     if (execution) output.push(assistant(execution, botsWithSkills.has(execution.botId), row));
     else output.push(fromThreadMessageLike({ id: row.id, role: row.role, createdAt: row.createdAt ? new Date(row.createdAt) : undefined,
       content: [{ type: "text", text: row.body }, ...(row.publication ? [{ type: "data" as const, name: "botbot-artifact", data: row.publication }] : [])],
-      metadata: { custom: { authorName: row.authorName, authorId: row.authorId, attachments: row.attachments,
+      metadata: { custom: { authorName: row.authorName, authorId: row.authorId, authorBotId: row.authorBotId, attachments: row.attachments,
+        origin: row.clientId?.startsWith("origin:"), dated: Boolean(row.createdAt),
         reply: row.reply, editable: row.editable, quote: row.quote ?? undefined },
         ...(row.role === "assistant" && row.feedback ? { submittedFeedback: { type: row.feedback } } : {}),
       },
