@@ -160,6 +160,8 @@ test("two viewers, isolated channel replies and a resizable mobile-safe thread",
       await page.setViewportSize({ width: 1056, height: 860 });
       await expect.poll(width).toBe(436);
       expect((await main(page).boundingBox())!.width).toBeGreaterThanOrEqual(328);
+      await page.setViewportSize({ width: 960, height: 860 });
+      await assertViewport(page, 960);
       await page.setViewportSize({ width: 1440, height: 860 });
       await expect.poll(width).toBe(720);
       await handle.press("Home");
@@ -234,13 +236,17 @@ test("streaming Bot avatars and the published file open inside the correct conve
   const model = models.find(row => row.name === modelName);
   expect(model, modelName).toBeTruthy();
   const name = "日程小助理";
-  const bot = await api<Id>(page.request, "/api/bots", { name, modelId: model!.id });
+  const avatar = "https://avatars.example.test/bot.png";
+  const image = await readFile("docs/fixtures/round2/a/sample.png");
+  await page.route(avatar, route => route.fulfill({ contentType: "image/png", body: image }));
+  const bot = await api<Id>(page.request, "/api/bots", { name, modelId: model!.id, avatarUrl: avatar });
   const privateChat = await api<Id>(page.request, "/api/threads", { botId: bot.id });
   await page.goto(`/?thread=${privateChat.id}`);
   await send(page, page.locator("main"), "/ai-fixture slow");
   const streaming = main(page).locator('[data-streamed-reply="true"]').filter({ hasText: "第一段" });
   await expect(streaming).toBeVisible({ timeout: 25_000 });
   await assertSide(main(page).locator('[data-bot="true"]'), false, "bot");
+  await expect(main(page).locator('[data-message-avatar="bot"] img')).toHaveAttribute("src", avatar);
   await expect(main(page).getByText(/最终标记 BOTBOT_AI_FIXTURE_V1/)).toBeVisible({ timeout: 35_000 });
   await page.reload();
   await assertSide(row(main(page), "/ai-fixture slow"), true);
@@ -267,4 +273,14 @@ test("streaming Bot avatars and the published file open inside the correct conve
   await page.getByRole("button", { name: "关闭内容" }).click();
   await expect(file).toBeFocused();
   await expect(main(page).getByTestId("artifact-card")).toHaveCount(0);
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await file.click();
+    const preview = page.getByRole("dialog").getByRole("region", { name: "预览内容" });
+    await expect(preview.getByText(/预算 1200 元/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    await page.getByRole("button", { name: "返回会话", exact: true }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(file).toBeFocused();
+  }
 });
