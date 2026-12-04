@@ -1,6 +1,6 @@
 # AI 回复与工具 LAN 验收
 
-这套验收沿用 `botbot-codex-local` 的 PostgreSQL、MinIO、LiteLLM 和宿主机 Codex 桥。LAN 代理仍监听宿主机私网 IPv4 的 TCP 3000，转发到独立的 `lan-web` 环回端口 `5388`。Web 和 Worker 使用同一份新代码。原 `web` 保留在 `5387`，可供已有环回或 HTTPS 预览继续使用。两个 Web 使用同一测试数据库，Worker 也由该测试环境共用。
+这套验收沿用 `botbot-codex-local` 的 PostgreSQL、MinIO、LiteLLM 和宿主机 Codex 桥。LAN 代理监听宿主机私网 IPv4 的 TCP 3000，转发到独立的 `lan-web` 环回端口 `5388`。Web 和 Worker 共用该测试环境。
 
 ## 启动
 
@@ -22,6 +22,8 @@ compose_ai up -d --no-deps --no-build --wait ai-fixture lan-web worker
 
 设置 `BOTBOT_CODEX_LAN_IP` 为现有 LAN 站的地址。确认 `lan-web` 健康后，将已有用户服务指向 `5388`。`BOTBOT_CODEX_NODE_BIN` 可指定 Node.js 24 的绝对路径。
 
+若此主机已安装 `botbot-codex-lan.service`，用 `systemctl --user restart botbot-codex-lan.service` 应用代理代码或配置。首次以临时服务启动 LAN 入口时，可使用以下命令。
+
 ```bash
 systemctl --user stop botbot-codex-lan
 systemd-run --user --quiet --collect --unit=botbot-codex-lan \
@@ -31,6 +33,14 @@ systemd-run --user --quiet --collect --unit=botbot-codex-lan \
 curl --noproxy '*' --fail "http://$BOTBOT_CODEX_LAN_IP:3000/" --output /dev/null
 compose_ai exec -T lan-web cat .next/BUILD_ID
 ```
+
+### 共用固定验收站的 HTTPS 测试入口
+
+已配置 Quick Tunnel 的主机在 `.env.codex-local` 中设置 `BOTBOT_CODEX_HTTPS_ORIGIN` 为当前公开地址的完整 HTTPS origin。`botbot-codex-public.service` 在 `127.0.0.1:5387` 接收该 Host，通过 LAN 代理服务的私有 Unix socket 访问 `lan-web`。LAN TCP 入口继续校验局域网网段和 Host。HTTPS 入口使用 Secure 会话 Cookie，服务端禁止公开注册。
+
+发布时将现有验收 Compose 配置指向新镜像，执行 `up -d --no-deps --no-build --wait lan-web`。两个入口随同一容器更新。升级 Worker 时按该次发布的兼容性要求单独更新 `worker`。旧 `web` 容器占用同一个环回端口，回退公开入口时先停 `botbot-codex-public.service`，再启动保留的旧容器。
+
+Quick Tunnel 的地址依赖现有进程，Cloudflare 对该方式没有可用性保证，并说明它不支持 SSE。 [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
 证书有效期为 30 天。轮换时，在新的运行目录生成证书和模型密钥，重建挂载的三个容器，并通过管理员设置更新夹具 Provider 的密钥。夹具的记录和首次失败计数只存在于夹具进程内，重启会清空。用独立的记录 ID 区分每轮测试。
 

@@ -42,7 +42,7 @@ export function WorkspaceLoading() {
   </main>;
 }
 
-export function Workspace() {
+export function Workspace({ registrationAllowed }: { registrationAllowed: boolean }) {
   const router = useRouter();
   const search = useSearchParams();
   const route = search.get("view");
@@ -338,7 +338,7 @@ export function Workspace() {
   }, [channelId, threadId, refreshSpace, refreshThread, leaveChannel]);
 
   if (!ready) return <WorkspaceLoading />;
-  if (!space) return <WorkspaceLogin onLogin={initialize} initialError={error} />;
+  if (!space) return <WorkspaceLogin onLogin={initialize} initialError={error} registrationAllowed={registrationAllowed} />;
 
   const refresh = () => refreshSpace().then(() => {});
   async function changeThread(id: string, change: ThreadChange) {

@@ -53,6 +53,10 @@ const httpsAuth = httpsOrigin && betterAuth({
   emailAndPassword: { ...options.emailAndPassword, disableSignUp: true },
 });
 
+export function isPublicRequest(headers: Headers) {
+  return httpsOrigin !== null && headers.get("host") === httpsOrigin.host;
+}
+
 export function authForRequest(headers: Headers) {
-  return httpsAuth && headers.get("host") === httpsOrigin?.host ? httpsAuth : auth;
+  return httpsAuth && isPublicRequest(headers) ? httpsAuth : auth;
 }

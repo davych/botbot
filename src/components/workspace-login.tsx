@@ -10,7 +10,9 @@ import { Label } from "@/components/ui/label";
 
 export const authClient = createAuthClient();
 
-export function WorkspaceLogin({ onLogin, initialError }: { onLogin: () => Promise<void>; initialError: string }) {
+export function WorkspaceLogin({ onLogin, initialError, registrationAllowed }: {
+  onLogin: () => Promise<void>; initialError: string; registrationAllowed: boolean;
+}) {
   const [register, setRegister] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -48,10 +50,10 @@ export function WorkspaceLogin({ onLogin, initialError }: { onLogin: () => Promi
             autoComplete={register ? "new-password" : "current-password"} minLength={12} required /></Label>
           {problem && <Alert variant="destructive"><AlertDescription>{problem}</AlertDescription></Alert>}
           <Button className="mt-1 min-h-11" disabled={busy}>{busy ? "提交中…" : register ? "注册" : "登录"}</Button>
-          <Button type="button" variant="ghost" className="min-h-11 justify-self-center text-primary" disabled={busy} onClick={() => {
+          {registrationAllowed && <Button type="button" variant="ghost" className="min-h-11 justify-self-center text-primary" disabled={busy} onClick={() => {
             setRegister(value => !value);
             setError("");
-          }}>{register ? "已有账号？登录" : "创建账号"}</Button>
+          }}>{register ? "已有账号？登录" : "创建账号"}</Button>}
         </form>
       </div>
     </div>

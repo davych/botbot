@@ -10,9 +10,10 @@ services:
       <<: *ai-fixture-app
       BOTBOT_OPENAI_COMPATIBLE_ENDPOINT: http://litellm:4000/v1
       BOTBOT_CODEX_LAN_IP: ${BOTBOT_CODEX_LAN_IP:?configure the existing LAN site}
-      BOTBOT_CODEX_HTTPS_ORIGIN: ""
+      BOTBOT_CODEX_HTTPS_ORIGIN: ${BOTBOT_CODEX_HTTPS_ORIGIN:-}
     networks: [default, ai-fixture]
     ports: !override ["127.0.0.1:${BOTBOT_AI_LAN_WEB_PORT:-5388}:3000"]
+    restart: unless-stopped
     volumes:
       - ${BOTBOT_AI_FIXTURE_CERTS:?generate the fixture certificates}/ca.pem:/run/botbot-fixture-ca.pem:ro
   worker:

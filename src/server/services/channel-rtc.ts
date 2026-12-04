@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { and, asc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { channelMessage, type ChannelMessage, type ChannelPresence, type rtcAction } from "@/shared/contracts/channel-rtc";
+import { isPublicRequest } from "../auth";
 import { HttpError, requireChannel, requireThread, type Actor } from "../dal";
 import { db, type Transaction } from "../db";
 import { channelMembers, channelPeers, channelSignals, session, threads, user } from "../db/schema";
@@ -16,6 +17,7 @@ const iceSchema = z.array(z.object({
 
 async function iceConfiguration(sessionId: string, headers: Headers) {
   const iceServers = iceSchema.parse(JSON.parse(process.env.BOTBOT_RTC_ICE_SERVERS ?? "[]"));
+  if (isPublicRequest(headers)) return { iceServers };
   const lan = process.env.BOTBOT_CODEX_LAN_IP;
   const loopback = process.env.BOTBOT_RTC_TURN_LOOPBACK_URL;
   // The LAN proxy replaces all incoming forwarded headers with its socket
