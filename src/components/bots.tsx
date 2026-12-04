@@ -1,7 +1,7 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { EllipsisIcon, MessageSquareIcon, PencilIcon, PlusIcon, UploadIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -11,14 +11,15 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { ModelChoice, Skill } from "@/shared/contracts/config";
-import { message, post } from "./api";
-import { BotGrid, type BotCardData } from "./bot-cards";
+import { avatarIcon, avatarUploadLimit, botAvatarIcons, type BotAvatarIcon } from "@/shared/contracts/bot-avatar";
+import { message, post, request } from "./api";
+import { BotAvatar, BotGrid, botAvatarSymbols, type BotCardData } from "./bot-cards";
 import { ConnectionsPanel, type Connection } from "./connections";
 import { SkillCards, SkillsManager } from "./skills";
 
 export type OwnBot = BotCardData & {
   kind: "private" | "system"; published: boolean; enabled: boolean;
-  current: { description: string; soul: string; modelId: string | null };
+  current: { id: string; description: string; soul: string; modelId: string | null };
   skillIds: string[]; mcpIds: string[];
 };
 export type SharedBot = BotCardData & { modelId?: string | null };
@@ -27,17 +28,24 @@ export type BotSettings = {
   demo: boolean; mcp: Connection[];
 };
 
+const avatarLabels: Record<BotAvatarIcon, string> = { bot: "机器人", sparkles: "星光", compass: "指南针", book: "书本", leaf: "叶子", rocket: "火箭" };
+
 function BotEditor({ bot, settings, admin, busy, setBusy, onClose, onSaved }: {
   bot?: OwnBot; settings: BotSettings; admin: boolean; busy: boolean; setBusy: (value: boolean) => void;
   onClose: () => void; onSaved: () => Promise<void>;
 }) {
   const [kind, setKind] = useState(bot?.kind ?? "private");
   const [error, setError] = useState("");
+  const [icon, setIcon] = useState<BotAvatarIcon | undefined>(() => avatarIcon(bot?.avatarUrl) ?? (bot?.avatarUrl ? undefined : "bot"));
+  const [avatar, setAvatar] = useState<{ file: File; url: string }>();
+  const upload = useRef<HTMLInputElement>(null);
+  const avatarPreview = avatar?.url;
+  useEffect(() => () => { if (avatarPreview) URL.revokeObjectURL(avatarPreview); }, [avatarPreview]);
   const choices = settings.skills.filter(skill => kind === "private" || skill.kind === "platform");
   const connections = settings.mcp.filter(row => row.enabled && row.scope === kind);
   return <>
     <DialogHeader><DialogTitle>{bot ? "编辑 Bot" : "创建 Bot"}</DialogTitle>
-      <DialogDescription>{bot ? bot.name : "设置名称、模型和 Bot 要完成的工作。"}</DialogDescription></DialogHeader>
+      <DialogDescription>{bot?.name ?? "选择头像和模型，可在 SOUL.md 中写下长期指令。"}</DialogDescription></DialogHeader>
     <form id="bot-form" className="grid min-w-0 gap-4" onSubmit={async event => {
       event.preventDefault();
       if (busy) return;
@@ -45,11 +53,18 @@ function BotEditor({ bot, settings, admin, busy, setBusy, onClose, onSaved }: {
       setBusy(true);
       setError("");
       try {
-        await post("/api/bots", {
-          id: bot?.id, name: data.get("name"), kind, description: data.get("description"), soul: data.get("soul"),
-          modelId: data.get("modelId") || null, avatarUrl: data.get("avatarUrl") || null,
+        const fields = {
+          id: bot?.id, versionId: bot?.current.id, name: data.get("name"), kind,
+          description: data.get("description") ?? undefined, soul: data.get("soul"),
+          modelId: data.get("modelId") || null, avatarIcon: avatar ? undefined : icon,
           published: data.has("published"), enabled: data.has("enabled"), skillIds: data.getAll("skill"), mcpIds: data.getAll("mcp"),
-        });
+        };
+        if (avatar) {
+          const body = new FormData();
+          body.set("bot", JSON.stringify(fields));
+          body.set("avatar", avatar.file);
+          await request("/api/bots", { method: "POST", body });
+        } else await post("/api/bots", fields);
         await onSaved();
       } catch (error) { setError(message(error)); }
       finally { setBusy(false); }
@@ -64,8 +79,33 @@ function BotEditor({ bot, settings, admin, busy, setBusy, onClose, onSaved }: {
             {settings.models.map(model => <option key={model.id} value={model.id}>{model.name} · {model.provider}</option>)}
           </NativeSelect></Label>
         </div>
-        <Label className="field">说明<Textarea name="description" rows={3} maxLength={8000} defaultValue={bot?.current.description}
-          placeholder="描述这个 Bot 能帮什么忙" /></Label>
+        <fieldset className="min-w-0">
+          <legend className="pb-2 text-sm font-medium">头像</legend>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <BotAvatar name={bot?.name ?? "头像预览"} url={icon ? "bot-icon:" + icon : bot?.avatarUrl} preview={avatarPreview} />
+            <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label="内置头像">
+              {botAvatarIcons.map(item => {
+                const Icon = botAvatarSymbols[item];
+                return <Button key={item} type="button" variant={icon === item && !avatar ? "secondary" : "ghost"}
+                  size="icon" className="size-10 max-md:size-11" title={avatarLabels[item]} aria-label={avatarLabels[item]} aria-pressed={icon === item && !avatar}
+                  onClick={() => { setIcon(item); setAvatar(undefined); setError(""); }}><Icon /></Button>;
+              })}
+            </div>
+            <Input ref={upload} hidden aria-label="选择头像图片" type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
+              onChange={event => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (!file) return;
+                if (!file.size || file.size > avatarUploadLimit) { setError("头像须在 1 MB 以内。"); return; }
+                setAvatar({ file, url: URL.createObjectURL(file) });
+                setError("");
+              }} />
+            <Button type="button" variant="outline" className="max-md:min-h-11" onClick={() => upload.current?.click()}><UploadIcon />上传图片</Button>
+            {avatar && <span className="min-w-0 truncate text-xs text-muted-foreground" title={avatar.file.name}>{avatar.file.name}</span>}
+          </div>
+        </fieldset>
+        <Label className="field">SOUL.md<Textarea name="soul" rows={6} maxLength={8000} defaultValue={bot?.current.soul}
+          placeholder="写下 Bot 在不同对话中应遵循的长期指令" /></Label>
         {admin && !bot && <Label className="field">类型<NativeSelect value={kind} onChange={event => setKind(event.target.value === "system" ? "system" : "private")}>
           <option value="private">私有 Bot</option><option value="system">系统 Bot</option>
         </NativeSelect></Label>}
@@ -79,13 +119,10 @@ function BotEditor({ bot, settings, admin, busy, setBusy, onClose, onSaved }: {
         {connections.length > 0 && <fieldset className="check-group"><legend>MCP 连接</legend>{connections.map(row =>
           <Label className="check" key={row.id}><Checkbox name="mcp" value={row.id} defaultChecked={bot?.mcpIds.includes(row.id)} />{row.name}</Label>)}
         </fieldset>}
-        <details className="rounded-md border px-3 py-2">
-          <summary className="min-h-8 cursor-pointer content-center text-sm font-medium">头像与语气</summary>
-          <div className="mt-3 grid gap-3">
-            <Label className="field">头像 HTTPS 地址<Input name="avatarUrl" type="url" defaultValue={bot?.avatarUrl ?? ""} placeholder="https://" /></Label>
-            <Label className="field">语气<Textarea name="soul" rows={2} maxLength={8000} defaultValue={bot?.current.soul} /></Label>
-          </div>
-        </details>
+        {bot && <details className="rounded-md border px-3 py-2">
+          <summary className="min-h-8 cursor-pointer content-center text-sm font-medium">Bot 说明</summary>
+          <Label className="field mt-3">说明<Textarea name="description" rows={3} maxLength={8000} defaultValue={bot.current.description} /></Label>
+        </details>}
       </fieldset>
       {error && <p role="alert" className="error">{error}</p>}
       <DialogFooter>

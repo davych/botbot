@@ -9,14 +9,44 @@ import { botInput } from "@/shared/contracts/config";
 import { bindBotConnections, connectionList } from "../mcp/config";
 import { listSkills, resolveSkillBindings } from "./skills";
 
-export async function saveBot(who: Actor, input: z.infer<typeof botInput>) {
+export function canManageBot(who: Pick<Actor, "id" | "role">, bot: Pick<typeof bots.$inferSelect, "kind" | "ownerId">) {
+  return bot.kind === "private" ? bot.ownerId === who.id : who.role === "admin";
+}
+
+export async function lockBot(tx: Transaction, id: string) {
+  const [bot] = await tx.select().from(bots).where(eq(bots.id, id)).for("no key update");
+  return bot;
+}
+
+export async function saveBotSoul(tx: Transaction, who: Pick<Actor, "id" | "role">,
+  bot: typeof bots.$inferSelect, current: typeof botVersions.$inferSelect, soul: string, action: string) {
+  if (!canManageBot(who, bot)) throw new HttpError(404, "找不到可管理的 Bot。");
+  if (current.soul === soul) return { versionId: current.id };
+  const [version] = await tx.insert(botVersions).values({
+    botId: bot.id, description: current.description, modelId: current.modelId, soul, version: current.version + 1,
+  }).returning({ id: botVersions.id });
+  const [skills, tools, connections] = await Promise.all([
+    tx.select({ skillId: botSkills.skillId, trackLatest: botSkills.trackLatest }).from(botSkills).where(eq(botSkills.botVersionId, current.id)),
+    tx.select({ toolId: botTools.toolId }).from(botTools).where(eq(botTools.botVersionId, current.id)),
+    tx.select({ connectionId: botMcp.connectionId }).from(botMcp).where(eq(botMcp.botVersionId, current.id)),
+  ]);
+  if (skills.length) await tx.insert(botSkills).values(skills.map(row => ({ ...row, botVersionId: version.id })));
+  if (tools.length) await tx.insert(botTools).values(tools.map(row => ({ ...row, botVersionId: version.id })));
+  if (connections.length) await tx.insert(botMcp).values(connections.map(row => ({ ...row, botVersionId: version.id })));
+  await tx.update(bots).set({ currentId: version.id }).where(eq(bots.id, bot.id));
+  await tx.insert(auditEvents).values({ actorId: who.id, action, subjectId: bot.id });
+  return { versionId: version.id };
+}
+
+export async function saveBot(who: Actor, input: z.infer<typeof botInput>, uploadedAvatar?: string) {
   if (input.kind === "system") requireAdmin(who);
   if (!input.modelId && process.env.BOTBOT_DEMO !== "true") throw new HttpError(400, "请选择已启用的模型。");
   return db.transaction(async tx => {
-    const [prior] = input.id ? await tx.select().from(bots).where(eq(bots.id, input.id)).for("update") : [];
-    if (input.id && (!prior || prior.kind !== input.kind || (prior.kind === "private" && prior.ownerId !== who.id))) {
+    const prior = input.id ? await lockBot(tx, input.id) : undefined;
+    if (input.id && (!prior || prior.kind !== input.kind || !canManageBot(who, prior))) {
       throw new HttpError(404, "找不到可管理的 Bot。");
     }
+    if (prior && input.versionId && prior.currentId !== input.versionId) throw new HttpError(409, "Bot 已更新，请重新打开编辑器后保存。");
     const savedTools = prior?.currentId && input.tools === undefined
       ? await tx.select({ id: botTools.toolId }).from(botTools).where(eq(botTools.botVersionId, prior.currentId)) : [];
     const toolIds = [...new Set(input.tools ?? savedTools.map(row => row.id))];
@@ -33,7 +63,7 @@ export async function saveBot(who: Actor, input: z.infer<typeof botInput>) {
       throw new HttpError(404, "找不到工具。");
     }
     const props = { name: input.name, enabled: input.enabled, published: input.kind === "system" && input.published,
-      avatarUrl: input.avatarUrl };
+      avatarUrl: uploadedAvatar ?? (input.avatarIcon ? "bot-icon:" + input.avatarIcon : input.avatarUrl) };
     const [bot] = prior
       ? await tx.update(bots).set(props).where(eq(bots.id, prior.id)).returning()
       : await tx.insert(bots).values({ ...props, ownerId: who.id, kind: input.kind }).returning();

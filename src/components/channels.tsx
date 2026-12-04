@@ -12,7 +12,7 @@ import { BotAvatar, BotGrid, type BotCardData } from "./bot-cards";
 import { ConfirmDialog } from "./confirm-dialog";
 import { ConnectionsPanel } from "./connections";
 
-export type Channel = { id: string; threadId: string; name: string; description: string; ownerId: string };
+export type Channel = { id: string; threadId: string; name: string; description: string; ownerId: string; unread?: boolean };
 export type Invite = { id: string; channelId: string; name: string; from: string };
 export type ChannelBot = BotCardData & { kind: "private" | "system"; modelId?: string | null };
 export type BindableBot = BotCardData;

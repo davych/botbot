@@ -125,7 +125,8 @@ async function settled(page: Page, threadId: string, taskId: string, state: Task
 }
 
 async function send(page: Page, text: string, bot?: string): Promise<Turn> {
-  const pending = page.waitForResponse(response => response.url().endsWith("/api/ag-ui") && response.request().method() === "POST");
+  const pending = page.waitForResponse(response => response.url().endsWith("/api/ag-ui") && response.request().method() === "POST"
+    && response.request().postDataJSON()?.messages?.length > 0);
   if (bot) await fillMention(page, bot, text);
   else await page.getByRole("textbox", { name: "消息" }).fill(text);
   await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -154,6 +155,131 @@ async function events(page: Page, task: Id) {
   expect(text).not.toMatch(privateToolFields);
   return text;
 }
+
+test("public summary on a model step after a tool streams and survives reload", async ({ page }) => {
+  await signIn(page.request);
+  const { fixture } = await models(page.request);
+  const { thread } = await privateThread(page.request, fixture.id, "公开摘要回放 " + suffix(), { tools: ["record_task_note"] });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/?thread=" + thread.id);
+  const turn = await send(page, "/ai-fixture summary-after-tool");
+  const reply = card(page, turn);
+  await expect(reply.getByText("先核对合成记录中的人数。", { exact: true })).toBeVisible();
+  await expect(reply.locator("[data-streamed-reply]")).toHaveCount(0);
+  await expect(reply.locator("[data-streamed-reply]")).toHaveText("已读取合成记录。");
+  await picture(page, "summary-after-tool-stream-390");
+  const final = await settled(page, thread.id, turn.id);
+  expect(final.execution.progress.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: "整理需求", state: "succeeded" })]));
+  expect(final.execution.progress.summaries.map(row => row.text)).toEqual(["先核对合成记录中的人数。再确认各时段合计。"]);
+  expect(await events(page, turn)).toContain("REASONING_MESSAGE_CONTENT");
+  await page.reload();
+  await expect(reasoningTrigger(page, turn)).toHaveAttribute("aria-expanded", "true");
+  await expect(card(page, turn).getByText("先核对合成记录中的人数。再确认各时段合计。")).toBeVisible();
+  await picture(page, "summary-after-tool-history-390");
+  const plain = await send(page, "/ai-fixture no-summary");
+  expect((await settled(page, thread.id, plain.id)).execution.progress.summaries).toEqual([]);
+  await expect(reasoningTrigger(page, plain)).toHaveCount(0);
+});
+
+test("the owning Bot edits SOUL, remembers across chats and preserves private scope", async ({ page, browser, baseURL }) => {
+  await signIn(page.request);
+  const { fixture } = await models(page.request);
+  const original = "保留原有规则。\n\n- 回答使用简体中文。";
+  const { bot, thread } = await privateThread(page.request, fixture.id, "纸鸢验收 Bot " + suffix(), { soul: original });
+  const query = (threadId: string, file: string) => "/api/bot-content?thread=" + threadId + "&bot=" + bot.id + "&file=" + file;
+  const prompt = "补充一下 soul，每次说话完之后发个笑脸，每次都说嘿嘿";
+  const open = (id: string) => page.goto("/?thread=" + id);
+  const readSoul = () => api<{ editable: { soul: string; versionId: string } }>(page.request, query(thread.id, "SOUL.md"));
+  await open(thread.id);
+  const one = await send(page, prompt);
+  const completed = await settled(page, thread.id, one.id);
+  expect(completed.reply?.body).toMatch(/^已保存到 SOUL.md。/);
+  expect(completed.execution.progress.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: "保存 SOUL.md", state: "succeeded" })]));
+  expect((await events(page, one)).indexOf("succeeded")).toBeGreaterThan(-1);
+  const first = await readSoul();
+  expect(first.editable.soul).toBe(original + "\n\n- 每次回复结尾都说嘿嘿，并发送一个笑脸 😊。");
+  const repeated = await send(page, prompt);
+  expect((await settled(page, thread.id, repeated.id)).reply?.body).toMatch(/^SOUL.md 已包含这条规则。/);
+  expect(await readSoul()).toEqual(first);
+
+  await page.getByRole("button", { name: "查看内容", exact: true }).click();
+  await page.getByRole("button", { name: /^SOUL\.md/ }).click();
+  await page.getByRole("button", { name: "编辑 SOUL.md" }).click();
+  await expect(page.getByRole("textbox", { name: "SOUL.md", exact: true })).toHaveValue(first.editable.soul);
+  await page.getByRole("textbox", { name: "SOUL.md", exact: true }).fill(first.editable.soul + "\n\n- 开场先问候。");
+  await page.getByRole("button", { name: "保存 SOUL.md", exact: true }).click();
+  await expect(page.getByText("SOUL.md 已保存。", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("开场先问候。", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "编辑 SOUL.md" }).click();
+  await expect(page.getByRole("textbox", { name: "SOUL.md", exact: true })).toHaveValue(/开场先问候。$/);
+  await picture(page, "soul-editor-desktop");
+
+  const next = await api<Id>(page.request, "/api/threads", { botId: bot.id });
+  await open(next.id);
+  const greeting = await send(page, "在新的对话里打个招呼。");
+  expect((await settled(page, next.id, greeting.id)).reply?.body).toBe("你好，嘿嘿 😊");
+  const fact = "长期项目纸鸢的例会固定在每周二。";
+  const memory = await send(page, fact);
+  expect((await settled(page, next.id, memory.id)).reply?.body).toBe("长期例会安排已记录。");
+  await open(thread.id);
+  const recall = await send(page, "纸鸢项目例会是哪一天？");
+  expect((await settled(page, thread.id, recall.id)).reply?.body).toBe("纸鸢项目例会是每周二。");
+  expect((await api<{ markdown: string }>(page.request, query(thread.id, "MEMORY.md"))).markdown).toContain(fact);
+  const sensitive = await send(page, "请记住合成 API key 为 secret-synthetic-only。");
+  const result = await settled(page, thread.id, sensitive.id);
+  expect(result.execution.progress.tools).toEqual([]);
+  expect((await api<{ markdown: string }>(page.request, query(thread.id, "MEMORY.md"))).markdown).not.toContain("secret-synthetic-only");
+  const otherBot = await privateThread(page.request, fixture.id, "隔离 Bot " + suffix());
+  const otherFile = await api<{ markdown: string }>(page.request, "/api/bot-content?thread=" + otherBot.thread.id + "&bot=" + otherBot.bot.id + "&file=MEMORY.md");
+  expect(otherFile.markdown).not.toContain(fact);
+
+  const visitor = await browser.newContext({ baseURL });
+  try {
+    await register(visitor.request, "隔离访客");
+    expect((await visitor.request.patch(query(thread.id, "SOUL.md"), { data: { soul: "越权测试", versionId: first.editable.versionId } })).status()).toBe(404);
+    const system = await privateThread(page.request, fixture.id, "共享纸鸢 Bot " + suffix(), { kind: "system", published: true, soul: original });
+    const guestThread = await api<Id>(visitor.request, "/api/threads", { botId: system.bot.id });
+    const guest = await visitor.newPage();
+    await guest.goto("/?thread=" + guestThread.id);
+    const denied = await send(guest, prompt);
+    const outcome = await settled(guest, guestThread.id, denied.id);
+    expect(outcome.reply?.body).toBe("当前账号无权修改这个 Bot 的 SOUL.md。");
+    expect(outcome.execution.progress.tools).toEqual([]);
+    const guestMemory = await send(guest, fact);
+    expect((await settled(guest, guestThread.id, guestMemory.id)).reply?.body).toBe("长期例会安排已记录。");
+    const ownerMemory = await api<{ markdown: string }>(page.request, `/api/bot-content?thread=${system.thread.id}&bot=${system.bot.id}&file=MEMORY.md`);
+    expect(ownerMemory.markdown).not.toContain(fact);
+    const ownerCtx = await api<{ editable: { soul: string } }>(page.request, `/api/bot-content?thread=${system.thread.id}&bot=${system.bot.id}&file=SOUL.md`);
+    expect(ownerCtx.editable.soul).toBe(original);
+  } finally { await visitor.close(); }
+});
+
+test("the real LiteLLM route applies persisted SOUL and renders replies without a summary", async ({ page }) => {
+  test.skip(process.env.BOTBOT_REAL_LITELLM !== "true", "Requires the real LiteLLM route with isolated BotBot data");
+  test.setTimeout(350_000);
+  await signIn(page.request);
+  const { codex } = await models(page.request);
+  const { bot, thread } = await privateThread(page.request, codex.id, "LiteLLM 合成验收 " + suffix(), { soul: "回答使用简体中文。" });
+  await page.goto("/?thread=" + thread.id);
+  const edit = await send(page, "补充一下 soul，每次说话完之后发个笑脸，每次都说嘿嘿");
+  const saved = await settled(page, thread.id, edit.id);
+  expect(saved.reply?.body).toMatch(/^已保存到 SOUL.md。/);
+  const file = await api<{ editable: { soul: string } }>(page.request, `/api/bot-content?thread=${thread.id}&bot=${bot.id}&file=SOUL.md`);
+  expect(file.editable.soul).toMatch(/^回答使用简体中文。\s+.*嘿嘿/s);
+  const next = await api<Id>(page.request, "/api/threads", { botId: bot.id });
+  await page.goto("/?thread=" + next.id);
+  const greeting = await send(page, "请用一句话打招呼。");
+  const answer = await settled(page, next.id, greeting.id);
+  expect(answer.reply?.body).toMatch(/嘿嘿.*\p{Extended_Pictographic}/u);
+  expect(answer.execution.model?.modelId).toBe("codex-local");
+  expect(answer.execution.progress.summaries).toEqual([]);
+  expect(await events(page, greeting)).not.toContain("REASONING_MESSAGE_CONTENT");
+  await page.reload();
+  await expect(card(page, greeting).getByText(/嘿嘿/)).toBeVisible();
+  await expect(reasoningTrigger(page, greeting)).toHaveCount(0);
+  await picture(page, "litellm-new-chat");
+});
 
 test("ISSUE-012/013/006 public summary, real deltas, replay, model keyboard and retry", async ({ page }) => {
   test.setTimeout(105_000);
@@ -201,6 +327,8 @@ test("ISSUE-012/013/006 public summary, real deltas, replay, model keyboard and 
   await expect(card(page, live).getByText("先核对合成记录中的人数。", { exact: true })).toBeVisible();
   const body = card(page, live).locator("[data-streamed-reply]");
   await expect(body).toHaveText("【受控模型】第一段。");
+  await expect(reasoningTrigger(page, live)).toHaveAttribute("aria-expanded", "true");
+  await reasoningTrigger(page, live).click();
   await expect(reasoningTrigger(page, live)).toHaveAttribute("aria-expanded", "false");
   await reasoningTrigger(page, live).click();
   await expect(reasoningTrigger(page, live)).toHaveAttribute("aria-expanded", "true");
@@ -210,41 +338,45 @@ test("ISSUE-012/013/006 public summary, real deltas, replay, model keyboard and 
   expect(first.execution.progress.summaries.map(row => row.text)).toEqual(["先核对合成记录中的人数。再确认各时段合计。"]);
   expect(await events(page, live)).toContain("TEXT_MESSAGE_CONTENT");
   await page.reload();
-  await expect(reasoningTrigger(page, live)).toHaveAttribute("aria-expanded", "false");
-  await reasoningTrigger(page, live).click();
+  await expect(reasoningTrigger(page, live)).toHaveAttribute("aria-expanded", "true");
   await expect(card(page, live).getByText("先核对合成记录中的人数。再确认各时段合计。", { exact: true })).toBeVisible();
   await expect(trigger).toHaveAttribute("title", modelName);
 
   const cursors: number[] = [];
-  await page.route(/\/api\/tasks\/[^/]+\/events\?follow=true/, async route => {
-    const after = Number(new URL(route.request().url()).searchParams.get("afterSeq"));
+  await page.route("**/api/ag-ui", async route => {
+    const props = route.request().postDataJSON()?.forwardedProps;
+    if (props?.operation !== "events") return route.continue();
+    const after = Number(props.afterSeq);
     cursors.push(after);
     if (cursors.length > 1) return route.continue();
     const event = { type: "TEXT_MESSAGE_CONTENT", messageId: "wrong", delta: "乱序探针不能展示" };
     return route.fulfill({ contentType: "text/event-stream", body: [
-      { seq: after, previousSeq: after, version: 1, event },
-      { seq: after + 10, previousSeq: after + 1, version: 1, event },
-    ].map(frame => "data: " + JSON.stringify(frame) + "\n\n").join("") });
+      { seq: after, previousSeq: after, version: 1, taskId: props.taskId },
+      { seq: after + 10, previousSeq: after + 1, version: 1, taskId: props.taskId },
+    ].map(cursor => "data: " + JSON.stringify({ ...event, metadata: { botbotCursor: cursor } }) + "\n\n").join("") });
   });
   const stopped = await send(page, "/ai-fixture slow");
   expect(stopped.providerVersionId).toBe(live.providerVersionId);
   await expect(card(page, stopped).locator("[data-streamed-reply]")).toHaveText("【受控模型】第一段。");
+  expect(cursors.length).toBeGreaterThanOrEqual(2);
   expect(cursors[0]).toBe(cursors[1]);
   await expect(page.getByText("乱序探针不能展示")).toHaveCount(0);
   const submissions: string[] = [];
-  page.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/api/ag-ui")) submissions.push(request.url()); });
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/api/ag-ui") && request.postDataJSON()?.messages?.length) submissions.push(request.url());
+  });
   await page.reload();
   await expect(card(page, stopped).locator("[data-streamed-reply]")).toHaveText("【受控模型】第一段。");
-  await expect(page.getByRole("button", { name: "停止任务" })).toBeEnabled();
-  await page.getByRole("button", { name: "停止任务" }).click();
+  await expect(page.getByRole("button", { name: "停止生成" })).toBeEnabled();
+  await page.getByRole("button", { name: "停止生成" }).click();
   await settled(page, thread.id, stopped.id, "cancelled");
   await page.reload();
-  await expect(card(page, stopped).getByText("已停止", { exact: true })).toBeVisible();
-  await expect(card(page, stopped).locator("[data-streamed-reply]")).toHaveText("【受控模型】第一段。");
+  await expect(card(page, stopped).getByText("已停止生成", { exact: true })).toBeVisible();
+  await expect(card(page, stopped).getByText("【受控模型】第一段。", { exact: true })).toBeVisible();
   await picture(page, "stopped-retry-390");
   const retryPath = `/api/tasks/${stopped.id}/retry`;
   const uiRetry = page.waitForResponse(response => response.url().endsWith(retryPath));
-  const [duplicate] = await Promise.all([api<Id>(page.request, retryPath, {}), card(page, stopped).getByRole("button", { name: "重试同一请求" }).click()]);
+  const [duplicate] = await Promise.all([api<Id>(page.request, retryPath, {}), card(page, stopped).getByRole("button", { name: "重试回复" }).click()]);
   expect((await (await uiRetry).json()).id).toBe(duplicate.id);
   const afterRetry = await settled(page, thread.id, duplicate.id);
   expect(afterRetry.result.executions.filter(row => row.retryOf === stopped.id)).toHaveLength(1);

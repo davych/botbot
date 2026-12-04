@@ -22,9 +22,10 @@ function ThreadRow({ row, onEdit }: {
   return <ThreadListItemPrimitive.Root data-thread-id={row.id}
     className="rail-thread group flex min-w-0 items-center gap-0.5 rounded-md">
     <ThreadListItemPrimitive.Trigger aria-label={row.name} title={row.name}
+      aria-describedby={row.unread ? "unread-" + row.id : undefined}
       className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring max-md:min-h-11">
       <span className="truncate text-sm"><ThreadListItemPrimitive.Title fallback="新对话" /></span>
-      {row.unread && <span className="size-1.5 shrink-0 rounded-full bg-current"><span className="sr-only">未读</span></span>}
+      {row.unread && <span className="size-1.5 shrink-0 rounded-full bg-current" data-unread><span id={"unread-" + row.id} className="sr-only">未读</span></span>}
     </ThreadListItemPrimitive.Trigger>
     {row.canManage && <ThreadListItemMorePrimitive.Root sharedFocusGroup>
       <ThreadListItemMorePrimitive.Trigger asChild>

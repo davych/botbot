@@ -2,11 +2,13 @@
 
 import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { ChevronRightIcon, DownloadIcon, FileTextIcon, FolderOpenIcon } from "lucide-react";
+import { ChevronRightIcon, DownloadIcon, FileTextIcon, FolderOpenIcon, PencilIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Markdown } from "@/components/markdown";
 import type { Publication } from "@/shared/contracts/artifacts";
 import { botFiles, type BotContent, type BotDocument, type BotFile } from "@/shared/contracts/bot-content";
@@ -18,7 +20,7 @@ import { ArtifactPane } from "./pane";
 import { Preview } from "./preview";
 
 const roleLabels = { private: "私人会话", owner: "频道创建者", member: "频道成员" };
-const fileLabels = { "MEMORY.md": "交付记录", "SOUL.md": "Bot 人格与场景" };
+const fileLabels = { "MEMORY.md": "记忆与交付记录", "SOUL.md": "Bot 人格与场景" };
 const entry = "botbotContentEntry";
 type Selection = { botId: string; file?: string; version?: string };
 
@@ -133,6 +135,11 @@ function ContentDocuments({ docked, file, endpoint, view, refreshKey }: {
   const [result, setResult] = useState<BotContent | BotDocument>();
   const [failure, setFailure] = useState("");
   const [retry, setRetry] = useState(0);
+  const [edit, setEdit] = useState<BotDocument["editable"]>();
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [editError, setEditError] = useState("");
+  const editButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     void request<BotContent | BotDocument>(endpoint, { signal: controller.signal })
@@ -144,16 +151,49 @@ function ContentDocuments({ docked, file, endpoint, view, refreshKey }: {
   const subtitle = result && [result.botName, result.context, result.role === "private" ? undefined : roleLabels[result.role]].filter(Boolean).join(" · ");
   return <ArtifactPane docked={docked} title={file ?? "内容"} subtitle={subtitle} closeLabel="关闭内容" onClose={view.close}
     onBack={file ? () => view.select() : undefined} bodyLabel={file ? "文档预览" : "内容列表"}
-    action={file && result && <Button asChild size="sm" variant="outline" className="max-md:min-h-11">
-      <a href={endpoint + "&download=1"} download={file}><DownloadIcon />下载<span className="sr-only"> {file}</span></a>
-    </Button>}>
+    action={file && result && <>
+      {"editable" in result && result.editable && <Button ref={editButton} size="sm" variant="ghost" type="button"
+        className="max-md:min-h-11" disabled={Boolean(edit)} onClick={() => {
+          setEdit(result.editable); setSaved(false); setEditError("");
+        }}><PencilIcon />编辑<span className="sr-only"> SOUL.md</span></Button>}
+      <Button asChild size="sm" variant="outline" className="max-md:min-h-11">
+        <a href={endpoint + "&download=1"} download={file}><DownloadIcon />下载<span className="sr-only"> {file}</span></a>
+      </Button>
+    </>}>
     {failure && <Alert variant="destructive" className="m-4 w-auto"><AlertDescription>{failure}
       <Button type="button" variant="link" onClick={() => { setFailure(""); setRetry(value => value + 1); }}>重试</Button>
     </AlertDescription></Alert>}
     {!result && !failure && <div role="status" aria-label="正在读取内容" className="grid gap-3 p-5">
       <Skeleton className="h-10 w-full" /><Skeleton className="h-10 w-3/4" />
     </div>}
-    {result && "markdown" in result && <article className="artifact-document mx-auto max-w-[70ch] px-5 py-5 text-sm leading-relaxed wrap-anywhere">
+    {saved && <p role="status" className="px-5 pt-4 text-sm">SOUL.md 已保存。</p>}
+    {edit && <form className="mx-auto grid max-w-[70ch] gap-3 p-5" onSubmit={async event => {
+      event.preventDefault();
+      if (saving) return;
+      const soul = new FormData(event.currentTarget).get("soul");
+      setSaving(true);
+      setEditError("");
+      try {
+        await request(endpoint, { method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ soul, versionId: edit.versionId }) });
+        setEdit(undefined);
+        setSaved(true);
+        setRetry(value => value + 1);
+        requestAnimationFrame(() => editButton.current?.focus({ preventScroll: true }));
+      } catch (error) { setEditError(message(error)); }
+      finally { setSaving(false); }
+    }}>
+      <Label className="field">SOUL.md<Textarea name="soul" autoFocus rows={10} disabled={saving} maxLength={8000} defaultValue={edit.soul} /></Label>
+      {editError && <p role="alert" className="error">{editError}</p>}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" type="button" disabled={saving} className="max-md:min-h-11" onClick={() => {
+          setEdit(undefined);
+          requestAnimationFrame(() => editButton.current?.focus({ preventScroll: true }));
+        }}>取消</Button>
+        <Button type="submit" className="max-md:min-h-11" disabled={saving}>{saving ? "保存中…" : "保存 SOUL.md"}</Button>
+      </div>
+    </form>}
+    {!edit && result && "markdown" in result && <article className="artifact-document mx-auto max-w-[70ch] px-5 py-5 text-sm leading-relaxed wrap-anywhere">
       <Markdown text={result.markdown.replace(/^# [^\n]+\n\n/, "")} document />
     </article>}
     {result && "artifacts" in result && <div className="grid gap-5 p-4 sm:p-5">

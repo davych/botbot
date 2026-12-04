@@ -96,11 +96,11 @@ test("channel writes require approval and use only channel credentials and conte
     await boss.cancel(queueName, privateTask.jobId ?? (await db.query.tasks.findFirst({ where: eq(tasks.id, privateTask.id) }))!.jobId!);
     const context = await buildContext({ ...privateTask, runId: randomUUID() }, 32000, 4096, 0);
     expect(context.system).toContain("私人会话");
-    expect(context.system).not.toContain(previousMemory);
+    expect(context.system).toContain(previousMemory);
     expect((await db.query.userBotMemories.findFirst({ where: eq(userBotMemories.id, oldMemory.id) }))?.text).toBe(previousMemory);
-    expect(await botContent(owner.id, room.threadId, bot.id, false, "SOUL.md")).toMatchObject({ role: "owner" });
-    expect(await botContent(guest.id, room.threadId, bot.id, false, "SOUL.md")).toMatchObject({ role: "member" });
-    await expect(botContent(guest.id, privateChat.id, bot.id, true, "MEMORY.md")).rejects.toMatchObject({ status: 404 });
+    expect(await botContent(owner, room.threadId, bot.id, false, "SOUL.md")).toMatchObject({ role: "owner" });
+    expect(await botContent(guest, room.threadId, bot.id, false, "SOUL.md")).toMatchObject({ role: "member", editable: undefined });
+    await expect(botContent(guest, privateChat.id, bot.id, true, "MEMORY.md")).rejects.toMatchObject({ status: 404 });
     const prior = await db.insert(messages).values(Array.from({ length: 15 }, (_, index) => ({
       threadId: room.threadId, role: "user" as const, authorId: guest.id, authorName: guest.name,
       body: (index === 0 ? "必须保留 35%。待办：确认日期。" : "") + "\n" + "协作记录。".repeat(1200),

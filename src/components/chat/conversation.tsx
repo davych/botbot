@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import { ArrowLeftIcon, HashIcon, UsersIcon } from "lucide-react";
@@ -21,6 +20,7 @@ import { ReplyThread } from "./reply-thread";
 import { ReplyResize, useReplyWidth } from "./reply-resize";
 import type { ChatIdentity } from "./message-avatar";
 import { post } from "../api";
+import { WorkspaceLink } from "../workspace-navigation";
 
 export type ConversationSnapshot = {
   thread: { id: string; name: string; kind: "private" | "channel"; channelId?: string; botId?: string; archivedAt?: string | null;
@@ -119,8 +119,8 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
             <h1 ref={heading} tabIndex={-1} title={title}
               className="line-clamp-2 rounded-sm text-base leading-snug font-semibold wrap-anywhere focus-visible:outline-2 sm:text-lg md:truncate">{title}</h1>
             {caption && <p className="mt-0.5 truncate text-xs text-muted-foreground">{caption}</p>}
-            {channel && !main && thread.mainThreadId && <Link href={`/?thread=${thread.mainThreadId}`}
-              className="text-xs text-primary underline underline-offset-2">返回频道</Link>}
+            {channel && !main && thread.mainThreadId && <WorkspaceLink href={`/?thread=${thread.mainThreadId}`}
+              className="text-xs text-primary underline underline-offset-2">返回频道</WorkspaceLink>}
           </div>
         </div>
         {!replyId && <BotContentButton bots={candidates} preferred={mentions.length === 1 ? mentions[0].id : undefined} trigger={contentButton} view={content} />}
@@ -137,6 +137,7 @@ export function Conversation({ snapshot, actor, canManageChannel, bindable, mode
       </header>
       {notice}
       <Thread id={thread.id} {...history} variants={snapshot.variants} archived={Boolean(thread.archivedAt)}
+        readable={!replyContentDocked && (!replyId || docked) && (!content.selection || docked) && (!messageFocus || snapshot.focus === messageFocus)}
         focusMessage={snapshot.focus === messageFocus ? messageFocus : undefined} focusRequest={focusRequest} onViewLatest={onViewLatest}
         active={active} recent={recent} actor={actor} members={snapshot.members}
         botName={snapshot.botName ?? (channel ? title : "演示 Bot")} botId={thread.botId} botAvatarUrl={snapshot.chatBot?.avatarUrl} bots={bots} channel={channel}

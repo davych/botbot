@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { ModelChoice } from "@/shared/contracts/config";
 import type { Publication } from "@/shared/contracts/artifacts";
 import { findBotMentions } from "@/shared/contracts/channels";
+import { ApiError, request } from "../api";
 
 const mention = z.object({ id: z.uuid(), start: z.number().int().min(0).max(16_000), token: z.string().max(81) });
 export type DraftMention = z.infer<typeof mention>;
@@ -28,10 +29,43 @@ export function readChatCursor(actorId: string, threadId: string) {
   } catch { /* The browser can restrict storage. */ }
 }
 
-export function markChatRead(actorId: string, threadId: string, seq: number) {
-  if (seq <= (readChatCursor(actorId, threadId) ?? 0)) return;
-  try { localStorage.setItem(chatReadKey(actorId, threadId), String(seq)); }
-  catch { /* The browser can restrict storage. */ }
+export const threadReadEvent = "botbot:thread-read";
+
+export function useChatRead(actorId: string, threadId: string, seq: number) {
+  const confirmed = useRef<{ threadId: string; seq: number }>(null);
+  useEffect(() => {
+    if (!seq) return;
+    let stopped = false;
+    let sending = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    function observe() {
+      if (stopped || sending || document.hidden || !navigator.onLine ||
+        (confirmed.current?.threadId === threadId && confirmed.current.seq >= seq)) return;
+      sending = true;
+      void request("/api/threads/" + threadId, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "read", throughSeq: seq }), keepalive: true,
+      }).then(() => {
+        if (!stopped) confirmed.current = { threadId, seq };
+        if (seq > (readChatCursor(actorId, threadId) ?? 0)) {
+          try { localStorage.setItem(chatReadKey(actorId, threadId), String(seq)); }
+          catch { /* The server retains the read position. */ }
+        }
+        window.dispatchEvent(new CustomEvent(threadReadEvent, { detail: { actorId, threadId } }));
+      }).catch(error => {
+        if (!stopped && !(error instanceof ApiError && error.status < 500)) retry = setTimeout(observe, 3000);
+      }).finally(() => { sending = false; });
+    }
+    observe();
+    document.addEventListener("visibilitychange", observe);
+    window.addEventListener("online", observe);
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+      document.removeEventListener("visibilitychange", observe);
+      window.removeEventListener("online", observe);
+    };
+  }, [actorId, threadId, seq]);
 }
 
 export function submissionId() {

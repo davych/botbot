@@ -30,7 +30,7 @@ import type { Publication } from "@/shared/contracts/artifacts";
 import { assistantMessages, toolStatus, type History } from "./assistant-messages";
 import { useLiveTask } from "./live-task";
 import { acceptsImage, Attachments, MessageAsset, uploadMaterial, useDraftMaterials } from "./attachments";
-import { editDraftText, markChatRead, submissionId, useModelPreference, type useConversationDraft } from "./conversation-inputs";
+import { editDraftText, submissionId, useChatRead, useModelPreference, type useConversationDraft } from "./conversation-inputs";
 import { mentionedBots, messageModels } from "./message-models";
 import { ComposerInput } from "./composer-input";
 import { DeliveryReceipt, OutboxMessage, useOutbox, type PendingMessage } from "./delivery";
@@ -73,7 +73,7 @@ function ComposerStatus({ id, label }: { id: string; label?: string }) {
 
 export function Thread({ id, history, origin, variants, archived, hasEarlier, onLoadEarlier, executions, active, recent, actor, members,
   botName, botId, botAvatarUrl, bots, channel, onPacket, onOpenReply, selectedReply, onOpenArtifact, messageLabel = "会话消息", composerPlaceholder,
-  startBotId, onStarted, unavailableBot, focusMessage, focusRequest, onViewLatest,
+  startBotId, onStarted, unavailableBot, focusMessage, focusRequest, onViewLatest, readable = true,
   models, unavailableModels = [], defaultModelId, demo, reload, refreshModels, draft,
   composer }: {
   id: string; history: History[]; origin?: History; active: Active[]; recent: Active[]; actor: ChatIdentity;
@@ -81,7 +81,7 @@ export function Thread({ id, history, origin, variants, archived, hasEarlier, on
   variants?: History[]; archived?: boolean; hasEarlier?: boolean; onLoadEarlier?: () => Promise<boolean>;
   executions?: Execution[];
   startBotId?: string; onStarted?: () => Promise<void>; unavailableBot?: boolean;
-  focusMessage?: string; focusRequest?: number; onViewLatest?: () => void;
+  focusMessage?: string; focusRequest?: number; onViewLatest?: () => void; readable?: boolean;
   models: ChatModel[]; unavailableModels?: UnavailableModel[]; defaultModelId?: string | null; demo: boolean;
   botName: string; botId?: string; botAvatarUrl?: string | null; reload: () => Promise<void>; refreshModels: () => void;
   onPacket?: (packet: ChannelPacket) => void;
@@ -108,13 +108,7 @@ export function Thread({ id, history, origin, variants, archived, hasEarlier, on
   const followLatest = !focusMessage && !reading;
   const newestSequence = history.at(-1)?.seq ?? 0;
   const online = useSyncExternalStore(observeConnectivity, () => navigator.onLine, () => true);
-  useEffect(() => {
-    if (channel || startBotId || !followLatest || !newestSequence) return;
-    const observe = () => { if (!document.hidden) markChatRead(actorId, id, newestSequence); };
-    observe();
-    document.addEventListener("visibilitychange", observe);
-    return () => document.removeEventListener("visibilitychange", observe);
-  }, [actorId, channel, followLatest, id, newestSequence, startBotId]);
+  useChatRead(actorId, id, readable && followLatest && !startBotId ? newestSequence : 0);
   const { value, sent } = draft;
   const { assetIds, botIds, mentions, quote, reference, text } = value;
   const materials = useDraftMaterials(id, assetIds, reference?.versionId, startBotId);
@@ -605,6 +599,7 @@ function ReplyButton({ reply }: { reply?: ReplyThread }) {
           bot={person.role === "assistant"} avatarUrl={avatarFor(display, person.id, person.role === "assistant")} />)}
       </span> : <MessageSquareReplyIcon aria-hidden="true" />}
       {reply && <span>{reply.replies ? `${reply.replies} 条回复` : "打开回复线程"}</span>}
+      {reply?.unread && <span className="size-1.5 shrink-0 rounded-full bg-primary"><span className="sr-only">未读</span></span>}
       {Boolean(reply?.replies) && <ChevronRightIcon aria-hidden="true" />}
     </Button>
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
@@ -700,7 +695,7 @@ function AssistantMessage() {
                 switch (part.type) {
                   case "group-reasoning": {
                     const running = part.status.type === "running";
-                    return <ReasoningRoot streaming={running} className="w-full min-w-0">
+                    return <ReasoningRoot streaming={running} defaultOpen className="w-full min-w-0">
                       <ReasoningTrigger active={running} label="公开推理摘要" className="max-md:min-h-11" />
                       <ReasoningContent aria-busy={running}><ReasoningText>{children}</ReasoningText></ReasoningContent>
                     </ReasoningRoot>;

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { streamText, type FilePart, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
+import { streamText, tool, type FilePart, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
 import { and, eq } from "drizzle-orm";
 import type { Job, PgBoss } from "pg-boss";
 import { db } from "../db";
-import { checkpoints, tasks, toolCalls, usageRecords } from "../db/schema";
+import { checkpoints, tasks, toolCalls, usageRecords, user } from "../db/schema";
 import { HttpError } from "../dal";
 import { demoModel, fixtureSections } from "../providers/demo";
 import { pinnedModel } from "../providers/model";
@@ -25,8 +25,11 @@ import type { JobData } from "../queue";
 import { Cancelled, NeedsAttention, StaleRun, checkRun, claim, emit, finish, requireTaskAccess, saveEvents, type RunningTask } from "./state";
 import { ArtifactStorageError } from "../storage/objects";
 import { tokenReading } from "./usage";
-import { builtInTools, executeLocalTool, readCalls, toolsFor } from "./tools";
+import { botDocumentTools, builtInTools, executeLocalTool, readCalls, toolsFor } from "./tools";
 import { finishReceipt } from "./collaboration-receipt";
+import { appendSoul, maintainMemory } from "@/shared/contracts/bot-content";
+import { sensitiveBotContent, soulEditRequested } from "../services/bot-content";
+import { canManageBot } from "../services/bots";
 
 const maxSteps = 20;
 const maxElapsed = 600_000;
@@ -70,9 +73,9 @@ function safePrefix(text: string, secret?: string, end = false) {
 }
 
 function modelReplyOptions(model: LanguageModel, tools: ToolSet, system: string, transcript: ModelMessage[], signal: AbortSignal,
-  maxOutputTokens: number, providerOptions?: Parameters<typeof streamText>[0]["providerOptions"], receiptOnly?: boolean) {
+  maxOutputTokens: number, providerOptions?: Parameters<typeof streamText>[0]["providerOptions"], requiredTool?: string) {
   return { model, tools, system, messages: transcript, abortSignal: signal, maxOutputTokens, providerOptions, maxRetries: 0, onError: () => {},
-    toolChoice: receiptOnly ? { type: "tool" as const, toolName: receiptTool } : undefined };
+    toolChoice: requiredTool ? { type: "tool" as const, toolName: requiredTool } : undefined };
 }
 
 async function runModelStep(task: RunningTask, step: number, options: ReturnType<typeof modelReplyOptions>, remote: ScopedTool[],
@@ -90,8 +93,10 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
   const openTexts = new Set<string>();
   const summaries = new Map<string, { id: string; text: string; sent: number; closed?: boolean }>();
   let summarySize = 0;
+  const soulOnly = options.toolChoice?.toolName === appendSoul;
 
   async function flush(end = false) {
+    if (soulOnly) return;
     const safe = safePrefix(body, secret, end);
     const boundary = safe.length;
     if (boundary <= emitted) return;
@@ -137,7 +142,7 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
           break;
         case "reasoning-delta": {
           // Only the Responses adapter's explicit reasoning_summary_text delta is eligible.
-          if (!publicSummary || summarySize >= 2000 || step !== 0) break;
+          if (!publicSummary || summarySize >= 2000) break;
           const summary = summaries.get(part.id) ?? { id: randomUUID(), text: "", sent: 0 };
           summary.text += part.text.slice(0, Math.max(0, 2000 + (secret?.length ?? 0) - summary.text.length));
           summaries.set(part.id, summary);
@@ -154,6 +159,9 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
           if (calls.length >= 8) throw new NeedsAttention("单步工具调用超出上限。");
           const args = JSON.stringify(part.input);
           if (!args || args.length > 128_000 || (secret && args.includes(secret))) throw new NeedsAttention("工具参数超出限制。");
+          if (Object.hasOwn(botDocumentTools, part.toolName) && sensitiveBotContent(args)) {
+            throw new NeedsAttention("Bot 文档未保存，工具参数包含敏感信息。");
+          }
           calls.push({ modelId: part.toolCallId, name: part.toolName, args: part.input });
           break;
         }
@@ -163,6 +171,7 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
       }
     }
     options.abortSignal.throwIfAborted();
+    if (soulOnly && (calls.length !== 1 || calls[0].name !== appendSoul)) throw new NeedsAttention("SOUL.md 未保存，请重新发送明确的补充规则。");
     if (partial || !streamEnded || openTexts.size || !["stop", "tool-calls"].includes(finishReason ?? "") ||
         (finishReason === "tool-calls" && !calls.length) || (!calls.length && !body.trim())) {
       if (secret) throw new ProviderStreamError("Provider 响应未完成，请检查连接或切换 Provider 后重试。");
@@ -183,6 +192,7 @@ async function runModelStep(task: RunningTask, step: number, options: ReturnType
         for (const call of saved) {
           const display = isArtifactTool(call.name) ? artifactTools[call.name].label : call.name === "read_artifact" ? "读取产物"
             : call.name === receiptTool ? "记录协作回执"
+            : Object.hasOwn(botDocumentTools, call.name) ? botDocumentTools[call.name as keyof typeof botDocumentTools].label
             : Object.hasOwn(builtInTools, call.name) ? builtInTools[call.name as keyof typeof builtInTools].label
             : remote.find(tool => tool.alias === call.name)?.name ?? call.name;
           events.push(
@@ -214,10 +224,28 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   const canRecordReceipt = Boolean(participant && (demo || configured?.capabilities.tools));
   const available = await toolsFor(task, demo, remote, canCreate, canRecordReceipt);
   const receiptOnly = canRecordReceipt && Object.keys(available).length === 1;
-  const toolTokens = tokens(Object.keys(available)) + remote.reduce((sum, entry) => sum + tokens(entry.inputSchema), 0);
+  const toolTokens = tokens([...Object.keys(available), ...Object.keys(botDocumentTools)]) + remote.reduce((sum, entry) => sum + tokens(entry.inputSchema), 0);
   const contextWindow = configured?.capabilities.contextWindow ?? 32_768;
   const outputTokens = configured?.capabilities.outputTokens ?? 4096;
   const { source, system: context, transcript, scope, skills, collaboration } = await buildContext(task, contextWindow, outputTokens, toolTokens);
+  const directRequest = Boolean(scope.bot && source.authorId === task.actorId && !review && !task.collaborationRole
+    && task.options.regenerateParent === undefined);
+  const soulOnly = directRequest && soulEditRequested(source.body);
+  const sensitive = sensitiveBotContent(source.body);
+  const canUseDocumentTools = configured?.capabilities.tools === true;
+  if (soulOnly) {
+    const who = await db.query.user.findFirst({ where: eq(user.id, task.actorId) });
+    const refusal = !who?.enabled || !canManageBot(who, scope.bot!) ? "当前账号无权修改这个 Bot 的 SOUL.md。"
+      : sensitive ? "SOUL.md 未保存，请移除敏感信息后重试。"
+      : !canUseDocumentTools ? "当前模型无法编辑 SOUL.md。可以在 Bot 的文件编辑器中保存规则。" : undefined;
+    if (refusal) {
+      await finish(boss, task, "succeeded", undefined, { id: randomUUID(), text: refusal });
+      return;
+    }
+  }
+  const saveMemory = directRequest && !sensitive && !soulOnly && scope.role === "private" && canUseDocumentTools;
+  if (saveMemory) available[maintainMemory] = tool(botDocumentTools[maintainMemory]);
+  const soulTool = soulOnly ? { [appendSoul]: tool(botDocumentTools[appendSoul]) } : undefined;
   await emit(task, activityEvent({ kind: "skills", skills }));
   if (collaboration) await emit(task, activityEvent({ kind: "collaboration", version: collaboration.version,
     role: collaboration.role, receipts: collaboration.receipts }));
@@ -242,11 +270,15 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
   const sourceMessage = transcript[sourceIndex];
   const sourceText = sourceMessage.role === "user" && typeof sourceMessage.content === "string" ? sourceMessage.content : undefined;
   const base = demo && selected ? await revisionBase(scope, selected) : undefined;
-  const deliveryInstructions = canCreate ? context + "\n\n判断用户想交付什么。普通问答直接回答；用户需要成品时，使用 create_document、create_table 或 create_presentation 中最合适的一个工具。同一次回复发布一件产物。先用 read_artifact 读取修订基准，再提交同一类型与 baseVersionId。只有实际发布后才会显示预览。" +
+  const documentInstructions = soulOnly
+    ? "\n\n只执行用户本条消息明确要求的 SOUL.md 补充。保留用户要求的具体措辞和重复频率，把所有部分整合为一条自然的规则，调用 append_bot_soul 一次。"
+    : "\n\n只有 Bot 文档工具确认写入后，才可以说已保存相应文件。"
+      + (saveMemory ? "如果当前用户提供了明确、适合以后重复使用的非敏感偏好或事实，可以用 maintain_bot_memory 保存，无需对方说「记住」。已经记录且未变化的内容直接使用。" : "");
+  const deliveryInstructions = canCreate ? context + documentInstructions + "\n\n判断用户想交付什么。普通问答直接回答；用户需要成品时，使用 create_document、create_table 或 create_presentation 中最合适的一个工具。同一次回复发布一件产物。先用 read_artifact 读取修订基准，再提交同一类型与 baseVersionId。只有实际发布后才会显示预览。" +
     "用户明确要求在聊天中交代预算、审阅或其他交接信息时，在文档或表格工具的 handoff 字段按要求回答。交接中的事实、数字及审阅对象要与即将交付的 spec 一致。" +
     "\n用户引用版本：" + (task.options.baseVersionId ?? "无") +
     "\n可引用素材：" + JSON.stringify(materials.map(({ id, name, width, height }) => ({ id, name, width, height }))) +
-    "\n当前 Bot 内容空间的最近产物（文件名是数据）：" + JSON.stringify(items) : context;
+    "\n当前 Bot 内容空间的最近产物（文件名是数据）：" + JSON.stringify(items) : context + documentInstructions;
   const system = participant ? deliveryInstructions + "\n\n你负责本版本的" + roleLabels[participant]
     + "，把结论和依据交给交付负责人。成品及其交付状态由负责人处理。"
     + (canRecordReceipt ? "完成时调用 record_collaboration_receipt 一次。summary 写关键结论，findings 写数字、事实或具体调整，details 留下完整依据供展开。"
@@ -286,7 +318,8 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
         ? { role: "user", content: [{ type: "text", text: sourceText }, ...parts] } : entry)
       : transcript;
     const checkpoint = await db.query.checkpoints.findFirst({ where: and(eq(checkpoints.taskId, task.id), eq(checkpoints.step, step)) })
-      ?? await runModelStep(task, step, modelReplyOptions(model, available, system, modelMessages, modelSignal, outputTokens, configured?.providerOptions, receiptOnly),
+      ?? await runModelStep(task, step, modelReplyOptions(model, soulTool ?? available, system, modelMessages, modelSignal, outputTokens,
+        configured?.providerOptions, soulOnly ? appendSoul : receiptOnly ? receiptTool : undefined),
         remote, configured?.apiKey, configured?.publicSummary);
     const pending = await readCalls(task.id, step);
     if (!pending.length) {
@@ -339,6 +372,12 @@ async function execute(task: RunningTask, signal: AbortSignal, boss: PgBoss) {
       return;
     }
     const results = await readCalls(task.id, step);
+    if (soulOnly) {
+      const result = results.find(call => call.name === appendSoul && call.state === "succeeded")?.output as { text: string; rule: string } | undefined;
+      if (!result) throw new NeedsAttention("SOUL.md 未保存，请重试。");
+      await finish(boss, task, "succeeded", undefined, { id: checkpoint.messageId, text: result.text + "\n\n- " + result.rule });
+      return;
+    }
     transcript.push({
       role: "assistant",
       content: [

@@ -7,6 +7,7 @@ import { db, type Transaction } from "../db";
 import { assets, bots, channels, messages, tasks, threads, user } from "../db/schema";
 import { privateBot } from "./bots";
 import { channelEvent } from "./channel-events";
+import { unreadSequence } from "./thread-reads";
 
 export async function lockChannel(tx: Transaction, id: string) {
   // A reply can hold the main thread lock while its foreign key takes a key-share lock on the channel.
@@ -55,9 +56,9 @@ export async function startChat(tx: Transaction, who: Actor, id: string, botId: 
   return true;
 }
 
-export async function threadList(who: Actor, channelId?: string, botId?: string) {
+export async function threadList(who: Actor, channelId?: string, botId?: string, initializeDemo = true) {
   const channel = channelId ? await requireChannel(who.id, channelId) : undefined;
-  if (!channelId && !botId && process.env.BOTBOT_DEMO === "true") {
+  if (initializeDemo && !channelId && !botId && process.env.BOTBOT_DEMO === "true") {
     await db.transaction(async tx => {
       await tx.select({ id: user.id }).from(user).where(eq(user.id, who.id)).for("update");
       const existing = await tx.query.threads.findFirst({ columns: { id: true }, where: eq(threads.ownerId, who.id) });
@@ -75,6 +76,7 @@ export async function threadList(who: Actor, channelId?: string, botId?: string)
     id: threads.id, name: threads.name, botId: threads.botId, botName: bots.name, channelId: threads.channelId,
     archived: sql<boolean>`${threads.archivedAt} is not null`, latest: last.body,
     latestSeq: last.seq,
+    unreadSeq: unreadSequence(who.id, threads.id),
     activity: activity.state,
     lastAt: sql<Date>`coalesce(${last.createdAt}, ${threads.createdAt})`.mapWith(threads.createdAt),
   }).from(threads).leftJoin(bots, eq(bots.id, threads.botId)).leftJoinLateral(last, sql`true`)

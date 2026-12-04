@@ -11,6 +11,7 @@ export const threadAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("rename"), name: title }),
   z.object({ action: z.enum(["archive", "restore", "delete"]) }),
 ]);
+export const threadRead = z.object({ action: z.literal("read"), throughSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
 
 export const newChannel = z.object({
   name: title, description: z.string().trim().max(400).default(""),
@@ -30,7 +31,7 @@ export const openReplyInput = z.object({ messageId: z.uuid() });
 export type ThreadListRow = {
   id: string; name: string; botId: string | null; botName: string | null; channelId: string | null;
   archived: boolean; canManage: boolean; latest: string | null; lastAt: string;
-  latestSeq?: number | null; unread?: boolean;
+  latestSeq?: number | null; unreadSeq?: number | null; unread?: boolean;
   activity?: TaskState | null;
 };
 
@@ -73,4 +74,4 @@ export function findBotMentions<T extends { id: string; name: string }>(text: st
 }
 
 export type ReplyParticipant = { id: string | null; name: string; role: "user" | "assistant" };
-export type ReplyThread = { id: string; replies: number; participants?: ReplyParticipant[]; collaborationVersion?: number };
+export type ReplyThread = { id: string; replies: number; participants?: ReplyParticipant[]; collaborationVersion?: number; unread?: boolean };

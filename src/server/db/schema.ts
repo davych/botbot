@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { BaseEvent } from "@ag-ui/core";
 import { taskStates } from "@/shared/contracts/activity";
 import type { MessageQuote } from "@/shared/contracts/chat";
@@ -72,6 +72,12 @@ export const messages = pgTable("messages", {
   index("message_order").on(t.threadId, t.seq),
   index("message_parent").on(t.threadId, t.parentId),
 ]);
+
+export const threadReads = pgTable("thread_reads", {
+  actorId: text("actor_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+  throughSeq: bigint("through_seq", { mode: "number" }).notNull(),
+}, t => [primaryKey({ columns: [t.actorId, t.threadId] })]);
 
 export const messageFeedback = pgTable("message_feedback", {
   messageId: uuid("message_id").notNull().references(() => messages.id),

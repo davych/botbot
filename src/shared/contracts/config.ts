@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { soulInput } from "./bot-content";
+import { botAvatarIcons } from "./bot-avatar";
 
 const name = z.string().trim().min(1).max(80);
 export const providerEndpoints = { openai: "https://api.openai.com/v1", deepseek: "https://api.deepseek.com" } as const;
@@ -26,7 +28,9 @@ export const modelInput = z.object({
   enabled: z.boolean().default(true), capabilities,
 });
 export const botInput = z.object({
-  id: z.uuid().optional(), name, description: z.string().trim().max(8000).default(""), soul: z.string().trim().max(8000).default(""),
+  id: z.uuid().optional(), versionId: z.uuid().optional(), name,
+  description: z.string().trim().max(8000).default(""), soul: soulInput.default(""),
+  avatarIcon: z.enum(botAvatarIcons).optional(),
   avatarUrl: z.url({ protocol: /^https$/ }).max(2048).nullable().optional(),
   modelId: z.uuid().nullable().default(null), kind: z.enum(["private", "system"]).default("private"),
   published: z.boolean().default(false), enabled: z.boolean().default(true),

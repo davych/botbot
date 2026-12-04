@@ -42,7 +42,7 @@ test("Bot card binding and Skill visibility stay scoped to the owning accounts",
     await page.getByRole("button", { name: "创建 Bot", exact: true }).click();
     await expect(bot.getByText("整理需求", { exact: true })).toHaveCount(0);
     await bot.getByLabel("Bot 名称").fill("纪要助手 " + suffix);
-    await bot.getByLabel("说明", { exact: true }).fill("整理工作区协作纪要。");
+    await bot.getByRole("textbox", { name: "SOUL.md", exact: true }).fill("整理工作区协作纪要。");
     await bot.getByRole("checkbox", { name: custom }).check();
     await bot.getByRole("checkbox", { name: platform }).check();
     await bot.getByRole("button", { name: "创建 Bot", exact: true }).click();
@@ -51,6 +51,7 @@ test("Bot card binding and Skill visibility stay scoped to the owning accounts",
     const row = page.getByRole("article", { name: "纪要助手 " + suffix, exact: true });
     await row.getByRole("button", { name: /Bot 操作/ }).click();
     await page.getByRole("menuitem", { name: "编辑 Bot", exact: true }).click();
+    await expect(bot.getByRole("textbox", { name: "SOUL.md", exact: true })).toHaveValue("整理工作区协作纪要。");
     await expect(bot.getByRole("checkbox", { name: custom })).toBeChecked();
     await expect(bot.getByRole("checkbox", { name: platform })).toBeChecked();
     await bot.getByRole("button", { name: "保存 Bot", exact: true }).click();

@@ -1,18 +1,22 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { BotIcon } from "lucide-react";
+import { BookOpenIcon, BotIcon, CompassIcon, LeafIcon, RocketIcon, SparklesIcon } from "lucide-react";
 import { Card } from "@/components/ui/card";
+import { avatarIcon, avatarImage } from "@/shared/contracts/bot-avatar";
 
 export type BotCardData = { id: string; name: string; description?: string; avatarUrl?: string | null };
+export const botAvatarSymbols = { bot: BotIcon, sparkles: SparklesIcon, compass: CompassIcon, book: BookOpenIcon, leaf: LeafIcon, rocket: RocketIcon };
 
-export function BotAvatar({ name, url, compact = false }: { name: string; url?: string | null; compact?: boolean }) {
+export function BotAvatar({ name, url, preview, compact = false }: { name: string; url?: string | null; preview?: string; compact?: boolean }) {
   const [failedUrl, setFailedUrl] = useState<string>();
+  const src = preview ?? avatarImage(url);
+  const Icon = botAvatarSymbols[avatarIcon(url) ?? "bot"];
   return <span className={`bot-avatar grid shrink-0 place-items-center overflow-hidden rounded-lg ${compact ? "size-8" : "size-11"}`} aria-hidden="true">
-    {url && failedUrl !== url ? (
+    {src && failedUrl !== src ? (
       /* eslint-disable-next-line @next/next/no-img-element */
-      <img src={url} alt="" referrerPolicy="no-referrer" title={name} className="size-full object-cover" loading="lazy" onError={() => setFailedUrl(url)} />
-    ) : <BotIcon className={compact ? "size-4" : "size-6"} />}
+      <img src={src} alt="" referrerPolicy="no-referrer" title={name} className="size-full object-cover" loading="lazy" onError={() => setFailedUrl(src)} />
+    ) : <Icon className={compact ? "size-4" : "size-6"} />}
   </span>;
 }
 

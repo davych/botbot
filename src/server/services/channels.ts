@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, or } from "drizzle-orm";
+import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Transaction } from "../db";
 import { bots, botVersions, channelBots, channelInvitations, channelMembers, channelPeers, channels, tasks, threads, user } from "../db/schema";
@@ -10,6 +10,7 @@ import { privateBot } from "./bots";
 import { channelEvent } from "./channel-events";
 import { lockChannel } from "./threads";
 import { presenceIds } from "./channel-rtc";
+import { unreadSequence } from "./thread-reads";
 
 export async function createChannel(who: Actor, input: z.infer<typeof newChannel>) {
   return db.transaction(async tx => {
@@ -22,8 +23,11 @@ export async function createChannel(who: Actor, input: z.infer<typeof newChannel
 }
 
 export function channelList(who: Actor) {
+  const unread = unreadSequence(who.id, sql`t.id`, channelMembers.createdAt);
   return db.select({
     id: channels.id, name: channels.name, description: channels.description, threadId: threads.id, ownerId: channels.ownerId,
+    unread: sql<boolean>`exists (select 1 from ${threads} t where t.channel_id = ${channels.id}
+      and t.deleted_at is null and ${unread} is not null)`,
   }).from(channels).innerJoin(channelMembers, and(eq(channelMembers.channelId, channels.id), eq(channelMembers.userId, who.id)))
     .innerJoin(threads, eq(threads.id, channels.mainThreadId)).where(isNull(channels.deletedAt)).orderBy(channels.name);
 }

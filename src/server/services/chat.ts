@@ -13,6 +13,7 @@ import { resolveModel } from "../providers/config";
 import { assetInfo, referenceForThread, scopedAssets } from "./artifacts";
 import { resolveBotScope } from "./bot-scope";
 import { conversationExecutions } from "../agent/executions";
+import { unreadSequence } from "./thread-reads";
 import { isImageAsset, type ChatAsset, type SendMessage } from "@/shared/contracts/chat";
 import { findBotMentions, type ReplyParticipant, type ReplyThread } from "@/shared/contracts/channels";
 import { publicToolEvent } from "@/shared/contracts/activity";
@@ -191,10 +192,11 @@ export async function openReply(who: Actor, threadId: string, messageId: string)
   });
 }
 
-async function replySummaries(tx: Transaction, ids: string[]) {
+async function replySummaries(tx: Transaction, ids: string[], reader?: { id: string; joinedAt: Date | null }) {
   const summaries = new Map<string, ReplyThread & { participants: ReplyParticipant[] }>();
   if (!ids.length) return summaries;
   const rows = await tx.select({ parent: threads.parentMessageId, id: threads.id, replies: count(messages.id),
+    unread: reader ? sql<boolean>`${unreadSequence(reader.id, threads.id, reader.joinedAt ? sql`${reader.joinedAt}::timestamptz` : undefined)} is not null` : sql<boolean>`false`,
     collaborationVersion: collaborations.version, role: messages.role, authorId: messages.authorId,
     authorBotId: messages.authorBotId, name: messages.authorName }).from(threads)
     .leftJoin(messages, and(eq(messages.threadId, threads.id),
@@ -213,7 +215,8 @@ async function replySummaries(tx: Transaction, ids: string[]) {
     .orderBy(desc(max(messages.seq)));
   for (const row of rows) {
     if (!row.parent) continue;
-    const summary = summaries.get(row.parent) ?? { id: row.id, replies: 0, collaborationVersion: row.collaborationVersion ?? undefined, participants: [] };
+    const summary = summaries.get(row.parent) ?? { id: row.id, replies: 0, unread: row.unread,
+      collaborationVersion: row.collaborationVersion ?? undefined, participants: [] };
     summary.replies += row.replies;
     if (row.role && row.name && summary.participants.length < 3) {
       const id = row.role === "user" ? row.authorId : row.authorBotId;
@@ -284,7 +287,8 @@ export async function snapshot(actorId: string, threadId: string, before?: numbe
     const attachments = userMessages.length ? await tx.select({ messageId: messageAssets.messageId, asset: assetInfo }).from(messageAssets)
       .innerJoin(assets, eq(assets.id, messageAssets.assetId)).where(and(eq(messageAssets.threadId, threadId), inArray(messageAssets.messageId, userMessages)))
       .orderBy(asc(messageAssets.position)) : [];
-    const childByParent = threadId === thread.mainThreadId ? await replySummaries(tx, available.map(row => row.id)) : undefined;
+    const childByParent = threadId === thread.mainThreadId
+      ? await replySummaries(tx, available.map(row => row.id), { id: actorId, joinedAt: thread.channelJoinedAt }) : undefined;
     const parent = thread.parentMessageId ? await tx.query.messages.findFirst({
       where: eq(messages.id, thread.parentMessageId),
     }) : undefined;

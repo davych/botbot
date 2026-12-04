@@ -30,11 +30,12 @@ export type TaskProgress = {
   seq: number;
   state: TaskState;
   model: boolean;
+  modelStep?: number;
   collaboration?: { version: number; role: CollaborationRole; receipts: string[] };
   receiptSummary?: string;
   delivery?: "uploading" | "failed" | "ready";
   skills?: z.infer<typeof skill>[];
-  summaries: { id: string; text: string }[];
+  summaries: { id: string; text: string; step?: number }[];
   tools: ProgressTool[];
   text?: { id: string; body: string };
 };
@@ -92,7 +93,7 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
       if (next.text && next.text.id === event.messageId && event.delta) next.text = { ...next.text, body: next.text.body + event.delta };
       break;
     case EventType.REASONING_MESSAGE_CONTENT:
-      if (event.messageId && event.delta) next.summaries = appendSummary(next.summaries, event.messageId, event.delta);
+      if (event.messageId && event.delta) next.summaries = appendSummary(next.summaries, event.messageId, event.delta, next.modelStep);
       break;
     case EventType.TOOL_CALL_START:
       if (event.toolCallId && event.toolCallName && !next.tools.some(tool => tool.id === event.toolCallId)) {
@@ -111,7 +112,9 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
       switch (item.kind) {
         case "model":
           next.model = true;
+          next.modelStep = item.step;
           if (item.step === 0) next.summaries = [];
+          else if (item.step !== undefined) next.summaries = next.summaries.filter(row => row.step !== item.step);
           break;
         case "collaboration":
           next.collaboration = { version: item.version, role: item.role, receipts: item.receipts };
@@ -126,7 +129,7 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
         } : tool); break;
         case "approval_preview": next.tools = next.tools.map(tool => tool.id === item.id ? { ...tool, preview: item.preview } : tool); break;
         case "public_tool_result": next.tools = next.tools.map(tool => tool.id === item.id ? { ...tool, result: item.result } : tool); break;
-        case "summary": next.summaries = appendSummary(next.summaries, item.id, item.delta); break;
+        case "summary": next.summaries = appendSummary(next.summaries, item.id, item.delta, next.modelStep); break;
       }
       break;
     }
@@ -134,13 +137,13 @@ export function applyTaskEvent(progress: TaskProgress, seq: number, base: BaseEv
   return next;
 }
 
-function appendSummary(summaries: TaskProgress["summaries"], id: string, text: string) {
+function appendSummary(summaries: TaskProgress["summaries"], id: string, text: string, step?: number) {
   const remaining = 2000 - summaries.reduce((size, row) => size + row.text.length, 0);
   const delta = text.slice(0, Math.max(0, remaining));
   if (!delta) return summaries;
   return summaries.some(row => row.id === id)
     ? summaries.map(row => row.id === id ? { ...row, text: row.text + delta } : row)
-    : [...summaries, { id, text: delta }];
+    : [...summaries, { id, text: delta, step }];
 }
 
 export function publicToolEvent(event: BaseEvent): BaseEvent {

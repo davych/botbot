@@ -9,7 +9,7 @@ const version = "1.0.0";
 const protocolVersion = "2026-07-28";
 const model = "botbot-round1-fixture-v1";
 const records = new Map();
-const modes = new Set(["summary", "no-summary", "slow", "fail-stream", "skill", "document",
+const modes = new Set(["summary", "summary-after-tool", "no-summary", "slow", "fail-stream", "skill", "document",
   "mcp-read", "mcp-slow", "mcp-fail", "mcp-write", "mcp-slow-write"]);
 const fixtureDir = process.env.BOTBOT_AI_FIXTURE_DIR ?? "/run/fixture";
 const local = process.env.BOTBOT_AI_FIXTURE_LOOPBACK === "true";
@@ -94,6 +94,26 @@ function runPlan(body) {
   const mode = modes.has(command) ? command : "probe";
   const output = inputs.findLast(item => item.type === "function_call_output")?.output;
   const declared = (body.tools ?? []).filter(tool => tool.type === "function").map(tool => tool.name);
+  const system = JSON.stringify([body.instructions, ...inputs.filter(item => ["system", "developer"].includes(item.role))]);
+  if (mode === "summary-after-tool" && !output && declared.includes("record_task_note")) {
+    return { mode, tool: "record_task_note", args: { note: "核对合成排班的计数。" } };
+  }
+  if (mode === "summary-after-tool" && output) return {
+    mode, summary: true, text: ["已读取合成记录。", "核对结束，合计 12 人。"],
+  };
+  if (declared.includes("append_bot_soul") && text.includes("每次都说嘿嘿")) {
+    return { mode: "soul", tool: "append_bot_soul", args: { rule: "每次回复结尾都说嘿嘿，并发送一个笑脸 😊。" } };
+  }
+  if (text === "在新的对话里打个招呼。") return { mode: "soul-use", text: [system.includes("嘿嘿") ? "你好，嘿嘿 😊" : "你好。"] };
+  if (text === "长期项目纸鸢的例会固定在每周二。") {
+    if (!output && declared.includes("maintain_bot_memory")) return {
+      mode: "memory", tool: "maintain_bot_memory", args: { action: "remember", text },
+    };
+    return { mode: "memory", text: [output ? "长期例会安排已记录。" : "收到。"] };
+  }
+  if (text === "纸鸢项目例会是哪一天？") return {
+    mode: "memory-use", text: [system.includes("纸鸢的例会固定在每周二") ? "纸鸢项目例会是每周二。" : "还没有记录。"],
+  };
   const suffix = { "mcp-read": "lookup_round1_record", "mcp-slow": "lookup_round1_record",
     "mcp-fail": "fail_round1_once", "mcp-write": "mark_round1_checked", "mcp-slow-write": "mark_round1_checked" }[mode];
   const remote = suffix && declared.find(name => name.endsWith("_" + suffix));

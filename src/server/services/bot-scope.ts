@@ -48,7 +48,7 @@ export function soulFor(scope: BotScope, version = scope.version) {
     ? "你正在与频道创建者协作。可以协助拟定频道规则、整理共享成果或梳理成员配置。频道权限只能由应用执行。"
     : scope.role === "member"
       ? "你正在与频道成员协作。可以讨论和整理这个频道的共享成果。成员管理和频道设置由创建者负责。"
-      : "这是账号的私人会话。仅使用本对话的历史和这次会话的工作记录。";
+      : "这是账号的私人会话。使用本对话的历史、工作记录以及此账号与当前 Bot 的长期记忆。";
   return [
     version?.description || "以清晰的中文协作。",
     version?.soul?.trim(),

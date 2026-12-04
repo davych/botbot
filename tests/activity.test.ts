@@ -30,6 +30,17 @@ test("legacy tool payloads and unrecognized reasoning fields never enter the cha
   expect(projected.summaries).toEqual([]);
 });
 
+test("a continued model step replaces its partial summary and keeps completed earlier summaries", () => {
+  let progress = initialProgress("running");
+  progress = applyTaskEvent(progress, 1, activityEvent({ kind: "model", step: 0 }));
+  progress = applyTaskEvent(progress, 2, { type: EventType.REASONING_MESSAGE_CONTENT, messageId: "step0", delta: "第一步。" });
+  progress = applyTaskEvent(progress, 3, activityEvent({ kind: "model", step: 1 }));
+  progress = applyTaskEvent(progress, 4, { type: EventType.REASONING_MESSAGE_CONTENT, messageId: "partial", delta: "未完成。" });
+  progress = applyTaskEvent(progress, 5, activityEvent({ kind: "model", step: 1 }));
+  progress = applyTaskEvent(progress, 6, { type: EventType.REASONING_MESSAGE_CONTENT, messageId: "step1", delta: "第二步。" });
+  expect(progress.summaries.map(row => row.text)).toEqual(["第一步。", "第二步。"]);
+});
+
 test("approval preview and result frames expose only the bound public fields", () => {
   const id = "b45e70d2-7592-4d04-b252-f3d23a364e3c";
   const start = { type: EventType.TOOL_CALL_START, toolCallId: id, toolCallName: "mark_round1_checked" };
