@@ -105,6 +105,9 @@ function Content({ selected, threadId, draft, docked, refreshKey, view, onRefere
   if (draft) query.set("draft", "1");
   const file = botFiles.find(name => name === selected.file);
   if (file) query.set("file", file);
+  if (file === "MEMORY.md" && typeof window !== "undefined") {
+    query.set("timeZone", Intl.DateTimeFormat().resolvedOptions().timeZone);
+  }
   const endpoint = "/api/bot-content?" + query;
   const artifactId = uuid.safeParse(selected.file);
   if (artifactId.success && !draft) {

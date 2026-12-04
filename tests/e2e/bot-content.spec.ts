@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { BotContent, BotDocument } from "@/shared/contracts/bot-content";
@@ -61,6 +61,17 @@ async function openFile(page: Page, name: string, bot?: string) {
   await page.getByRole("button").filter({ has: page.getByText(name, { exact: true }) }).click();
 }
 
+async function checkMemoryDownload(page: Page, title: string, updatedAt: string) {
+  const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", dateStyle: "short" }).format(new Date(updatedAt));
+  const line = `${date} · ${title} · 第 1 版`;
+  await expect(page.getByRole("region", { name: "文档预览" }).getByRole("listitem").filter({ hasText: title })).toHaveText(line);
+  const link = page.getByRole("link", { name: "下载 MEMORY.md" });
+  await expect(link).toHaveAttribute("href", /[?&]timeZone=Asia%2FShanghai(?:&|$)/);
+  const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+  expect(download.suggestedFilename()).toBe("MEMORY.md");
+  expect(await readFile(await download.path(), "utf8")).toContain(`- ${line}`);
+}
+
 function sendWithBot(page: Page, bot: string, prompt: string) {
   return fillMention(page, bot, prompt).then(async () => {
     const sent = page.waitForResponse(response => response.url().endsWith("/api/ag-ui") && response.request().method() === "POST");
@@ -84,7 +95,11 @@ async function finished(context: APIRequestContext, thread: string, task: string
 
 test("Bot content follows the signed-in member, Bot and initiating conversation", async ({ browser, baseURL }) => {
   test.setTimeout(420_000);
-  const [owner, member, outsider] = await Promise.all([browser.newContext({ baseURL }), browser.newContext({ baseURL }), browser.newContext({ baseURL })]);
+  const [owner, member, outsider] = await Promise.all([
+    browser.newContext({ baseURL, timezoneId: "Asia/Shanghai" }),
+    browser.newContext({ baseURL, timezoneId: "Asia/Shanghai" }),
+    browser.newContext({ baseURL }),
+  ]);
   try {
     const [ownerAccount, memberAccount] = await Promise.all([
       person(owner.request, "林晓"), person(member.request, "乔宁"), person(outsider.request, "余舟"),
@@ -203,6 +218,8 @@ test("Bot content follows the signed-in member, Bot and initiating conversation"
     expect(second?.versionId).toBeTruthy();
     await openFile(memberPage, "MEMORY.md", nameA);
     await expect(memberPage.getByText("频道成员发起的文件", { exact: false })).toBeVisible();
+    const memberFiles = await api<BotContent>(member.request, contentUrl(room.threadId, botA.id));
+    await checkMemoryDownload(memberPage, second.title, memberFiles.artifacts.find(row => row.id === second.id)!.updatedAt);
     await picture(memberPage, "member-memory-desktop");
 
     const streamed = await start;
@@ -211,7 +228,11 @@ test("Bot content follows the signed-in member, Bot and initiating conversation"
     for (const type of ["RUN_STARTED", "TEXT_MESSAGE_CONTENT", "RUN_FINISHED"]) expect(frames).toContain(type);
     const privateItem = (await finished(owner.request, privateOtherBot.id, streamed.headers()["x-botbot-task-id"])).publication!;
     expect(privateItem.versionId).toBeTruthy();
-    expect((await api<BotContent>(owner.request, contentUrl(privateOtherBot.id, botB.id))).artifacts[0]).toMatchObject({ id: privateItem.id });
+    const privateFiles = await api<BotContent>(owner.request, contentUrl(privateOtherBot.id, botB.id));
+    expect(privateFiles.artifacts[0]).toMatchObject({ id: privateItem.id });
+    await page.goto("/?thread=" + privateOtherBot.id);
+    await openFile(page, "MEMORY.md");
+    await checkMemoryDownload(page, privateItem.title, privateFiles.artifacts[0].updatedAt);
     const privateDownload = "/api/artifacts/" + privateItem.id + "/download?version=" + privateItem.versionId;
     expect((await owner.request.get(privateDownload)).status()).toBe(200);
     expect((await member.request.get(privateDownload)).status()).toBe(404);
@@ -295,7 +316,7 @@ test("Bot content follows the signed-in member, Bot and initiating conversation"
       } finally { await mobile.close(); }
     }
     await api(owner.request, "/api/channels/" + room.id, { action: "remove-member", userId: memberAccount.id });
-    expect((await member.request.get(firstMemory + "&download=1")).status()).toBe(404);
+    expect((await member.request.get(firstMemory + "&timeZone=Asia%2FShanghai&download=1")).status()).toBe(404);
     expect((await member.request.get(download)).status()).toBe(404);
   } finally { await Promise.all([owner.close(), member.close(), outsider.close()]); }
 });

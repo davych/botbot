@@ -11,7 +11,7 @@ export function GET(request: Request) {
     const query = new URL(request.url).searchParams;
     const file = z.enum(botFiles).optional().parse(query.get("file") ?? undefined);
     const result = await botContent(who.id, uuid.parse(query.get("thread")), uuid.parse(query.get("bot")),
-      query.get("draft") === "1", file);
+      query.get("draft") === "1", file, query.get("timeZone") ?? undefined);
     if (file && query.get("download") === "1" && "markdown" in result) {
       return new Response(result.markdown, { headers: {
         "Content-Type": "text/markdown; charset=utf-8",
