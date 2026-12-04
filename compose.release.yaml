@@ -1,0 +1,60 @@
+x-app-env: &app-env
+  DATABASE_URL: ${BOTBOT_CONTAINER_DATABASE_URL:-postgres://botbot:botbot@postgres:5432/botbot}
+  BETTER_AUTH_URL: ${BETTER_AUTH_URL:?set BETTER_AUTH_URL to the browser origin}
+  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET at runtime}
+  BOTBOT_ENCRYPTION_KEY: ${BOTBOT_ENCRYPTION_KEY:?set BOTBOT_ENCRYPTION_KEY at runtime}
+  BOTBOT_DEMO: ${BOTBOT_DEMO:-false}
+  BOTBOT_ALLOW_INSECURE_STORAGE: ${BOTBOT_ALLOW_INSECURE_STORAGE:-false}
+  BOTBOT_MCP_ALLOWED_ORIGINS: ${BOTBOT_MCP_ALLOWED_ORIGINS:-}
+  BOTBOT_RTC_ICE_SERVERS: ${BOTBOT_RTC_ICE_SERVERS:-[]}
+
+services:
+  web:
+    image: botbot-web:${BOTBOT_RELEASE_TAG:-local}
+    build:
+      context: .
+      target: web
+    environment: *app-env
+    init: true
+    ports: ["127.0.0.1:${BOTBOT_WEB_PORT:-5300}:3000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  worker:
+    image: botbot-worker:${BOTBOT_RELEASE_TAG:-local}
+    build:
+      context: .
+      target: worker
+    environment:
+      <<: *app-env
+      BOTBOT_WEB_URL: http://web:3000
+    init: true
+    shm_size: 512m
+    stop_grace_period: 25s
+    depends_on:
+      web:
+        condition: service_healthy
+  bootstrap:
+    profiles: [ops]
+    image: botbot-ops:${BOTBOT_RELEASE_TAG:-local}
+    build:
+      context: .
+      target: ops
+    environment:
+      <<: *app-env
+      BOTBOT_ADMIN_EMAIL: ${BOTBOT_ADMIN_EMAIL:-}
+      BOTBOT_ADMIN_PASSWORD: ${BOTBOT_ADMIN_PASSWORD:-}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_BUCKET: ${MINIO_BUCKET:-botbot}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-botbot-local}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-botbot-local-dev-only}
+    command: ["scripts/migrate.ts"]
+    depends_on:
+      postgres:
+        condition: service_healthy

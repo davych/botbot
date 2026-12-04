@@ -1,0 +1,20 @@
+{
+  "build": "wKiqmx1hoEAFWbZ6gBKTE",
+  "signedIn": true,
+  "animations": {
+    "reduced": {
+      "reasoning": "none",
+      "tool": "none",
+      "dialog": "none",
+      "loading": "none"
+    },
+    "default": {
+      "reasoning": "collapsible-down",
+      "tool": "collapsible-down",
+      "dialog": "enter",
+      "loading": "pulse"
+    }
+  },
+  "returnedFocus": true,
+  "selectedArtifactLoaded": true
+}

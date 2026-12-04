@@ -1,0 +1,30 @@
+[
+  {
+    "case": "single",
+    "version": 1,
+    "modelCalls": 1,
+    "inputTokens": 15405,
+    "outputTokens": 706
+  },
+  {
+    "case": "single",
+    "version": 2,
+    "modelCalls": 2,
+    "inputTokens": 32164,
+    "outputTokens": 800
+  },
+  {
+    "case": "multi",
+    "version": 1,
+    "modelCalls": 4,
+    "inputTokens": 60369,
+    "outputTokens": 3100
+  },
+  {
+    "case": "multi",
+    "version": 2,
+    "modelCalls": 5,
+    "inputTokens": 91869,
+    "outputTokens": 3152
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "COMP-07": "Legitimate file, selected route and draft survive incompatible model and reload. Restoring image model re-enables Send.",
+  "COMP-11": "Same browser and shared channel: two legitimate sessions recover distinct text, image, model and mention.",
+  "COMP-12/20": "Offline first attempt preserved draft and created no Chat. Retrying reused one run ID, one message and one persisted Chat.",
+  "COMP-22/24": "Real slow job visible in scoped history. Browser held a real history response to capture loading; Escape returned focus.",
+  "COMP-23": "Saved Bot memory appears in that owner's other Chat with the same Bot, absent in another Bot, and 404 for the other user."
+}

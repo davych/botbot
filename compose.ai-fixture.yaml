@@ -1,0 +1,52 @@
+x-ai-fixture-app: &ai-fixture-app
+  BOTBOT_PUBLIC_SUMMARY_ENDPOINT: https://botbot-ai-fixture.test:8443/v1
+  BOTBOT_MCP_ALLOWED_ORIGINS: https://botbot-ai-fixture.test:8443,${BOTBOT_MCP_ALLOWED_ORIGINS:-}
+  NODE_EXTRA_CA_CERTS: /run/botbot-fixture-ca.pem
+
+services:
+  lan-web:
+    extends: { file: compose.release.yaml, service: web }
+    environment:
+      <<: *ai-fixture-app
+      BOTBOT_OPENAI_COMPATIBLE_ENDPOINT: http://litellm:4000/v1
+      BOTBOT_CODEX_LAN_IP: ${BOTBOT_CODEX_LAN_IP:?configure the existing LAN site}
+      BOTBOT_CODEX_HTTPS_ORIGIN: ${BOTBOT_CODEX_HTTPS_ORIGIN:-}
+    networks: [default, ai-fixture]
+    ports: !override ["127.0.0.1:${BOTBOT_AI_LAN_WEB_PORT:-5388}:3000"]
+    restart: unless-stopped
+    volumes:
+      - ${BOTBOT_AI_FIXTURE_CERTS:?generate the fixture certificates}/ca.pem:/run/botbot-fixture-ca.pem:ro
+  worker:
+    environment:
+      <<: *ai-fixture-app
+      BOTBOT_WEB_URL: http://lan-web:3000
+      BOTBOT_MCP_ROUND1_PREVIEW_URL: https://botbot-ai-fixture.test:8443/mcp
+    networks: [default, ai-fixture]
+    volumes:
+      - ${BOTBOT_AI_FIXTURE_CERTS:?generate the fixture certificates}/ca.pem:/run/botbot-fixture-ca.pem:ro
+  ai-fixture:
+    image: node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+    command: ["node", "/app/server.mjs"]
+    user: "${BOTBOT_CODEX_UID:-1000}:${BOTBOT_CODEX_GID:-1000}"
+    init: true
+    read_only: true
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./scripts/ai-fixture/server.mjs:/app/server.mjs:ro
+      - ${BOTBOT_AI_FIXTURE_CERTS:?generate the fixture certificates}:/run/fixture:ro
+    networks:
+      ai-fixture:
+        aliases: [botbot-ai-fixture.test]
+
+networks:
+  ai-fixture:
+    enable_ipv4: false
+    enable_ipv6: true
+    internal: true
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+    ipam:
+      config:
+        - subnet: ${BOTBOT_AI_FIXTURE_SUBNET:?use a free slice of the test host delegated global IPv6 prefix}

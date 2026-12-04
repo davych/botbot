@@ -1,0 +1,42 @@
+{
+  "build": "wKiqmx1hoEAFWbZ6gBKTE",
+  "channel": "ba95b60e-de62-4210-b6f9-0041b9961baa",
+  "unauthorized": 404,
+  "simultaneous": {
+    "a": {
+      "open": 1,
+      "sent": 1,
+      "received": 1
+    },
+    "b": {
+      "open": 1,
+      "sent": 1,
+      "received": 1
+    }
+  },
+  "recovered": {
+    "open": 1,
+    "sent": 0,
+    "received": 0
+  },
+  "restored": [
+    {
+      "id": "c2edb649-b74a-4563-a440-99d5b8160761",
+      "text": "最终回归甲 450ad"
+    },
+    {
+      "id": "dc79e229-4b60-4ef1-ae5b-525772878f1d",
+      "text": "最终回归乙 450ad"
+    },
+    {
+      "id": "033d0b80-c41b-458e-a3e7-476a63fa22c8",
+      "text": "乙离线时的补齐 450ad"
+    }
+  ],
+  "deletion": {
+    "ownerReturned": true,
+    "memberReturned": true,
+    "oldAddressMaintained": true,
+    "afterDelete": 404
+  }
+}

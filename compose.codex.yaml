@@ -1,0 +1,60 @@
+x-codex-app-env: &codex-app-env
+  BOTBOT_OPENAI_COMPATIBLE_ENDPOINT: http://litellm:4000/v1
+
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${BOTBOT_CODEX_POSTGRES_PASSWORD:?initialize the local Codex environment}
+    restart: unless-stopped
+  minio:
+    restart: unless-stopped
+  web:
+    environment:
+      <<: *codex-app-env
+      BOTBOT_CODEX_LAN_IP: ${BOTBOT_CODEX_LAN_IP:-}
+      BOTBOT_CODEX_HTTPS_ORIGIN: ${BOTBOT_CODEX_HTTPS_ORIGIN:-}
+    restart: unless-stopped
+  worker:
+    environment: *codex-app-env
+    restart: unless-stopped
+  codex-socket:
+    image: node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+    command: ["node", "/app/codex-relay.mjs"]
+    user: "${BOTBOT_CODEX_UID:-1000}:${BOTBOT_CODEX_GID:-1000}"
+    init: true
+    read_only: true
+    volumes:
+      - ./scripts/codex-relay.mjs:/app/codex-relay.mjs:ro
+      - type: bind
+        source: ${XDG_RUNTIME_DIR:?a systemd user session is required}/botbot-codex-local
+        target: /run/botbot-codex
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4401/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  litellm:
+    image: ghcr.io/berriai/litellm:v1.111.1@sha256:83ead050a8e93842f3468a6cad3c43a0abb267915cdc84a0db8354cfd42dfd7c
+    command: ["--config", "/app/botbot-litellm.yaml", "--host", "0.0.0.0", "--port", "4000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?initialize the local Codex environment}
+      BOTBOT_CODEX_BRIDGE_KEY: ${BOTBOT_CODEX_BRIDGE_KEY:?initialize the local Codex environment}
+      DISABLE_ADMIN_UI: "True"
+      LITELLM_LOG: ERROR
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    depends_on:
+      codex-socket:
+        condition: service_healthy
+    ports: ["127.0.0.1:${BOTBOT_LITELLM_PORT:-4400}:4000"]
+    volumes: ["./scripts/codex-litellm.yaml:/app/botbot-litellm.yaml:ro"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=2).close()"]
+      start_period: 90s
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped

@@ -1,0 +1,25 @@
+services:
+  postgres:
+    image: postgres:16.16-alpine@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857
+    environment:
+      POSTGRES_DB: botbot
+      POSTGRES_USER: botbot
+      POSTGRES_PASSWORD: botbot
+    ports: ["127.0.0.1:${BOTBOT_POSTGRES_PORT:-56432}:5432"]
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U botbot"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  minio:
+    image: ${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z}
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-botbot-local}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-botbot-local-dev-only}
+    ports: ["127.0.0.1:${BOTBOT_MINIO_PORT:-59000}:9000", "127.0.0.1:${BOTBOT_MINIO_CONSOLE_PORT:-59001}:9001"]
+    volumes: ["minio:/data"]
+volumes:
+  postgres:
+  minio:

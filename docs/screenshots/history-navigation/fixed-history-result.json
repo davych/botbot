@@ -1,0 +1,90 @@
+{
+  "search": [
+    {
+      "width": 1440,
+      "thread": "channel",
+      "loaded": true,
+      "id": "23eab649-685a-4f9a-8850-1d3385273957",
+      "focus": true,
+      "highlighted": true,
+      "tabNear": true
+    },
+    {
+      "width": 1440,
+      "thread": "channel",
+      "loaded": false,
+      "id": "210152cf-f590-450a-befc-bbabdf15c572",
+      "focus": true,
+      "highlighted": true,
+      "tabNear": true
+    },
+    {
+      "width": 1440,
+      "thread": "reply",
+      "loaded": true,
+      "id": "275686a9-4a67-414a-be0a-9ba9745203ff",
+      "focus": true,
+      "highlighted": true,
+      "tabNear": true
+    },
+    {
+      "width": 1440,
+      "thread": "reply",
+      "loaded": false,
+      "id": "8a69fceb-5d59-41b3-a603-2414e1c4a3d5",
+      "focus": true,
+      "highlighted": true,
+      "tabNear": true
+    },
+    {
+      "width": 390,
+      "thread": "channel",
+      "loaded": true,
+      "id": "23eab649-685a-4f9a-8850-1d3385273957",
+      "focus": true,
+      "highlighted": true,
+      "tabNear": true
+    },
+    {
+      "width": 390,
+      "thread": "channel",
+      "loaded": false,
+      "id": "210152cf-f590-450a-befc-bbabdf15c572",
+      "focus": true,
+      "highlighted": true,
+      "tabNear": true
+    },
+    {
+      "width": 390,
+      "thread": "reply",
+      "loaded": true,
+      "id": "275686a9-4a67-414a-be0a-9ba9745203ff",
+      "focus": true,
+      "highlighted": true,
+      "tabNear": true
+    },
+    {
+      "width": 390,
+      "thread": "reply",
+      "loaded": false,
+      "id": "8a69fceb-5d59-41b3-a603-2414e1c4a3d5",
+      "focus": true,
+      "highlighted": true,
+      "tabNear": true
+    }
+  ],
+  "pages": [
+    {
+      "count": 100,
+      "id": "fdaf39d0-11f6-419f-b1f1-6397866821ec",
+      "before": 60,
+      "after": 59.5
+    },
+    {
+      "count": 112,
+      "id": "93f2a940-a46d-465f-82ca-e8bf9560497c",
+      "before": 60,
+      "after": 60
+    }
+  ]
+}

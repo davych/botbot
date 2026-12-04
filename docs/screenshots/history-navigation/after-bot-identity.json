@@ -1,0 +1,37 @@
+{
+  "pointer": "coarse",
+  "targets": [
+    {
+      "name": "为跨部门筹备与沟通集中处理报名名单、场地安排、人力、物料采购和预算控制的活动协调机器人·9d8cd共同名",
+      "info": "甲组身份",
+      "height": 112,
+      "textHeight": 96,
+      "visible": true,
+      "bothWithinViewport": true
+    },
+    {
+      "name": "为跨部门筹备与沟通集中处理报名名单、场地安排、人力、物料采购和预算控制的活动协调机器人·9d8cd共同名",
+      "info": "第三组同名身份",
+      "height": 112,
+      "textHeight": 96,
+      "visible": true,
+      "bothWithinViewport": true
+    },
+    {
+      "name": "为跨部门筹备与沟通集中处理报名名单、场地安排、人力、物料采购和预算控制的活动协调机器人·9d8cd末尾北馆",
+      "info": "",
+      "height": 96,
+      "textHeight": 80,
+      "visible": true,
+      "bothWithinViewport": true
+    },
+    {
+      "name": "为跨部门筹备与沟通集中处理报名名单、场地安排、人力、物料采购和预算控制的活动协调机器人·9d8cd末尾南馆",
+      "info": "",
+      "height": 96,
+      "textHeight": 80,
+      "visible": true,
+      "bothWithinViewport": true
+    }
+  ]
+}

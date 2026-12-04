@@ -1,0 +1,23 @@
+x-image-fixture-trust: &image-fixture-trust
+  environment:
+    NODE_EXTRA_CA_CERTS: /run/botbot-ai-fixture-cas.pem
+  volumes:
+    - ${BOTBOT_AI_FIXTURE_CA_BUNDLE:?combine the public fixture CAs}:/run/botbot-ai-fixture-cas.pem:ro
+
+services:
+  lan-web: *image-fixture-trust
+  worker: *image-fixture-trust
+  ai-image-fixture:
+    image: botbot-worker:${BOTBOT_RELEASE_TAG:-local}
+    command: ["node", "/app/image-server.mjs"]
+    user: "${BOTBOT_CODEX_UID:-1000}:${BOTBOT_CODEX_GID:-1000}"
+    init: true
+    read_only: true
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./scripts/ai-fixture/image-server.mjs:/app/image-server.mjs:ro
+      - ${BOTBOT_AI_IMAGE_FIXTURE_CERTS:?generate the image fixture certificates}:/run/fixture:ro
+    networks:
+      ai-fixture:
+        aliases: [botbot-ai-image-fixture.test]

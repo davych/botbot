@@ -1,0 +1,63 @@
+{
+  "reads": [
+    {
+      "width": 1440,
+      "before": {
+        "top": 390,
+        "max": 1957,
+        "offset": 362
+      },
+      "after": {
+        "top": 390,
+        "max": 1957,
+        "offset": 362
+      },
+      "draft": true,
+      "sameThread": true,
+      "disabledHistory": true
+    },
+    {
+      "width": 390,
+      "before": {
+        "top": 390,
+        "max": 4161,
+        "offset": 370
+      },
+      "after": {
+        "top": 390,
+        "max": 4477,
+        "offset": 370
+      },
+      "draft": true,
+      "sameThread": true,
+      "disabledHistory": true
+    }
+  ],
+  "unavailable": [
+    {
+      "width": 1440,
+      "requested": "865b5e77-4a1c-4539-aa38-27523b943979",
+      "actual": "865b5e77-4a1c-4539-aa38-27523b943979",
+      "composer": false
+    },
+    {
+      "width": 1440,
+      "requested": "e240bd95-f991-4038-93bc-77ae9dda12c8",
+      "actual": "e240bd95-f991-4038-93bc-77ae9dda12c8",
+      "composer": false
+    },
+    {
+      "width": 390,
+      "requested": "865b5e77-4a1c-4539-aa38-27523b943979",
+      "actual": "865b5e77-4a1c-4539-aa38-27523b943979",
+      "composer": false
+    },
+    {
+      "width": 390,
+      "requested": "e240bd95-f991-4038-93bc-77ae9dda12c8",
+      "actual": "e240bd95-f991-4038-93bc-77ae9dda12c8",
+      "composer": false
+    }
+  ],
+  "names": true
+}

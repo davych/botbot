@@ -1,0 +1,62 @@
+name: botbot CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  local-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      BOTBOT_DEMO: "true"
+      BOTBOT_TEST_URL: http://localhost:5300
+      BOTBOT_WEB_URL: http://localhost:5300
+      BETTER_AUTH_URL: http://localhost:5300
+      BOTBOT_ADMIN_EMAIL: ci-admin@example.test
+      BOTBOT_ALLOW_INSECURE_STORAGE: "true"
+      MINIO_IMAGE: botbot-minio:RELEASE.2025-09-07T16-13-09Z
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint && pnpm typecheck
+      - run: pnpm exec vitest run tests/slides.test.ts tests/summary.test.ts
+      - name: Configure isolated services
+        run: |
+          cp .env.example .env
+          echo "BETTER_AUTH_SECRET=$(openssl rand -hex 48)" >> "$GITHUB_ENV"
+          echo "BOTBOT_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+          echo "BOTBOT_ADMIN_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+          pnpm minio:build
+          docker compose up -d --wait
+          curl --fail --retry 15 --retry-all-errors http://127.0.0.1:59000/minio/health/ready
+      - run: pnpm migrate && pnpm init-minio && pnpm init-admin
+      - run: pnpm test
+      - run: |
+          pnpm exec playwright install --with-deps chromium
+          sudo apt-get install -y fonts-noto-cjk
+      - run: pnpm build
+      - name: Browser, protocol and concurrency checks
+        env:
+          BOTBOT_TEST_PROVIDER_ORIGIN: http://127.0.0.1:5344
+        run: |
+          pnpm start --port 5300 > /tmp/botbot-web.log 2>&1 &
+          BOTBOT_TEST_MODEL_DELAY=900 pnpm worker > /tmp/botbot-worker.log 2>&1 &
+          worker_launcher=$!
+          curl --fail --retry 15 --retry-all-errors http://localhost:5300/
+          BOTBOT_TEST_LOAD=true pnpm test:e2e
+          pkill -TERM -f 'tsx.*src/worker/index.ts' || true
+          wait "$worker_launcher" || true
+          BOTBOT_TEST_RECOVERY=true BOTBOT_TEST_UPLOAD_RECOVERY=true pnpm exec vitest run tests/recovery.test.ts
+      - if: failure()
+        run: |
+          tail -n 60 /tmp/botbot-web.log /tmp/botbot-worker.log || true
+          docker compose ps

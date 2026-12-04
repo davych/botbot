@@ -1,0 +1,18 @@
+{
+  "build": "cyTLKZUN6WvvqR-E2MLJH",
+  "contrast": 16.44407502596064,
+  "keyboard": {
+    "toApproval": 2,
+    "toDecline": 2,
+    "visibleFocus": true,
+    "denied": true
+  },
+  "skill": {
+    "marker": "BOTBOT_AI_SKILL_V2",
+    "chat": "6dbe9310-3ef2-453b-97a0-9fe24b92b0b4"
+  },
+  "usage": {
+    "actual": "输入\n实际 34,607\n输出\n实际 582",
+    "browserFixture": "输入\n估计 126\n输出\n1 步未记录"
+  }
+}

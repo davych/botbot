@@ -1,0 +1,85 @@
+{
+  "build": "wKiqmx1hoEAFWbZ6gBKTE",
+  "thread": "http://192.168.2.128:3000/?thread=cd31e89e-00ed-4d62-b6ab-59d03d0fda86&reply=0102e7a5-a77d-4654-8b20-d38c04b46fe4",
+  "fileBeforeInvite": 404,
+  "actorAfterInvite": 200,
+  "anonymous": 401,
+  "allNames": 15,
+  "files": [
+    {
+      "id": "c5bce6b2-ac2e-47e8-bdc0-0f2ea3c7e01b",
+      "title": "15 人读书会执行方案",
+      "version": 1,
+      "versionId": "69957b41-8f86-4169-95cf-0ce3d2db000d",
+      "kind": "document",
+      "source": {
+        "threadId": "0102e7a5-a77d-4654-8b20-d38c04b46fe4",
+        "messageId": "865d3905-6103-4106-bc73-f1e5ac18a43d",
+        "botId": "110ad293-9060-47bd-81f6-93aacdb6c12b",
+        "botName": "读书会交付 443ca"
+      },
+      "file": "reading-v1.md",
+      "name": "15 人读书会执行方案 - 第 1 版.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "bytes": 831
+    },
+    {
+      "id": "c5bce6b2-ac2e-47e8-bdc0-0f2ea3c7e01b",
+      "title": "15 人读书会执行方案",
+      "version": 2,
+      "versionId": "c426ac8d-a736-4593-a0eb-04c79f4eb201",
+      "kind": "document",
+      "source": {
+        "threadId": "0102e7a5-a77d-4654-8b20-d38c04b46fe4",
+        "messageId": "4b3a27c2-500e-4342-9289-499ab3f75951",
+        "botId": "110ad293-9060-47bd-81f6-93aacdb6c12b",
+        "botName": "读书会交付 443ca"
+      },
+      "file": "reading-v2.md",
+      "name": "15 人读书会执行方案 - 第 2 版.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "bytes": 1050
+    },
+    {
+      "id": "46bdc6bb-3bc2-4198-ac6c-0c086483f8e2",
+      "title": "15 人读书会名单与预算",
+      "version": 1,
+      "versionId": "bc7dbf59-32b0-474b-b6bd-964f00e0528b",
+      "kind": "table",
+      "source": {
+        "threadId": "0102e7a5-a77d-4654-8b20-d38c04b46fe4",
+        "messageId": "4b9ea5b6-b322-40ce-b49f-3e30608ec39b",
+        "botId": "110ad293-9060-47bd-81f6-93aacdb6c12b",
+        "botName": "读书会交付 443ca"
+      },
+      "file": "reading-list.csv",
+      "name": "15 人读书会名单与预算 - 第 1 版.csv",
+      "contentType": "text/csv; charset=utf-8",
+      "bytes": 786
+    },
+    {
+      "id": "7ca7d2fe-c934-4f9c-b359-7aa9dbf3f0bd",
+      "title": "15 人读书会现场简报",
+      "version": 1,
+      "versionId": "1dc39ece-6d78-4e2e-a5ae-48312a815416",
+      "kind": "slide_deck",
+      "source": {
+        "threadId": "0102e7a5-a77d-4654-8b20-d38c04b46fe4",
+        "messageId": "988769db-48bb-4b41-b1a6-728b2973fcbc",
+        "botId": "110ad293-9060-47bd-81f6-93aacdb6c12b",
+        "botName": "读书会交付 443ca"
+      },
+      "file": "reading-brief.pptx",
+      "name": "15 人读书会现场简报 - 第 1 版.pptx",
+      "contentType": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "bytes": 71224
+    }
+  ],
+  "revisedTotal": 350,
+  "originalTotal": 300,
+  "popupVersionRefresh": true,
+  "dockedChannelTitle": {
+    "width": 204,
+    "textWidth": 204
+  }
+}
