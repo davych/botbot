@@ -54,7 +54,6 @@ test("administrators open two configured routes and members select a real route 
     await adminPage.goto("/admin");
     const section = adminPage.getByRole("region", { name: "Provider 与模型" });
     const addConnection = section.getByRole("button", { name: "添加连接" });
-    const addModel = section.getByRole("button", { name: "添加模型" });
     const connection = adminPage.getByRole("dialog", { name: "添加连接" });
     const model = adminPage.getByRole("dialog", { name: "添加模型" });
     const choices = [];
@@ -72,8 +71,20 @@ test("administrators open two configured routes and members select a real route 
       const { id: providerId } = await saved.json();
       await expect(connection).toHaveCount(0);
       await expect(section.getByText("Provider 连接已保存。")).toBeVisible();
-      await addModel.click();
-      await expect(model.getByLabel("所属连接")).toHaveValue(providerId);
+      const providerRow = section.getByRole("button", { name: fixture.name, exact: true });
+      const detail = adminPage.getByRole("dialog", { name: fixture.name, exact: true });
+      await providerRow.click();
+      if (kind === "openai") {
+        await detail.getByRole("button", { name: "编辑连接" }).click();
+        const editing = adminPage.getByRole("dialog", { name: "编辑连接" });
+        await expect(editing.getByLabel("API Key")).toHaveValue("");
+        await editing.getByLabel("API Base URL").fill(origin + "/unused/v1");
+        await editing.getByRole("button", { name: "保存连接" }).click();
+        await expect(editing.getByRole("alert")).toContainText("请重新填写 API Key");
+        await editing.getByRole("button", { name: "取消" }).click();
+      }
+      await detail.getByRole("button", { name: "添加模型" }).click();
+      await expect(model).toHaveAccessibleDescription(fixture.name);
       await model.getByLabel("模型名称").fill(fixture.label);
       if (kind === "deepseek") {
         await model.getByRole("button", { name: "deepseek-v4-pro", exact: true }).click();
@@ -89,10 +100,13 @@ test("administrators open two configured routes and members select a real route 
       const { id: modelProfileId } = await savedModel.json();
       choices.push({ providerId, modelProfileId });
       await expect(model).toHaveCount(0);
-      const row = section.getByRole("list", { name: "已配置模型" }).getByRole("listitem").filter({ hasText: fixture.label });
-      await row.getByRole("button", { name: "探测模型" }).click();
-      await expect(row.getByText("文本和流式探测通过。")).toBeVisible();
+      await detail.getByRole("button", { name: fixture.label, exact: true }).click();
+      const modelEditor = adminPage.getByRole("dialog", { name: "编辑模型" });
+      await modelEditor.getByRole("button", { name: "探测模型" }).click();
+      await expect(modelEditor.getByText("文本和流式探测通过。")).toBeVisible();
       expect(seen.at(-1)).toMatchObject({ path: fixture.path + "/chat/completions", key: "Bearer " + fixture.key, model: fixture.model });
+      await adminPage.keyboard.press("Escape");
+      await expect(providerRow).toBeFocused();
     }
     expect(seen.at(-1)?.thinking).toEqual({ type: "disabled" });
     const [routeA, routeB] = choices;
@@ -194,7 +208,7 @@ test("administrators open two configured routes and members select a real route 
       id: routeB.modelProfileId, providerId: routeB.providerId, name: deepseek.label, modelId: deepseek.model, enabled: false, capabilities: { tools: true },
     });
     await send(page, "保留这段待发文字。");
-    await expect(page.getByRole("alert").filter({ hasText: "请选择其他模型或切回 Bot 默认" })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "请选择其他模型或切回 Bot 默认" })).toBeVisible();
     await expect(page.getByText(/模型已停用。下一条将使用 Bot 默认模型/)).toBeVisible();
     await expect(page.getByRole("textbox", { name: "消息", exact: true })).toHaveValue("保留这段待发文字。");
     await create(admin.request, "/api/admin/models", {
@@ -209,8 +223,9 @@ test("administrators open two configured routes and members select a real route 
     await expect(page.getByText("这是给频道成员的消息。", { exact: true })).toHaveCount(1);
     const before = seen.length;
     await fillMention(page, "演示助手", "请整理讨论事项。");
-    await expect(switchModel).toHaveText("Bot 默认");
+    await expect(switchModel).toHaveText(gateway.label);
     await switchModel.click();
+    await expect(defaultModel).toHaveAttribute("aria-checked", "true");
     await expect(menu.getByText("仅在 @Bot 时生效", { exact: true })).toBeVisible();
     await deepseekModel.click();
     expect(seen).toHaveLength(before);

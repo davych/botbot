@@ -512,9 +512,8 @@ test("ISSUE-014/017 real HTTPS MCP and Assistant UI approval, denial, cancellati
     await expect(card(page, denied)).toContainText(denyId);
     await toolTrigger(page, stopped, "mark_round1_checked").click();
     await expect(card(page, stopped)).toContainText(stopId);
-    await page.goto("/admin");
-    await page.getByRole("button", { name: "系统 MCP", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "系统 MCP" }).locator("[data-server-id]").filter({ hasText: mcp.name })).toBeVisible();
+    await page.goto("/admin#connections");
+    await expect(page.getByRole("region", { name: "系统 MCP", exact: true }).getByRole("button", { name: mcp.name, exact: true })).toBeVisible();
     await picture(page, "mcp-managed-connections");
     console.info("ISSUE-014/017 MCP", { threadId: thread.id, connectionId: mcp.id, version: mcp.version, recordPrefix: prefix, read: read.id, write: write.id,
       denied: denied.id, stopped: stopped.id, failure: failure.id, retry: retry.id, interrupted: interrupted.id, dispatched: dispatched.id });

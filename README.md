@@ -160,14 +160,19 @@ bash scripts/codex-local.sh lan-stop
 
 ## 管理员配置
 
-![平台管理页的 Provider 连接、API Base URL、模型和探测结果](docs/screenshots/providers-admin.png)
+用管理员账号登录，在工作区侧栏的 **账号和设置 → 平台管理** 打开后台。左侧导航一次切换一个模块。手机上用顶部按钮打开导航，点资源行进入全宽配置面板。
 
-Provider 部分的截图使用隔离演示环境里的合成连接和凭据。
+![平台管理的 Provider 列表及会话模型网关的详情面板](docs/screenshots/admin-platform/provider-panel-desktop.png)
 
-1. 用管理员账号登录，从侧栏底部账号菜单进入 **平台管理 → Provider 与模型**，也可以直接打开 `/admin#providers`。选择 **OpenAI / 兼容接口** 后，填写服务的 HTTPS **API Base URL** 和 API Key，例如 `https://gateway.example.com/v1`。基础地址填到 API 前缀。留空使用官方地址。部署明示的内网连接仍可使用，更换已配置地址时要重新填写 Key。
-2. 使用 **DeepSeek** 类型时，默认地址是 `https://api.deepseek.com`。保存连接后添加模型，点 `deepseek-flash` 或 `deepseek-v4-pro` 可填入预设，也可以手动填写账户可调用的 API 模型 ID。勾选 **启用连接**、**开放给用户**、**文本** 和 **流式** 后，模型会出现在聊天选择器中。点已保存模型旁的 **探测模型** 验证文本流。产物和 MCP 等工具需要模型支持并开启 **工具调用**。 [DeepSeek 官方 API 文档](https://api-docs.deepseek.com/)
-3. 在 **对象存储** 添加 MinIO。宿主机使用 `http://127.0.0.1:59000`，容器使用 `http://minio:9000`。填写区域、私有桶名和访问凭据，勾选路径式寻址及默认写入。**测试读写** 会分别显示 put、get、head、hash 和 delete。腾讯云 COS 使用对应区域和含 APPID 的完整桶名，默认按虚拟主机方式寻址。
-4. 需要公开 Bot 时进入 **我的 Bot**，类型选 **系统 Bot**，保存时勾选 **启用** 和 **发布到系统 Bot 目录**。普通账号可从系统目录开始私聊或将开放 Bot 加入自己管理的频道。
+1. 在 **Provider 与模型**（`/admin#providers`）添加连接。OpenAI 兼容服务的 **API Base URL** 填到 HTTPS API 前缀，例如 `https://gateway.example.com/v1`。留空使用所选接口的官方地址。内网地址由部署授权，更换已配置地址时要重新填写 API Key。保存后点开该 Provider，添加或编辑模型并使用 **探测模型** 验证已保存的文本流配置。DeepSeek 可用 `deepseek-flash` 或 `deepseek-v4-pro` 预设。启用连接并勾选 **开放给用户**、**文本** 和 **流式**，模型即可出现在聊天选择器中。产物和 MCP 等工具需要模型支持并开启 **工具调用**。 [DeepSeek 官方 API 文档](https://api-docs.deepseek.com/)
+2. 在 **对象存储**（`/admin#storage`）添加 MinIO。宿主机使用 `http://127.0.0.1:59000`，容器使用 `http://minio:9000`。填写区域、私有桶名和凭据，勾选路径式寻址及默认写入。保存后点开该存储，**测试读写** 分别显示 put、get、head、hash 和 delete 的结果。腾讯云 COS 使用对应区域和含 APPID 的完整桶名，默认按虚拟主机方式寻址。
+3. 在 **账号与能力**（`/admin#accounts`）点开账号查看角色、访问范围和当前权限。停用普通账号会结束其会话。要发布系统 Bot，从 **管理系统 Bot** 进入 **我的 Bot**，保存时勾选 **启用** 和 **发布到系统 Bot 目录**。普通账号可从系统目录开始私聊或将开放 Bot 加入自己管理的频道。
+4. 在 **平台 Skills**（`/admin#skills`）创建或编辑指令。开启 **公开给所有用户** 后，普通用户可以在配置 Bot 时选用该 Skill。
+5. 在 **系统 MCP**（`/admin#connections`）添加连接。选用 GitHub、Linear 预设，或填写获准的自定义 Streamable HTTP 地址和认证。**保存并发现** 会读取工具列表。点开连接可重新检测、断开或测试已授权的只读工具。其他工具执行前需要批准。
+
+<img src="docs/screenshots/admin-platform/mcp-edit-390.png" width="390" alt="390 像素触屏视口中的 MCP 认证配置，已保存的 API Key 保持遮蔽">
+
+截图来自隔离实例中的合成账号和连接。 [后台浏览器验收与截图](docs/admin-platform-qa.md)
 
 演示环境可跳过添加 Provider 和模型，用 **确定性演示模型** 创建 Bot。生成和打开幻灯片仍需要配置真实运行的本地 MinIO。切换默认存储后，新版本写入新位置，旧版本继续读取自己的位置引用。
 

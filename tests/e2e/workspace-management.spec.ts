@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
+import type { ConversationSnapshot } from "@/components/chat/conversation";
 import { adminContext, register } from "./fixtures";
 
 test("Bot card binding and Skill visibility stay scoped to the owning accounts", async ({ browser, baseURL }) => {
@@ -18,13 +19,16 @@ test("Bot card binding and Skill visibility stay scoped to the owning accounts",
     const platformEditor = adminPage.getByRole("dialog");
     await platformSkills.getByRole("button", { name: "创建 Skill", exact: true }).click();
     await platformEditor.getByLabel("Skill 名称").fill(platform);
+    await platformEditor.getByLabel("指令").fill("   ");
+    await platformEditor.getByRole("button", { name: "保存 Skill" }).click();
+    await expect(platformEditor.getByRole("alert")).toHaveText("请检查提交内容。");
     await platformEditor.getByLabel("指令").fill("输出简明的清单。");
     await platformEditor.getByRole("button", { name: "保存 Skill" }).click();
     await expect(platformSkills.getByText(platform, { exact: true })).toBeVisible();
     const visible = async () => ((await (await owner.request.get("/api/skills")).json()) as { name: string }[])
       .some(skill => skill.name === platform);
     expect(await visible()).toBe(false);
-    await platformSkills.getByRole("button", { name: "编辑 Skill · " + platform }).click();
+    await platformSkills.getByRole("button", { name: platform, exact: true }).click();
     await platformEditor.getByRole("checkbox", { name: "公开给所有用户" }).check();
     await platformEditor.getByRole("button", { name: "保存 Skill" }).click();
     await expect.poll(visible).toBe(true);
@@ -68,7 +72,7 @@ test("Bot card binding and Skill visibility stay scoped to the owning accounts",
     await myEditor.getByLabel("指令").fill("整理决定，标记后续对接人。");
     await myEditor.getByRole("button", { name: "保存 Skill" }).click();
     await expect(mySkills.getByRole("button", { name: "编辑 Skill · " + updated, exact: true })).toBeVisible();
-    await platformSkills.getByRole("button", { name: "编辑 Skill · " + platform }).click();
+    await platformSkills.getByRole("button", { name: platform, exact: true }).click();
     await platformEditor.getByRole("checkbox", { name: "公开给所有用户" }).uncheck();
     await platformEditor.getByRole("button", { name: "保存 Skill" }).click();
     await expect.poll(visible).toBe(false);
@@ -76,8 +80,14 @@ test("Bot card binding and Skill visibility stay scoped to the owning accounts",
     const composer = page.getByRole("textbox", { name: "消息", exact: true });
     await composer.fill("请确认这次加载的 Skill。");
     await composer.press("Enter");
-    await expect(page.getByText(updated, { exact: true })).toBeVisible();
-    await expect(page.getByText(platform, { exact: true })).toHaveCount(0);
+    await page.waitForURL(url => url.searchParams.has("thread"));
+    const thread = new URL(page.url()).searchParams.get("thread");
+    await expect.poll(async () => {
+      const response = await owner.request.get(`/api/threads/${thread}/messages`);
+      expect(response.ok()).toBe(true);
+      const snapshot: ConversationSnapshot = await response.json();
+      return snapshot.executions?.flatMap(run => run.progress.skills?.map(skill => skill.name) ?? []) ?? [];
+    }).toEqual([updated]);
   } finally { await Promise.all([admin.close(), owner.close(), other.close()]); }
 });
 

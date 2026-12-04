@@ -52,19 +52,35 @@ export async function measureTextContrast(text: Locator) {
 }
 
 export const fixturePassword = () => randomUUID() + "!test";
+const testURL = process.env.BOTBOT_TEST_URL ?? "http://localhost:5300";
+const authHeaders = { origin: new URL(testURL).origin };
 export async function register(request: APIRequestContext, name: string, extra?: object) {
   const email = randomUUID() + "@example.test";
-  const reply = await request.post("/api/auth/sign-up/email", { data: { name, email, password: fixturePassword(), ...extra } });
+  const reply = await request.post("/api/auth/sign-up/email", { headers: authHeaders, data: { name, email, password: fixturePassword(), ...extra } });
   expect(reply.status()).toBe(200);
   return { email, user: (await reply.json()).user };
 }
+async function adminStorageState(browser: Browser) {
+  const context = await browser.newContext({ baseURL: testURL });
+  try {
+    const response = await context.request.post("/api/auth/sign-in/email", {
+      headers: authHeaders,
+      data: { email: process.env.BOTBOT_ADMIN_EMAIL, password: process.env.BOTBOT_ADMIN_PASSWORD },
+    });
+    expect(response.status()).toBe(200);
+    return await context.storageState();
+  } finally { await context.close(); }
+}
+
+const adminSessions = new WeakMap<Browser, ReturnType<typeof adminStorageState>>();
 export async function adminContext(browser: Browser) {
-  const context = await browser.newContext({ baseURL: process.env.BOTBOT_TEST_URL ?? "http://localhost:5300" });
-  const response = await context.request.post("/api/auth/sign-in/email", {
-    data: { email: process.env.BOTBOT_ADMIN_EMAIL, password: process.env.BOTBOT_ADMIN_PASSWORD },
-  });
-  expect(response.status()).toBe(200);
-  return context;
+  let session = adminSessions.get(browser);
+  if (!session) {
+    // Keep the real session in memory while each test gets an isolated browser context.
+    session = adminStorageState(browser).catch(error => { adminSessions.delete(browser); throw error; });
+    adminSessions.set(browser, session);
+  }
+  return browser.newContext({ baseURL: testURL, storageState: await session });
 }
 export async function configureStorage(request: APIRequestContext, name: string, prefix: string) {
   const response = await request.post("/api/admin/storage", { data: {
