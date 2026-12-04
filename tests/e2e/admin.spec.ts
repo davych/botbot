@@ -63,7 +63,7 @@ test("a touch viewport keeps module navigation collapsible and the Skill form us
     await create.click();
     const editor = page.getByRole("dialog", { name: "创建 Skill" });
     await expect(editor.getByLabel("Skill 名称")).toBeFocused();
-    expect((await editor.boundingBox())?.width).toBe(390);
+    expect(await editor.evaluate(element => element.clientWidth)).toBe(390);
     await page.setViewportSize({ width: 390, height: 490 });
     await editor.getByLabel("指令").fill("保留完整指令和取消按钮。".repeat(80));
     await expect(editor.getByRole("button", { name: "保存 Skill" })).toBeInViewport();
